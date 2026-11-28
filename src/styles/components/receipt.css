@@ -20,7 +20,6 @@
 .receipt-register {
 	--register-inset: 1rem;
 	position: relative;
-	margin-inline-start: calc(-1 * var(--register-inset) - 1px);
 	border-block: 1px solid var(--receipt-rule);
 	border-inline-start: 1px solid var(--receipt-rule);
 	padding-inline-start: var(--register-inset);
