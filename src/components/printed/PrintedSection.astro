@@ -1,21 +1,11 @@
 ---
 interface Props {
-	label?: string;
+	label: string;
 }
 
 const { label } = Astro.props;
 ---
 
-{
-	label && (
-		<div class="mb-(--receipt-heading-gap)">
-			<div class="flex items-center gap-3">
-				<span class="rounded-sm bg-printer-ink/5 px-2 py-[3px] print-label-wide text-printer-ink/70">
-					{label}
-				</span>
-				<div class="h-px flex-1 bg-(--receipt-rule-subtle)" />
-				<slot />
-			</div>
-		</div>
-	)
-}
+<h2 class="receipt-section-title mb-(--receipt-heading-gap) flex items-center gap-4 after:h-px after:flex-1 after:bg-(--receipt-rule-subtle)">
+	{label}
+</h2>

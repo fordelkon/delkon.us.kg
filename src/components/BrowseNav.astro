@@ -7,21 +7,21 @@ const { current } = Astro.props;
 const { pathname } = Astro.url;
 
 const links = [
-	{ id: "series", href: "/series/", title: "Series" },
-	{ id: "posts", href: "/posts/", title: "Timeline" },
-	{ id: "tags", href: "/tags/", title: "Tags" },
+	{ id: "series", href: "/series/", title: "系列目录" },
+	{ id: "posts", href: "/posts/", title: "按时间" },
+	{ id: "tags", href: "/tags/", title: "按标签" },
 ];
 
 const currentKind = pathname === `/${current}/` ? "page" : "location";
 ---
 <nav
-	aria-label="Browse writing"
+	aria-label="浏览文章"
 	class="mt-3 mb-6 flex flex-wrap gap-x-5 border-b border-dashed border-(--receipt-rule) font-mono text-sm"
 >
 	{links.map((link) => (
 		<a
 			class:list={[
-				"inline-flex min-h-11 items-center border-b-2 px-1 hover:text-printer-accent focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-printer-accent",
+				"inline-flex min-h-11 items-center border-b-2 px-1 hover:text-printer-link focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-printer-link",
 				current === link.id
 					? "border-printer-accent font-semibold text-printer-ink"
 					: "border-transparent text-printer-ink-light",

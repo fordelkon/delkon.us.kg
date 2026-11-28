@@ -18,7 +18,7 @@ const publishedPosts = await getPublishedPosts();
 // Series membership does not hide entries from the chronological flow.
 const pinnedPosts = getPinnedPosts(publishedPosts);
 
-const latestPosts = publishedPosts
+const [leadPost, ...latestPosts] = publishedPosts
 	.filter((post) => !pinnedPosts.includes(post))
 	.slice(0, MAX_POSTS);
 
@@ -61,6 +61,17 @@ const meta = { title: "Home" };
 				<h3 class="mb-1 print-label text-printer-ink-light">置顶</h3>
 				<EntryList entries={pinnedPosts} />
 			</div>
+		)}
+		{leadPost && (
+			<article class="receipt-group-rule pt-4 pb-5">
+				<FormattedDate class="receipt-meta" date={leadPost.data.publishDate} />
+				<h3 class="mt-1.5 font-serif text-xl leading-snug font-semibold text-balance sm:text-2xl">
+					<a class="printer-link" href={entryUrl(leadPost)}>{leadPost.data.title}</a>
+				</h3>
+				<p class="mt-2 max-w-prose font-serif text-sm leading-relaxed text-printer-ink-light">
+					{leadPost.data.description}
+				</p>
+			</article>
 		)}
 		<EntryList entries={latestPosts} />
 	</section>

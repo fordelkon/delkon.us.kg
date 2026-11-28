@@ -9,11 +9,7 @@
 }
 
 .receipt-row-link {
-	@apply text-printer-ink hover:bg-printer-ink/3 hover:text-printer-accent focus-visible:bg-printer-ink/3 focus-visible:text-printer-accent focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-printer-accent motion-reduce:transition-none;
-}
-
-.receipt-series-row {
-	@apply mx-0 border-s border-dashed border-(--receipt-rule) ps-(--receipt-series-indent);
+	@apply text-printer-ink hover:bg-printer-ink/3 hover:text-printer-link focus-visible:bg-printer-ink/3 focus-visible:text-printer-link focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-printer-link motion-reduce:transition-none;
 }
 
 /* A ruled margin on the continuous sheet, with a registration mark at each entry. */
@@ -58,7 +54,7 @@
 }
 
 .receipt-section-title {
-	@apply font-serif text-sm font-semibold text-printer-ink;
+	@apply font-serif text-lg leading-snug font-semibold text-printer-ink;
 }
 
 .receipt-section-header {
@@ -66,7 +62,7 @@
 }
 
 .receipt-section-link {
-	@apply inline-flex min-h-6 items-center font-mono text-xs text-printer-ink-light underline-offset-4 hover:text-printer-accent hover:underline focus-visible:outline-2 focus-visible:outline-printer-accent;
+	@apply inline-flex min-h-6 items-center font-mono text-xs text-printer-ink-light underline-offset-4 hover:text-printer-link hover:underline focus-visible:outline-2 focus-visible:outline-printer-link;
 }
 
 .receipt-list > li + li {
@@ -97,7 +93,7 @@
 
 /* Index and utility-page titles share a scale; article mastheads remain larger. */
 .receipt-title {
-	@apply font-serif text-2xl font-bold tracking-tight sm:text-3xl;
+	@apply font-serif text-3xl leading-tight font-bold tracking-tight text-balance sm:text-4xl;
 }
 
 /* Small mono chip label: font, size, tracking, and case in one class.

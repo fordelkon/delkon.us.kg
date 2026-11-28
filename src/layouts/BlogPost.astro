@@ -61,9 +61,8 @@ const stylesheets = contentStyles(contentFrontmatter, {
 	showDeskStickers={false}
 >
 	<article class="grow break-words" data-pagefind-body>
-		<div id="blog-hero" class="mb-12">
+		<div id="blog-hero" class="mb-7">
 			<Masthead content={post} readingTime={readingTime} series={series} />
-			<SeriesNav entry={post} />
 			{!!toc.length && (
 				<div class="mt-5 border-y border-dashed border-(--receipt-rule) xl:hidden [&_summary]:py-3 [&_summary]:text-xs" data-pagefind-ignore>
 					<TOC items={toc} inline />
@@ -76,6 +75,7 @@ const stylesheets = contentStyles(contentFrontmatter, {
 			{inlineParts ? <Fragment set:html={inlineParts[1]} /> : <slot />}
 			<WebMentions />
 		</div>
+		<SeriesNav entry={post} />
 	</article>
 	{!!linkedPosts.length && (
 		<div class="mt-8 xl:hidden">

@@ -15,8 +15,8 @@ const meta = { title: "Series", description: "按系列顺序阅读，或直接�
 ---
 
 <PageLayout meta={meta}>
-	<header class="flex items-center gap-3">
-		<h1 class="receipt-title">{meta.title}</h1>
+	<header class="flex items-baseline justify-between gap-3">
+		<h1 class="receipt-title">文章目录</h1>
 		<PostFeedLink />
 	</header>
 	<BrowseNav current="series" />

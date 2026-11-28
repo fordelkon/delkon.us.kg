@@ -2,13 +2,15 @@
 import type { Page } from "astro";
 
 interface Props {
-	page: Pick<Page, "url">;
+	page: Pick<Page, "url" | "currentPage" | "lastPage">;
 	labels?: { next: string; prev: string };
 }
 
 const {
 	page: {
 		url: { next, prev },
+		currentPage,
+		lastPage,
 	},
 	labels = { next: "下一页 →", prev: "← 上一页" },
 } = Astro.props;
@@ -16,19 +18,22 @@ const {
 
 {
 	(prev || next) && (
-		<nav aria-label="分页" class="mt-10 flex items-center gap-4 border-t border-dashed border-(--receipt-rule) pt-4">
+		<nav aria-label="分页" class="mt-10 grid grid-cols-[1fr_auto_1fr] items-center gap-2 border-t border-dashed border-(--receipt-rule) pt-4">
 			{prev && (
 				<a
-					class="receipt-section-link"
+					class="receipt-section-link col-start-1 row-start-1 justify-self-start"
 					rel="prev"
 					href={prev}
 				>
 					{labels.prev}
 				</a>
 			)}
+			<span class="receipt-meta col-start-2 row-start-1">
+				<span class="sr-only">第 </span>{currentPage}<span aria-hidden="true"> / </span><span class="sr-only"> 页，共 </span>{lastPage}<span class="sr-only"> 页</span>
+			</span>
 			{next && (
 				<a
-					class="receipt-section-link ms-auto"
+					class="receipt-section-link col-start-3 row-start-1 justify-self-end"
 					rel="next"
 					href={next}
 				>

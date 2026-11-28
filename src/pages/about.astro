@@ -42,20 +42,18 @@ const meta = {
 ---
 
 <PageLayout meta={meta}>
-	<h1 class="receipt-title">About delkon</h1>
+	<h1 class="receipt-title">关于 delkon</h1>
 	<div class="mt-6">
 		<AboutIdentity quote="You can outsource your thinking, but you cannot outsource your understanding…" />
 	</div>
 
 	<section class="mt-(--receipt-section-gap)">
-		<PrintedSection label="Education" />
-		<h2 class="sr-only">Education</h2>
+		<PrintedSection label="教育经历" />
 		<EducationRecords records={education} />
 	</section>
 
 	<section class="mt-(--receipt-section-gap)">
-		<PrintedSection label="Tools I use" />
-		<h2 class="sr-only">Tools I use</h2>
+		<PrintedSection label="常用工具" />
 		<SkillInventory skills={skills} />
 	</section>
 

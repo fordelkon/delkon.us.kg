@@ -17,8 +17,17 @@
 }
 
 .skill-inventory-name {
+	display: flex;
 	flex: 1;
+	align-items: baseline;
+	gap: 0.625rem;
 	min-width: 0;
+}
+
+.skill-inventory-name::after {
+	flex: 1;
+	border-bottom: 1px dotted var(--receipt-rule-subtle);
+	content: "";
 }
 
 .ascii-not-found {

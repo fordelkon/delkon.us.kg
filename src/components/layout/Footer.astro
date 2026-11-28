@@ -25,7 +25,7 @@ const printDate = new Date().toISOString().slice(0, 10);
 		) : (
 			<nav aria-label="Footer" class="flex items-center gap-4">
 				{menuLinks.map((link) => (
-					<a class="transition-colors hover:text-printer-accent" href={link.path}>
+					<a class="transition-colors hover:text-printer-link" href={link.path}>
 						{link.title}
 					</a>
 				))}

@@ -9,11 +9,11 @@ interface Props {
 const { records } = Astro.props;
 ---
 
-<ul class="receipt-list border-y border-(--receipt-rule)" role="list">
+<ul class="grid gap-x-6 border-t border-(--receipt-rule) sm:grid-cols-2" role="list">
 	{records.map(({ href, name, summary, icon }) => (
-		<li>
+		<li class="border-b border-dotted border-(--receipt-rule)">
 			<a
-				class="receipt-row-link flex items-start gap-4 py-4"
+				class="receipt-row-link flex h-full items-start gap-3 py-4"
 				href={href}
 				{...(href.startsWith("http") ? { target: "_blank", rel: "noreferrer" } : {})}
 			>

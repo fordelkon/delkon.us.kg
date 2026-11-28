@@ -10,10 +10,7 @@ type Props<Tag extends HTMLTag> = Polymorphic<{ as: Tag }> & {
 
 const { as: Tag = "div", group } = Astro.props;
 
-// Archive "folder" row: mirrors PostPreview's row format, but the whole entry
-// links to the series page. A left dashed rule plus the "SERIES" marker set the
-// row apart from standalone posts, like an indented entry in a printed table
-// of contents. Single-entry series show one full date instead of a degenerate
+// Single-entry series show one full date instead of a degenerate
 // "20 Oct – 20 Oct" range. `year: undefined` clears the site
 // default so short ranges stay year-less.
 const dates = group.entries.map((entry: SeriesEntry) => entry.data.publishDate.getTime());
@@ -35,20 +32,16 @@ const dateRange =
 
 <a
 	href={seriesUrl(group.id)}
-	class="receipt-row receipt-row-link receipt-series-row"
+	class="receipt-row-link grid grid-cols-[minmax(0,1fr)_auto] items-baseline gap-x-3 gap-y-1.5 py-4"
 >
-	<p class="print-label text-printer-ink-light tabular-nums">
-		<span class="text-printer-accent" aria-hidden="true">Series</span> · {dateRange}
-	</p>
-	<Tag class="font-serif text-base leading-snug tracking-tight sm:text-lg">
+	<Tag class="font-serif text-xl leading-snug font-semibold text-balance">
 		{group.title}
-		<span class="ms-2 print-label align-middle text-printer-ink-light">
-			{group.entries.length} 篇
-		</span>
 	</Tag>
+	<span class="receipt-meta">{group.entries.length} 篇</span>
 	{group.description && (
-		<p class="line-clamp-2 font-serif text-xs leading-relaxed text-printer-ink-light">
+		<p class="col-span-full font-serif text-sm leading-relaxed text-printer-ink-light">
 			{group.description}
 		</p>
 	)}
+	<p class="receipt-meta col-span-full">{dateRange}</p>
 </a>

@@ -93,6 +93,12 @@
 	--color-printer-ink: #292824;
 	--color-printer-ink-light: #5e5b54;
 	--color-printer-tape: #eceae2;
+	/* Mix ink into the signal orange for small link text on either surface. */
+	--color-printer-link: color-mix(
+		in oklab,
+		var(--color-printer-accent) 52%,
+		var(--color-printer-ink)
+	);
 
 	/* Admonition ink stamps (light values; dark variants live in @layer base). */
 	--color-admonition-note: oklch(52% 0.05 250);

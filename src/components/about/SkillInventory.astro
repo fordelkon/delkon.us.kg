@@ -16,12 +16,12 @@ const LEVEL_LABELS = ["了解", "熟悉", "熟练", "掌握"];
 ---
 
 <!-- Two columns need room for the longest name as well as the proficiency marks. -->
-<ul class="grid grid-cols-1 gap-x-6 md:grid-cols-2">
+<ul class="grid grid-cols-1 gap-x-10 md:grid-cols-2">
 	{
 		skills.map((skill) => (
 			<li class="skill-inventory-row">
 				<AsciiIcon name={skill.name} />
-				<span class="skill-inventory-name font-mono text-[13px] text-printer-ink">
+				<span class="skill-inventory-name font-mono text-sm text-printer-ink">
 					{skill.name}
 				</span>
 				<span class="skill-inventory-bars flex shrink-0 gap-1" aria-hidden="true">
@@ -36,7 +36,7 @@ const LEVEL_LABELS = ["了解", "熟悉", "熟练", "掌握"];
 						/>
 					))}
 				</span>
-				<span class="whitespace-nowrap font-mono text-[11px] text-printer-ink-light">
+				<span class="whitespace-nowrap font-mono text-xs text-printer-ink-light">
 					{LEVEL_LABELS[skill.level - 1]}
 				</span>
 			</li>

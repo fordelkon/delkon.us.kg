@@ -42,7 +42,7 @@ const socialLinks: {
 			socialLinks.map(({ friendlyName, isWebmention, link, name }) => (
 				<li class="flex">
 					<a
-						class="inline-flex items-center gap-1.5 rounded-sm border border-printer-ink/10 px-2.5 py-1 print-label text-printer-ink-light transition-colors hover:border-printer-accent/30 hover:text-printer-accent focus-visible:border-printer-accent/30 focus-visible:text-printer-accent"
+						class="inline-flex items-center gap-1.5 rounded-sm border border-printer-ink/10 px-2.5 py-1 print-label text-printer-ink-light transition-colors hover:border-printer-accent/30 hover:text-printer-link focus-visible:border-printer-accent/30 focus-visible:text-printer-link"
 						href={link}
 						rel={`noreferrer ${isWebmention ? "me authn" : ""}`}
 						target="_blank"

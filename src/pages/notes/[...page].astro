@@ -37,11 +37,11 @@ const meta = {
 ---
 
 <PageLayout meta={meta}>
-	<header class="mb-(--receipt-page-heading-gap) flex items-center gap-3">
-		<h1 class="receipt-title">Notes</h1>
-		<a class="text-printer-accent hover:text-printer-ink" href="/notes/rss.xml" target="_blank">
-			<span class="sr-only">RSS feed</span>
+	<header class="mb-(--receipt-page-heading-gap) flex items-baseline justify-between gap-3">
+		<h1 class="receipt-title">便签</h1>
+		<a class="receipt-section-link gap-1" href="/notes/rss.xml" target="_blank">
 			<Icon aria-hidden="true" class="h-4 w-4" focusable="false" name="mdi:rss" />
+			便签 RSS
 		</a>
 	</header>
 	{hasSeries && (
@@ -59,7 +59,7 @@ const meta = {
 					近期便签
 				</h2>
 			)}
-			<ul class="receipt-list" aria-labelledby={hasSeries ? "note-stream" : undefined} role="list">
+			<ul class="receipt-list receipt-group-rule" aria-labelledby={hasSeries ? "note-stream" : undefined} role="list">
 				{page.data.map((note) => (
 					<li>
 						<Note note={note} as={hasSeries ? "h3" : "h2"} isPreview />

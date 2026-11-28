@@ -19,20 +19,16 @@ const series = showSeries ? await getSeriesContext(post) : undefined;
 	<a
 		class:list={[
 			"receipt-row receipt-row-link",
-			withDesc && "py-0 sm:grid sm:grid-cols-[minmax(0,1fr)_auto] sm:items-baseline sm:gap-x-4",
+			"sm:grid sm:grid-cols-[minmax(0,1fr)_auto] sm:items-baseline sm:gap-x-4",
+			withDesc && "py-0",
 		]}
 		href={entryUrl(post)}
 	>
 		<FormattedDate
-			class={withDesc
-				? "receipt-meta sm:col-start-2 sm:row-start-1"
-				: "print-label text-printer-ink-light tabular-nums"}
+			class="receipt-meta sm:col-start-2 sm:row-start-1"
 			date={post.data.publishDate}
 		/>
-		<Tag class:list={[
-			"font-serif text-base leading-snug tracking-tight sm:text-lg",
-			withDesc && "sm:col-start-1 sm:row-start-1",
-		]}>
+		<Tag class="font-serif text-base leading-snug tracking-tight sm:col-start-1 sm:row-start-1 sm:text-lg">
 			{post.data.draft && <span class="text-red-500">(Draft) </span>}
 			{post.data.title}
 		</Tag>

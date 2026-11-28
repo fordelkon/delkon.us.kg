@@ -11,14 +11,18 @@ const meta = {
 	<section class="not-found" aria-labelledby="not-found-title">
 		<div class="ascii-not-found" aria-hidden="true" />
 		<p class="print-label-wide text-printer-ink-light">
-			Error 404 · Page feed empty
+			404
 		</p>
 		<h1 id="not-found-title" class="receipt-title mt-3">
 			这一页没有从打印机里出来
 		</h1>
 		<p class="mt-4 font-serif text-sm leading-relaxed text-printer-ink/80">
-			Requested page not found. 请检查地址，或从 <a class="printer-link" href="/">首页</a> 重新出发。
+			请检查网址，或从文章目录继续浏览。
 		</p>
+		<div class="mt-5 flex flex-wrap justify-center gap-x-6 gap-y-2">
+			<a class="receipt-section-link printer-link" href="/">返回首页</a>
+			<a class="receipt-section-link printer-link" href="/series/">浏览文章目录 →</a>
+		</div>
 	</section>
 </PageLayout>
 

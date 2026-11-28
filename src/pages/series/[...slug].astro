@@ -32,40 +32,48 @@ const Content = seriesDocument?.Content;
 	stylesheets={contentStyles(seriesDocument?.remarkPluginFrontmatter)}
 	meta={{ title: group.title, description: group.description ?? `按顺序阅读${group.title}。` }}
 >
-	<nav aria-label="Breadcrumbs" class="mb-6 print-label">
-		<a class="printer-link text-printer-ink-light" href="/series/">
-			Series
-		</a>
-		<span aria-hidden="true" class="mx-2 text-printer-ink-light">
-			/
-		</span>
-		<span aria-current="page">{group.title}</span>
-	</nav>
 	<header>
-		<h1 class="font-serif text-3xl leading-tight font-bold tracking-tight text-printer-ink sm:text-4xl">
+		<h1 class="receipt-title">
 			{group.title}
 		</h1>
-		<BrowseNav current="series" />
 		{group.description && (
 			<p class="mt-4 max-w-prose font-serif text-sm leading-relaxed text-printer-ink/80">
 				{group.description}
 			</p>
 		)}
-		<p class="mt-4 print-label text-printer-ink-light">{group.entries.length} 篇</p>
-		<TagLinks tags={group.tags} />
+		<div class="mt-3 flex flex-wrap items-baseline gap-x-4 gap-y-1">
+			<span class="receipt-meta">全 {group.entries.length} 篇</span>
+			<TagLinks tags={group.tags} />
+		</div>
 	</header>
+	<BrowseNav current="series" />
 	{Content && (
 		<div class="prose prose-sm mt-6 max-w-none font-serif">
 			<Content />
 		</div>
 	)}
- {group.sections.length > 0 && <nav aria-label="Series topics" class="my-6 flex flex-wrap gap-x-5 gap-y-3 border-y border-dashed border-printer-ink/15 py-4 font-mono text-xs">
- {sections.map((section) => <a class="printer-link text-printer-accent" href={`#section-${section.id}`}>{section.title} <span class="text-printer-ink-light">{section.entries.length}</span></a>)}
- </nav>}
- {sections.map((section) => <section class="mt-8" aria-labelledby={`section-${section.id}`}>
- <h2 id={`section-${section.id}`} class="mb-3 print-label-wide text-printer-ink-light">{section.title}</h2>
- <ol class="divide-y divide-dashed divide-printer-ink/15">
- {section.entries.map((entry) => <li>{entry.collection === "post" ? <PostPreview as="h3" post={entry} /> : <Note note={entry} as="h3" isPreview compact />}</li>)}
- </ol>
- </section>)}
+	{group.sections.length > 0 && (
+		<nav aria-label="系列主题" class="my-6 grid grid-cols-2 gap-x-4 border-y border-(--receipt-rule) py-2 sm:grid-cols-3">
+			{sections.map((section) => (
+				<a class="receipt-section-link min-h-9 justify-between gap-2" href={`#section-${section.id}`}>
+					{section.title}
+					<span class="tabular-nums">{section.entries.length}</span>
+				</a>
+			))}
+		</nav>
+	)}
+	{sections.map((section) => (
+		<section class="mt-8" aria-labelledby={`section-${section.id}`}>
+			<h2 id={`section-${section.id}`} class="receipt-section-title mb-3">{section.title}</h2>
+			<ol class="receipt-group-rule list-[decimal-leading-zero] divide-y divide-dotted divide-(--receipt-rule-subtle) ps-8 marker:font-mono marker:text-xs marker:text-printer-ink-light">
+				{section.entries.map((entry) => (
+					<li>
+						{entry.collection === "post"
+							? <PostPreview as="h3" post={entry} />
+							: <Note note={entry} as="h3" isPreview compact />}
+					</li>
+				))}
+			</ol>
+		</section>
+	))}
 </PageLayout>

@@ -45,24 +45,9 @@ const meta = {
 ---
 
 <PageLayout meta={meta} stylesheets={contentStyles(tagDocument?.remarkPluginFrontmatter)}>
-	<nav aria-label="Breadcrumbs" class="mb-6 print-label">
-		<ul class="flex items-center gap-1.5">
-			<li>
-				<a class="text-printer-ink-light transition-colors hover:text-printer-accent" href="/tags/">
-					Tags
-				</a>
-			</li>
-			<li aria-hidden="true" class="text-printer-ink-light">/</li>
-			<li aria-current="page" class="text-printer-ink">
-				<span aria-hidden="true">#</span>
-				{tagTitle}
-			</li>
-		</ul>
-	</nav>
 	<h1 class="receipt-title">
-		<span aria-hidden="true">#</span>{tagTitle}
+		<span aria-hidden="true" class="me-1 text-printer-ink-light">#</span>{tagTitle}
 	</h1>
-	<BrowseNav current="tags" />
 	{
 		tagMeta?.data.description && (
 			<p class="mt-2 max-w-prose font-serif text-sm leading-relaxed text-printer-ink/80">
@@ -70,8 +55,9 @@ const meta = {
 			</p>
 		)
 	}
+	<BrowseNav current="tags" />
 	{TagContent && <div class="prose prose-sm mt-4 max-w-none font-serif"><TagContent /></div>}
-	<ul class="mt-8 divide-y divide-dotted divide-printer-ink/10" role="list">
+	<ul class="receipt-list mt-6" role="list">
 		{
 			page.data.map((p) => (
 				<li>
@@ -80,7 +66,7 @@ const meta = {
 			))
 		}
 	</ul>
-	<Pagination page={page} labels={{ next: "下一页 →", prev: "← 上一页" }} />
+	<Pagination page={page} />
 	{relatedSeries.length > 0 && (
 		<section class="mt-8 border-t border-dashed border-printer-ink/15 pt-4">
 			<h2 class="print-label-wide text-printer-ink-light">按系列顺序阅读</h2>
@@ -88,7 +74,7 @@ const meta = {
 				{relatedSeries.map((group) => (
 					<li>
 						<a
-							class="printer-link inline-flex min-h-8 items-center text-sm hover:text-printer-accent focus-visible:text-printer-accent"
+							class="printer-link inline-flex min-h-8 items-center text-sm hover:text-printer-link focus-visible:text-printer-link"
 							href={seriesUrl(group.id)}
 						>
 							{group.title}

@@ -68,6 +68,13 @@ dialog.pf-modal::backdrop {
 	--pf-hover: var(--color-printer-paper);
 
 	.pf-result-link,
+	.pf-heading-link,
+	.pf-result-excerpt,
+	.pf-heading-excerpt {
+		font-family: var(--font-serif);
+	}
+
+	.pf-result-link,
 	.pf-heading-link {
 		background-size: 100% 6px;
 		background-position: bottom;
@@ -94,7 +101,10 @@ dialog.pf-modal::backdrop {
 		align-self: flex-start;
 	}
 
+	.pf-result-excerpt,
 	.pf-heading-excerpt {
+		line-height: 1.7;
+
 		mark {
 			--pf-mark: var(--color-printer-ink);
 			font-weight: var(--font-weight-semibold);

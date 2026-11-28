@@ -32,18 +32,20 @@ const Container = isLinkedRow ? "a" : "article";
 	<header
 		class:list={[
 			"flex flex-col items-start gap-1",
+			isStreamEntry && "sm:grid sm:grid-cols-[minmax(0,1fr)_auto] sm:items-baseline sm:gap-x-4",
 			!isPreview && "border-b border-dashed border-(--receipt-rule) pb-4",
 		]}
 	>
 		<Tag
 			class:list={[
 				"font-serif leading-snug tracking-tight",
-				isPreview ? "text-base sm:text-lg" : "text-2xl font-bold text-printer-ink sm:text-3xl",
+				isPreview ? "text-base sm:text-lg" : "receipt-title",
+				isStreamEntry && "font-semibold text-balance",
 			]}
 		>
 			{isStreamEntry ? (
 				<a
-					class="printer-link rounded-xs hover:text-printer-accent focus-visible:outline-2 focus-visible:outline-printer-accent"
+					class="printer-link rounded-xs hover:text-printer-link focus-visible:outline-2 focus-visible:outline-printer-link"
 					href={entryUrl(note)}
 				>
 					{note.data.title}
@@ -57,8 +59,8 @@ const Container = isLinkedRow ? "a" : "article";
 			dateTimeOptions={{
 				hour: "2-digit",
 				minute: "2-digit",
-				year: "2-digit",
-				month: "2-digit",
+				year: "numeric",
+				month: "short",
 				day: "2-digit",
 			}}
 			date={note.data.publishDate}
