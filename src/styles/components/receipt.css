@@ -42,6 +42,11 @@
 	position: relative;
 }
 
+.receipt-register .receipt-row {
+	margin-inline: calc(-1 * var(--register-inset)) 0;
+	padding-inline: var(--register-inset) 0;
+}
+
 .receipt-register li::before {
 	position: absolute;
 	inset-block-start: calc(var(--receipt-row-padding) + 0.5rem);
@@ -65,7 +70,7 @@
 }
 
 .receipt-list > li + li {
-	border-block-start: 1px dotted var(--receipt-rule-subtle);
+	border-block-start: 1px dotted var(--receipt-rule);
 }
 
 .receipt-compact-row {

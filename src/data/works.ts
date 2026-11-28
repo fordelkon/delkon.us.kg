@@ -1,8 +1,14 @@
-import type { Work } from "@/components/work/WorksGrid.astro";
+import type { ImageMetadata } from "astro";
 import micoIcon from "../../public/icons/mico.png";
 import tauriEegIcon from "../../public/icons/tauri-eeg.png";
 
-// Shared portfolio records rendered by WorksGrid on the home & about pages.
+export interface Work {
+	href: string;
+	name: string;
+	summary: string;
+	icon: ImageMetadata;
+}
+
 export const works: Work[] = [
 	{
 		href: "https://github.com/fordelkon/mico",

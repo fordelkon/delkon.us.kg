@@ -1,0 +1,37 @@
+---
+import { Image } from "astro:assets";
+import type { Work } from "@/data/works";
+
+interface Props {
+	records: Work[];
+}
+
+const { records } = Astro.props;
+---
+
+<ul class="receipt-list border-y border-(--receipt-rule)" role="list">
+	{records.map(({ href, name, summary, icon }) => (
+		<li>
+			<a
+				class="receipt-row-link flex items-start gap-4 py-4"
+				href={href}
+				{...(href.startsWith("http") ? { target: "_blank", rel: "noreferrer" } : {})}
+			>
+				<Image
+					alt=""
+					class="size-10 shrink-0 object-contain"
+					height="40"
+					densities={[1, 2]}
+					format="webp"
+					loading="lazy"
+					src={icon}
+					width="40"
+				/>
+				<div class="min-w-0 flex-1">
+					<h3 class="printer-link font-mono text-base font-semibold">{name}</h3>
+					<p class="mt-1 font-serif text-sm leading-relaxed text-printer-ink-light">{summary}</p>
+				</div>
+			</a>
+		</li>
+	))}
+</ul>

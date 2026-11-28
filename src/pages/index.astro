@@ -2,7 +2,7 @@
 import EntryList from "@/components/EntryList.astro";
 import PrintedDivider from "@/components/printed/PrintedDivider.astro";
 import SocialList from "@/components/SocialList.astro";
-import WorksGrid from "@/components/work/WorksGrid.astro";
+import WorkList from "@/components/work/WorkList.astro";
 import { getPublishedNotes, getPublishedPosts } from "@/data/entries";
 import { getPinnedPosts } from "@/data/post";
 import { works } from "@/data/works";
@@ -47,8 +47,11 @@ const meta = { title: "Home" };
 
 	<section aria-labelledby="latest-posts">
 		<header class="receipt-section-header">
-			<h2 id="latest-posts" class="receipt-section-title">近期文章</h2>
-			<a class="receipt-section-link" href="/posts/">全部文章 →</a>
+			<h2 id="latest-posts" class="receipt-section-title text-lg">近期文章</h2>
+			<div class="ms-auto flex flex-wrap items-baseline justify-end gap-x-4">
+				<a class="receipt-section-link printer-link" href="/series/">Series</a>
+				<a class="receipt-section-link printer-link" href="/posts/">全部文章</a>
+			</div>
 		</header>
 		{pinnedPosts.length > 0 && (
 			<div class="mb-(--receipt-group-gap)">
@@ -57,22 +60,17 @@ const meta = { title: "Home" };
 			</div>
 		)}
 		<EntryList entries={latestPosts} />
-		<a class="receipt-section-link mt-(--receipt-group-gap)" href="/series/">Series →</a>
 	</section>
 
-	<PrintedDivider />
-
-	<section aria-labelledby="works">
-		<h2 id="works" class="receipt-section-title mb-(--receipt-heading-gap)">作品</h2>
-		<WorksGrid records={works} />
+	<section class="mt-8" aria-labelledby="works">
+		<h2 id="works" class="receipt-section-title mb-(--receipt-heading-gap) text-lg">作品</h2>
+		<WorkList records={works} />
 	</section>
 
-	<PrintedDivider />
-
-	<section aria-labelledby="latest-notes">
+	<section class="mt-8" aria-labelledby="latest-notes">
 		<header class="receipt-section-header">
-			<h2 id="latest-notes" class="receipt-section-title">便签</h2>
-			<a class="receipt-section-link" href="/notes/">全部便签 →</a>
+			<h2 id="latest-notes" class="receipt-section-title text-lg">便签</h2>
+			<a class="receipt-section-link printer-link" href="/notes/">全部便签</a>
 		</header>
 		<EntryList entries={latestNotes} />
 	</section>
