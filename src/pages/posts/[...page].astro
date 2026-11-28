@@ -1,8 +1,8 @@
 ---
 import type { CollectionEntry } from "astro:content";
 import type { GetStaticPaths, Page } from "astro";
-import { Icon } from "astro-icon/components";
 import BrowseNav from "@/components/BrowseNav.astro";
+import PostFeedLink from "@/components/blog/PostFeedLink.astro";
 import PostPreview from "@/components/blog/PostPreview.astro";
 import Pagination from "@/components/Paginator.astro";
 import { getPublishedPosts } from "@/data/entries";
@@ -27,7 +27,7 @@ const { page, pinnedPosts } = Astro.props;
 
 const meta = {
 	description: "Browse all posts by publication date.",
-	title: "Posts",
+	title: "Timeline",
 };
 
 const groupedByYear = groupPostsByYear(page.data);
@@ -35,11 +35,8 @@ const groupedByYear = groupPostsByYear(page.data);
 
 <PageLayout meta={meta}>
 	<header class="flex items-center gap-3">
-		<h1 class="receipt-title">Posts</h1>
-		<a class="text-printer-accent hover:text-printer-ink" href="/rss.xml" target="_blank">
-			<span class="sr-only">RSS feed</span>
-			<Icon aria-hidden="true" class="h-4 w-4" focusable="false" name="mdi:rss" />
-		</a>
+		<h1 class="receipt-title">{meta.title}</h1>
+		<PostFeedLink />
 	</header>
 	<BrowseNav current="posts" />
 	{page.currentPage === 1 && pinnedPosts.length > 0 && (

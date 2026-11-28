@@ -7,9 +7,9 @@ const { current } = Astro.props;
 const { pathname } = Astro.url;
 
 const links = [
-	{ id: "posts", href: "/posts/", title: "按时间" },
-	{ id: "series", href: "/series/", title: "系列与单篇" },
-	{ id: "tags", href: "/tags/", title: "按主题" },
+	{ id: "series", href: "/series/", title: "Series" },
+	{ id: "posts", href: "/posts/", title: "Timeline" },
+	{ id: "tags", href: "/tags/", title: "Tags" },
 ];
 
 const currentKind = pathname === `/${current}/` ? "page" : "location";

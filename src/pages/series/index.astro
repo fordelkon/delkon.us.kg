@@ -1,5 +1,6 @@
 ---
 import BrowseNav from "@/components/BrowseNav.astro";
+import PostFeedLink from "@/components/blog/PostFeedLink.astro";
 import FormattedDate from "@/components/FormattedDate.astro";
 import SeriesArchive from "@/components/SeriesArchive.astro";
 import { getPublishedPosts } from "@/data/entries";
@@ -10,13 +11,23 @@ import PageLayout from "@/layouts/Base.astro";
 const [groups, posts] = await Promise.all([getSeriesGroups(), getPublishedPosts()]);
 const seriesEntryUrls = new Set(groups.flatMap((group) => group.entries.map(entryUrl)));
 const standalonePosts = posts.filter((post) => !seriesEntryUrls.has(entryUrl(post)));
+const meta = { title: "Series", description: "按系列顺序阅读，或直接浏览独立文章。" };
 ---
 
-<PageLayout meta={{ title: "系列与单篇", description: "按系列顺序阅读，或直接浏览独立文章。" }}>
-	<h1 class="receipt-title">系列与单篇</h1>
+<PageLayout meta={meta}>
+	<header class="flex items-center gap-3">
+		<h1 class="receipt-title">{meta.title}</h1>
+		<PostFeedLink />
+	</header>
 	<BrowseNav current="series" />
+	{groups.length > 0 && (
+		<section class="mb-(--receipt-section-gap)" aria-labelledby="series-list">
+			<h2 id="series-list" class="receipt-section-title mb-(--receipt-heading-gap)">系列</h2>
+			<SeriesArchive groups={groups} headingLevel="h3" />
+		</section>
+	)}
 	{standalonePosts.length > 0 && (
-		<section class="mb-(--receipt-section-gap)" aria-labelledby="standalone-posts">
+		<section aria-labelledby="standalone-posts">
 			<h2 id="standalone-posts" class="receipt-section-title mb-(--receipt-heading-gap)">
 				独立文章
 			</h2>
@@ -35,12 +46,6 @@ const standalonePosts = posts.filter((post) => !seriesEntryUrls.has(entryUrl(pos
 					</li>
 				))}
 			</ul>
-		</section>
-	)}
-	{groups.length > 0 && (
-		<section aria-labelledby="series-list">
-			<h2 id="series-list" class="receipt-section-title mb-(--receipt-heading-gap)">系列</h2>
-			<SeriesArchive groups={groups} headingLevel="h3" />
 		</section>
 	)}
 </PageLayout>
