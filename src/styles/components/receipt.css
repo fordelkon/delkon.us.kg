@@ -103,13 +103,13 @@
 /* Small mono chip label: font, size, tracking, and case in one class.
    (The tracking-[0.3em] variant lives in .print-label-wide below.) */
 .print-label {
-	@apply font-mono text-[10px] tracking-widest uppercase;
+	@apply font-mono text-[0.6875rem] tracking-widest uppercase;
 }
 
 /* Same idiom with the wider 0.3em tracking used by section labels, year
    headings, and the TOC summary. */
 .print-label-wide {
-	@apply font-mono text-[10px] tracking-[0.3em] uppercase;
+	@apply font-mono text-[0.6875rem] tracking-[0.2em] uppercase;
 }
 
 .post-disclosure-list {

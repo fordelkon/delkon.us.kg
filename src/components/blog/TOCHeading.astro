@@ -14,7 +14,10 @@ const {
 
 <li class={`${depth > 2 ? "ms-2" : ""}`}>
 	<a
-		class:list={["post-disclosure-link relative line-clamp-2 ps-3", { "mt-2": depth > 2 }]}
+		class:list={[
+			"post-disclosure-link relative block ps-3 wrap-anywhere xl:line-clamp-2",
+			{ "mt-2": depth > 2 },
+		]}
 		href={`#${slug}`}
 	>
 		<span

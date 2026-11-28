@@ -20,9 +20,9 @@ const indicatorDelay = `-${Date.now() % 2000}ms`;
 	data-sticker-housing
 	id="main-header"
 >
-	<div class="relative px-(--receipt-content-inset) pt-6 pb-5 sm:pt-10">
+	<div class="relative px-(--receipt-content-inset) pt-4 pb-3 sm:pt-10 sm:pb-5">
 		<!-- Brand plate -->
-		<div class="relative mb-8 flex items-start justify-between">
+		<div class="relative mb-4 flex items-start justify-between sm:mb-8">
 			<brand-signature class="flex items-center gap-4" data-sticker-obstacle>
 				<div class="brand-avatar relative">
 					{siteConfig.showLogo && <BrandOrbit />}
@@ -40,7 +40,7 @@ const indicatorDelay = `-${Date.now() % 2000}ms`;
 						<span data-brand-text>{siteConfig.title}</span>
 						<canvas aria-hidden="true" data-brand-ink></canvas>
 					</div>
-					<div class="mt-0.5 font-mono text-[9px] tracking-[0.1em] text-printer-ink-light uppercase">
+					<div class="mt-0.5 print-label text-printer-ink-light">
 						{siteConfig.description}
 					</div>
 				</div>
@@ -83,7 +83,7 @@ const indicatorDelay = `-${Date.now() % 2000}ms`;
 		></div>
 		<div
 			aria-hidden="true"
-			class="absolute left-2 right-2 h-[6px] rounded-[1px] bg-black/60 shadow-[inset_0_1px_3px_rgba(0,0,0,0.8)] sm:left-8 sm:right-8"
+			class="absolute inset-x-0.5 h-[6px] rounded-[1px] bg-black/60 shadow-[inset_0_1px_3px_rgba(0,0,0,0.8)] sm:inset-x-8"
 		></div>
 	</div>
 </header>

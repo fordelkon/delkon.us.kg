@@ -13,7 +13,7 @@
    components layer: no other rule competes for these property names, so
    the layer placement has no cascade effect. */
 :root {
-	--paper-inset: 12px;
+	--paper-inset: 6px;
 	/* Short receipts keep a visible sheet without stretching sparse archives
 	   to most of the viewport. svh stays steady as mobile browser chrome moves. */
 	--paper-min-height: 50svh;

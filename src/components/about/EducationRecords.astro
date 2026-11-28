@@ -15,11 +15,11 @@ interface Props {
 const { records } = Astro.props;
 ---
 
-<ol class="-mx-2">
+<ol>
 	{
 		records.map((record) => (
-			<li class="border-b border-dashed border-printer-ink/10 px-2 py-3 first:pt-0 last:border-0 last:pb-0 sm:grid sm:grid-cols-[9rem_1fr] sm:gap-x-4">
-				<span class="block font-mono text-[11px] tabular-nums text-printer-ink-light sm:pt-[3px]">
+			<li class="border-b border-dashed border-(--receipt-rule-subtle) py-3 first:pt-0 last:border-0 last:pb-0 sm:grid sm:grid-cols-[9rem_1fr] sm:items-baseline sm:gap-x-4">
+				<span class="block font-mono text-xs tabular-nums text-printer-ink-light">
 					{record.period}
 				</span>
 				<div class="mt-1 sm:mt-0">
@@ -30,7 +30,7 @@ const { records } = Astro.props;
 							<span class="ml-2 print-label text-printer-ink-light">{record.status}</span>
 						)}
 					</div>
-					<div class="mt-0.5 font-mono text-[11px] text-printer-ink-light">
+					<div class="mt-0.5 font-mono text-xs text-printer-ink-light">
 						{record.academy} · {record.major}
 					</div>
 				</div>

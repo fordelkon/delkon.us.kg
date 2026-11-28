@@ -27,9 +27,9 @@ export default {
 							marginBottom: "0.75rem",
 						},
 						p: {
-							marginTop: "1.25rem",
-							marginBottom: "1.25rem",
-							lineHeight: "2rem",
+							marginTop: "1.25em",
+							marginBottom: "1.25em",
+							lineHeight: "1.8",
 							color: "color-mix(in oklab, var(--color-printer-ink) 85%, transparent)",
 						},
 						/* Prose anchor style (receipt link). Kept here because the
@@ -95,7 +95,7 @@ export default {
 						li: {
 							marginTop: "0.375rem",
 							marginBottom: "0.375rem",
-							lineHeight: "1.75rem",
+							lineHeight: "1.8",
 							color: "color-mix(in oklab, var(--color-printer-ink) 80%, transparent)",
 						},
 						blockquote: {

@@ -47,17 +47,13 @@ const meta = {
 		<AboutIdentity quote="You can outsource your thinking, but you cannot outsource your understanding…" />
 	</div>
 
-	<PrintedDivider style="dotted" />
-
-	<section>
+	<section class="mt-(--receipt-section-gap)">
 		<PrintedSection label="Education" />
 		<h2 class="sr-only">Education</h2>
 		<EducationRecords records={education} />
 	</section>
 
-	<PrintedDivider style="dashed" />
-
-	<section>
+	<section class="mt-(--receipt-section-gap)">
 		<PrintedSection label="Tools I use" />
 		<h2 class="sr-only">Tools I use</h2>
 		<SkillInventory skills={skills} />
@@ -65,8 +61,8 @@ const meta = {
 
 	<PrintedDivider style="dashed" />
 
-	<p class="prose prose-sm max-w-none font-serif sm:prose-base">
+	<p class="font-mono text-sm leading-relaxed text-printer-ink-light">
 		在这里记录学习、写代码和使用工具时遇到的小问题。想持续阅读，可以订阅
-		<a href="/rss.xml">文章 RSS</a> 和 <a href="/notes/rss.xml">便签 RSS</a>。
+		<a class="printer-link" href="/rss.xml">文章 RSS</a> 和 <a class="printer-link" href="/notes/rss.xml">便签 RSS</a>。
 	</p>
 </PageLayout>

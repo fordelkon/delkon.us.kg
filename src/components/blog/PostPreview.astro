@@ -15,27 +15,38 @@ const { as: Tag = "div", post, withDesc = false, showSeries = false } = Astro.pr
 const series = showSeries ? await getSeriesContext(post) : undefined;
 ---
 
-<div class:list={[withDesc && "py-(--receipt-row-padding)"]}>
-	<a class:list={["receipt-row receipt-row-link", withDesc && "py-0"]} href={entryUrl(post)}>
-		{!withDesc && <FormattedDate class="print-label text-printer-ink-light tabular-nums" date={post.data.publishDate} />}
-		<Tag class="font-serif text-base leading-snug tracking-tight sm:text-lg">
+<div class:list={[withDesc && "py-3.5"]}>
+	<a
+		class:list={[
+			"receipt-row receipt-row-link",
+			withDesc && "py-0 sm:grid sm:grid-cols-[minmax(0,1fr)_auto] sm:items-baseline sm:gap-x-4",
+		]}
+		href={entryUrl(post)}
+	>
+		<FormattedDate
+			class={withDesc
+				? "receipt-meta sm:col-start-2 sm:row-start-1"
+				: "print-label text-printer-ink-light tabular-nums"}
+			date={post.data.publishDate}
+		/>
+		<Tag class:list={[
+			"font-serif text-base leading-snug tracking-tight sm:text-lg",
+			withDesc && "sm:col-start-1 sm:row-start-1",
+		]}>
 			{post.data.draft && <span class="text-red-500">(Draft) </span>}
 			{post.data.title}
 		</Tag>
 		{withDesc && (
-			<p class="line-clamp-2 font-serif text-sm leading-relaxed text-printer-ink/80">
+			<p class="line-clamp-2 font-serif text-sm leading-relaxed text-printer-ink/80 sm:col-span-full">
 				{post.data.description}
 			</p>
 		)}
 	</a>
-	{(withDesc || series) && (
-		<div class:list={["flex flex-wrap items-center gap-x-3", withDesc ? "mt-1" : "-mt-1 mb-1"]}>
-			{withDesc && <FormattedDate class="receipt-meta" date={post.data.publishDate} />}
-			{series && (
-				<a class="receipt-section-link printer-link" href={seriesUrl(series.group.id)}>
-					系列 · {series.group.title}
-				</a>
-			)}
+	{series && (
+		<div class={withDesc ? "mt-1" : "-mt-1 mb-1"}>
+			<a class="receipt-section-link printer-link" href={seriesUrl(series.group.id)}>
+				系列 · {series.group.title}
+			</a>
 		</div>
 	)}
 </div>

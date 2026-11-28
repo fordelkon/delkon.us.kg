@@ -1,5 +1,5 @@
 ---
-import { type CollectionEntry, render } from "astro:content";
+import type { CollectionEntry } from "astro:content";
 import type { GetStaticPaths, Page } from "astro";
 import { Icon } from "astro-icon/components";
 import Note from "@/components/note/Note.astro";
@@ -8,7 +8,6 @@ import SeriesArchive from "@/components/SeriesArchive.astro";
 import { getPublishedNotes } from "@/data/entries";
 import { getSeriesGroups, type SeriesGroup } from "@/data/series";
 import PageLayout from "@/layouts/Base.astro";
-import { contentStyles } from "@/styles/content-styles";
 
 export const getStaticPaths = (async ({ paginate }) => {
 	const MAX_NOTES_PER_PAGE = 10;
@@ -29,11 +28,7 @@ interface Props {
 }
 
 const { page, seriesGroups } = Astro.props;
-const notes = await Promise.all(page.data.map(async (note) => ({ note, ...(await render(note)) })));
-
-const stylesheets = contentStyles(
-	...notes.map(({ remarkPluginFrontmatter }) => remarkPluginFrontmatter),
-);
+const hasSeries = page.currentPage === 1 && seriesGroups.length > 0;
 
 const meta = {
 	description: "Read my collection of notes",
@@ -41,7 +36,7 @@ const meta = {
 };
 ---
 
-<PageLayout meta={meta} stylesheets={stylesheets}>
+<PageLayout meta={meta}>
 	<header class="mb-(--receipt-page-heading-gap) flex items-center gap-3">
 		<h1 class="receipt-title">Notes</h1>
 		<a class="text-printer-accent hover:text-printer-ink" href="/notes/rss.xml" target="_blank">
@@ -49,17 +44,29 @@ const meta = {
 			<Icon aria-hidden="true" class="h-4 w-4" focusable="false" name="mdi:rss" />
 		</a>
 	</header>
-	{page.currentPage === 1 && <SeriesArchive groups={seriesGroups} />}
-	{notes.length > 0 && (
-		<ul class="divide-y divide-dotted divide-printer-ink/10" role="list">
-			{notes.map(({ note, Content }) => (
-				<li>
-					<Note note={note} as="h2" isPreview>
-						<Content />
-					</Note>
-				</li>
-			))}
-		</ul>
+	{hasSeries && (
+		<section aria-labelledby="note-series">
+			<h2 class="receipt-section-title mb-(--receipt-heading-gap)" id="note-series">
+				系列
+			</h2>
+			<SeriesArchive groups={seriesGroups} headingLevel="h3" />
+		</section>
+	)}
+	{page.data.length > 0 && (
+		<>
+			{hasSeries && (
+				<h2 class="receipt-section-title" id="note-stream">
+					近期便签
+				</h2>
+			)}
+			<ul class="receipt-list" aria-labelledby={hasSeries ? "note-stream" : undefined} role="list">
+				{page.data.map((note) => (
+					<li>
+						<Note note={note} as={hasSeries ? "h3" : "h2"} isPreview />
+					</li>
+				))}
+			</ul>
+		</>
 	)}
 	<Pagination page={page} />
 </PageLayout>

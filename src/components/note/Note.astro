@@ -4,6 +4,7 @@ import type { HTMLTag, Polymorphic } from "astro/types";
 import FormattedDate from "@/components/FormattedDate.astro";
 import SeriesBadge from "@/components/SeriesBadge.astro";
 import TagLinks from "@/components/TagLinks.astro";
+import { getNoteSummary } from "@/data/note-summary";
 import { entryUrl } from "@/data/routes";
 import type { SeriesContext } from "@/data/series";
 
@@ -18,60 +19,68 @@ type Props<Tag extends HTMLTag> = Polymorphic<{ as: Tag }> & {
 
 const { as: Tag = "div", note, isPreview = false, compact = false, series } = Astro.props;
 const isLinkedRow = isPreview && compact;
+const isStreamEntry = isPreview && !compact;
+const summary = isStreamEntry ? getNoteSummary(note) : "";
 const Container = isLinkedRow ? "a" : "article";
 ---
 
 <Container
-	class:list={[
-		isPreview && "receipt-row",
-		isLinkedRow && "receipt-row-link",
-		isPreview && !compact && "group hover:bg-printer-ink/3 focus-within:bg-printer-ink/3",
-	]}
+	class:list={[isLinkedRow && "receipt-row receipt-row-link", isStreamEntry && "py-6 sm:py-8"]}
 	data-pagefind-body={isPreview ? undefined : true}
 	href={isLinkedRow ? entryUrl(note) : undefined}
 >
-	<Tag
+	<header
 		class:list={[
-			"font-serif leading-snug tracking-tight",
-			isPreview ? "text-base sm:text-lg" : "text-2xl font-bold text-printer-ink sm:text-3xl",
-			isPreview && !compact && "text-printer-ink transition-colors group-hover:text-printer-accent",
+			"flex flex-col items-start gap-1",
+			!isPreview && "border-b border-dashed border-(--receipt-rule) pb-4",
 		]}
 	>
-		{
-			isPreview && !compact ? (
+		<Tag
+			class:list={[
+				"font-serif leading-snug tracking-tight",
+				isPreview ? "text-base sm:text-lg" : "text-2xl font-bold text-printer-ink sm:text-3xl",
+			]}
+		>
+			{isStreamEntry ? (
 				<a
-					class="rounded-xs outline-hidden focus-visible:ring-2 focus-visible:ring-printer-accent/40"
+					class="printer-link rounded-xs hover:text-printer-accent focus-visible:outline-2 focus-visible:outline-printer-accent"
 					href={entryUrl(note)}
 				>
 					{note.data.title}
 				</a>
 			) : (
 				<>{note.data.title}</>
-			)
-		}
-	</Tag>
-	<FormattedDate
-		class="print-label text-printer-ink-light tabular-nums"
-		dateTimeOptions={{
-			hour: "2-digit",
-			minute: "2-digit",
-			year: "2-digit",
-			month: "2-digit",
-			day: "2-digit",
-		}}
-		date={note.data.publishDate}
-	/>
-	{!isPreview && series && (
-		<div class="mt-3 print-label text-printer-ink-light">
-			<SeriesBadge series={series} />
-		</div>
+			)}
+		</Tag>
+		<FormattedDate
+			class="print-label text-printer-ink-light tabular-nums"
+			dateTimeOptions={{
+				hour: "2-digit",
+				minute: "2-digit",
+				year: "2-digit",
+				month: "2-digit",
+				day: "2-digit",
+			}}
+			date={note.data.publishDate}
+		/>
+		{!isPreview && series && (
+			<div class="mt-3 print-label text-printer-ink-light">
+				<SeriesBadge series={series} />
+			</div>
+		)}
+		{!isPreview && <TagLinks tags={note.data.tags} indexed />}
+	</header>
+	{isStreamEntry && (
+		<>
+			{summary && <p class="mt-3 font-serif text-base leading-[1.8] text-printer-ink">{summary}</p>}
+			<a class="receipt-section-link printer-link mt-3" href={entryUrl(note)}>
+				阅读全文<span class="sr-only">《{note.data.title}》</span>
+				<span aria-hidden="true"> →</span>
+			</a>
+		</>
 	)}
-	{!isPreview && <TagLinks tags={note.data.tags} indexed />}
-	{!compact && (
-		<div
-			class="prose prose-sm mt-3 max-w-none font-serif sm:prose-base [&_table]:block [&_table]:overflow-x-auto"
-			class:list={{ "line-clamp-6": isPreview }}
-		>
+	{!isPreview && !compact && (
+		<div class="prose prose-sm mt-5 max-w-none font-serif sm:prose-base [&_table]:block [&_table]:overflow-x-auto">
 			<slot />
 		</div>
 	)}

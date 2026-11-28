@@ -10,16 +10,17 @@ const {
 	page: {
 		url: { next, prev },
 	},
-	labels = { next: "Next Page →", prev: "← Previous Page" },
+	labels = { next: "下一页 →", prev: "← 上一页" },
 } = Astro.props;
 ---
 
 {
 	(prev || next) && (
-		<nav class="mt-10 flex items-center justify-between gap-4 border-t border-dashed border-printer-ink/10 pt-4 print-label">
+		<nav aria-label="分页" class="mt-10 flex items-center gap-4 border-t border-dashed border-(--receipt-rule) pt-4">
 			{prev && (
 				<a
-					class="text-printer-ink-light transition-colors hover:text-printer-accent focus-visible:text-printer-accent"
+					class="receipt-section-link"
+					rel="prev"
 					href={prev}
 				>
 					{labels.prev}
@@ -27,7 +28,8 @@ const {
 			)}
 			{next && (
 				<a
-					class="text-printer-ink-light transition-colors hover:text-printer-accent focus-visible:text-printer-accent"
+					class="receipt-section-link ms-auto"
+					rel="next"
 					href={next}
 				>
 					{labels.next}

@@ -14,6 +14,7 @@ import { orderLinkedPosts, type PostNeighborhood } from "@/data/post-links";
 import { ogImageUrl } from "@/data/routes";
 import { getSeriesContext } from "@/data/series";
 import { type ContentFeatures, contentStyles } from "@/styles/content-styles";
+import { generateToc } from "@/utils/generateToc";
 
 import BaseLayout from "./Base.astro";
 
@@ -26,6 +27,7 @@ interface Props {
 }
 
 const { post, neighborhood, headings, readingTime, contentFrontmatter } = Astro.props;
+const toc = generateToc(headings);
 const { ogImage, title, description, updatedDate, publishDate } = post.data;
 const socialImage = ogImage ?? ogImageUrl(post.id);
 const articleDate = updatedDate?.toISOString() ?? publishDate.toISOString();
@@ -62,6 +64,11 @@ const stylesheets = contentStyles(contentFrontmatter, {
 		<div id="blog-hero" class="mb-12">
 			<Masthead content={post} readingTime={readingTime} series={series} />
 			<SeriesNav entry={post} />
+			{!!toc.length && (
+				<div class="mt-5 border-y border-dashed border-(--receipt-rule) xl:hidden [&_summary]:py-3 [&_summary]:text-xs" data-pagefind-ignore>
+					<TOC items={toc} inline />
+				</div>
+			)}
 		</div>
 		<div class="prose prose-sm min-w-0 max-w-none font-serif sm:prose-base [&_table]:block [&_table]:max-w-full [&_table]:overflow-x-auto">
 			{inlineParts && <Fragment set:html={inlineParts[0]} />}
@@ -82,9 +89,9 @@ const stylesheets = contentStyles(contentFrontmatter, {
 			</PostGraph>
 		</Fragment>
 	)}
-	{!!headings.length && (
+	{!!toc.length && (
 		<Fragment slot="gutter">
-			<TOC headings={headings} />
+			<TOC items={toc} />
 		</Fragment>
 	)}
 	<button

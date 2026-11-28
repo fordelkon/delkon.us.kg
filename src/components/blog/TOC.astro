@@ -1,26 +1,27 @@
 ---
-import type { MarkdownHeading } from "astro";
-import { generateToc } from "@/utils/generateToc";
+import type { TocItem } from "@/utils/generateToc";
 import PostDisclosure from "./PostDisclosure.astro";
 import TOCHeading from "./TOCHeading.astro";
 
 interface Props {
-	headings: MarkdownHeading[];
+	items: TocItem[];
+	inline?: boolean;
 }
 
-const { headings } = Astro.props;
-const toc = generateToc(headings);
+const { items, inline = false } = Astro.props;
 ---
 
-<PostDisclosure title="Contents" open>
-	<nav aria-label="Table of contents" class="relative w-full" data-toc>
-		<div
-			aria-hidden="true"
-			class="pointer-events-none absolute top-0 start-0 h-2 w-0.5 origin-top bg-printer-accent opacity-0 transition-[transform,opacity] duration-300 motion-reduce:transition-none"
-			data-toc-marker
-		></div>
+<PostDisclosure title="本文目录" open={!inline}>
+	<nav aria-label="本文目录" class="relative w-full" data-toc={inline ? undefined : ""}>
+		{!inline && (
+			<div
+				aria-hidden="true"
+				class="pointer-events-none absolute top-0 start-0 h-2 w-0.5 origin-top bg-printer-accent opacity-0 transition-[transform,opacity] duration-300 motion-reduce:transition-none"
+				data-toc-marker
+			></div>
+		)}
 		<ol class="post-disclosure-list">
-			{toc.map((heading) => (
+			{items.map((heading) => (
 				<TOCHeading heading={heading} />
 			))}
 		</ol>
