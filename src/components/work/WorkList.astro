@@ -9,29 +9,36 @@ interface Props {
 const { records } = Astro.props;
 ---
 
-<ul class="grid gap-x-6 border-y border-(--receipt-rule) sm:grid-cols-2" role="list">
-	{records.map(({ href, name, summary, icon }) => (
-		<li class="border-b border-dotted border-(--receipt-rule) last:border-b-0 sm:[&:nth-last-child(2):nth-child(odd)]:border-b-0">
-			<a
-				class="group receipt-row-link flex h-full items-start gap-3 py-4"
-				href={href}
-				{...(href.startsWith("http") ? { target: "_blank", rel: "noreferrer" } : {})}
-			>
-				<Image
-					alt=""
-					class="size-10 shrink-0 object-contain saturate-75 group-hover:saturate-100 group-focus-visible:saturate-100"
-					height="40"
-					densities={[1, 2]}
-					format="webp"
-					loading="lazy"
-					src={icon}
-					width="40"
-				/>
-				<div class="min-w-0 flex-1">
-					<h3 class="font-mono text-[0.9375rem] font-semibold">{name}</h3>
-					<p class="mt-1 font-serif text-sm leading-relaxed text-printer-ink-light">{summary}</p>
-				</div>
-			</a>
-		</li>
-	))}
+<ul class="receipt-list receipt-group-rule" role="list">
+	{records.map(({ href, name, summary, icon }) => {
+		const isExternal = href.startsWith("http");
+
+		return (
+			<li>
+				<a
+					class="receipt-row-link -mx-2 grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-3 rounded-xs px-2 py-3"
+					href={href}
+					{...(isExternal ? { target: "_blank", rel: "noreferrer" } : {})}
+				>
+					<Image
+						alt=""
+						class="size-8 object-contain"
+						height="32"
+						densities={[1, 2]}
+						format="webp"
+						loading="lazy"
+						src={icon}
+						width="32"
+					/>
+					<div>
+						<h3 class="font-mono text-[0.9375rem] leading-snug font-semibold">{name}</h3>
+						<p class="mt-1 font-serif text-sm leading-relaxed text-pretty text-printer-ink-light">
+							{summary}
+						</p>
+					</div>
+					{isExternal && <span aria-hidden="true" class="text-sm text-printer-ink-light">↗</span>}
+				</a>
+			</li>
+		);
+	})}
 </ul>

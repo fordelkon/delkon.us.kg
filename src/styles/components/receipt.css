@@ -4,7 +4,7 @@
 /* The negative inline margin expands the hit area without moving the ink
    away from the paper's text edge. Rows own their padding; list items do not. */
 .receipt-row {
-	@apply -mx-2 flex flex-col gap-1 rounded-md px-2 transition-colors;
+	@apply -mx-2 flex flex-col gap-1 rounded-xs px-2 transition-colors;
 	padding-block: var(--receipt-row-padding);
 }
 
@@ -40,25 +40,26 @@
 
 .receipt-register .receipt-row {
 	margin-inline: calc(-1 * var(--register-inset)) 0;
-	padding-inline: var(--register-inset) 0;
+	padding-inline: var(--register-inset) 0.5rem;
 }
 
 .receipt-register li::before {
 	position: absolute;
-	inset-block-start: calc(var(--receipt-row-padding) + 0.5rem);
+	inset-block-start: calc(var(--receipt-row-padding) + 0.75rem);
 	inset-inline-start: calc(-1 * var(--register-inset));
 	inline-size: 0.375rem;
 	border-block-start: 1px solid var(--receipt-rule);
+	transform: translateY(-0.5px);
 	pointer-events: none;
 	content: "";
 }
 
 .receipt-archive-heading {
-	@apply mb-(--receipt-heading-gap) font-mono text-sm font-semibold text-printer-ink tabular-nums;
+	@apply mb-(--receipt-heading-gap) font-mono text-sm font-semibold text-printer-ink tabular-nums lining-nums;
 }
 
 .receipt-section-title {
-	@apply font-serif text-lg leading-snug font-semibold text-printer-ink;
+	@apply font-serif text-lg leading-snug font-semibold text-printer-ink lining-nums;
 }
 
 .receipt-section-header {
@@ -97,23 +98,23 @@
 
 /* Index and utility-page titles share a scale; article mastheads remain larger. */
 .receipt-title {
-	@apply font-serif text-2xl leading-tight font-bold tracking-tight text-balance sm:text-3xl;
+	@apply font-serif text-2xl leading-tight font-bold text-balance lining-nums sm:text-3xl;
 }
 
 .receipt-reading-title {
-	@apply font-serif text-3xl leading-tight font-bold tracking-tight text-balance sm:text-4xl;
+	@apply font-serif text-3xl leading-tight font-bold text-balance lining-nums sm:text-4xl;
 }
 
 /* Small mono chip label: font, size, tracking, and case in one class.
-   (The tracking-[0.3em] variant lives in .print-label-wide below.) */
+   (The wider tracking-[0.12em] variant lives in .print-label-wide below.) */
 .print-label {
-	@apply font-mono text-[0.6875rem] tracking-widest uppercase;
+	@apply font-mono text-[0.6875rem] tracking-[0.06em] uppercase;
 }
 
-/* Same idiom with the wider 0.3em tracking used by section labels, year
+/* Same idiom with the wider 0.12em tracking used by section labels, year
    headings, and the TOC summary. */
 .print-label-wide {
-	@apply font-mono text-[0.6875rem] tracking-[0.2em] uppercase;
+	@apply font-mono text-[0.6875rem] tracking-[0.12em] uppercase;
 }
 
 .post-disclosure-list {

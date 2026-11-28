@@ -13,10 +13,10 @@ const { neighbors, edges } = neighborhood;
 const points = layoutPostGraph(postId, neighborhood);
 ---
 
-<aside aria-label="Article links" class="flex min-h-0 flex-1 flex-col">
-	<h2 class="print-label-wide shrink-0 text-printer-ink-light">Link graph</h2>
+<aside aria-label="关联文章" class="flex min-h-0 flex-1 flex-col">
+	<h2 class="print-label-wide shrink-0 text-printer-ink-light">关联脉络</h2>
 	<post-link-graph class="pointer-events-auto block shrink-0">
-		<svg class="mt-2 block w-full" viewBox="0 0 160 160" role="group" aria-label="Linked articles">
+		<svg class="mt-2 block w-full" viewBox="0 0 160 160" role="group" aria-label="文章关联图谱">
 			<g aria-hidden="true" class="graph-edges">
 				{edges.map(({ source, target }) => {
 					const from = points.get(source);
@@ -162,6 +162,6 @@ const points = layoutPostGraph(postId, neighborhood);
 
 	.graph-label {
 		min-height: 2lh;
-		overflow-wrap: anywhere;
+		overflow-wrap: break-word;
 	}
 </style>

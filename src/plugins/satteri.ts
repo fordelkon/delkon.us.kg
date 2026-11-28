@@ -54,6 +54,7 @@ export function satteriReadingTimePlugin(): () => MdastPluginDefinition {
 				done = true;
 				const textOnPage = mdastToString(root);
 				const readingTime = getReadingTime(textOnPage);
+				const minutes = Math.max(1, Math.round(readingTime.minutes));
 
 				const astro = ctx.data.astro;
 
@@ -61,7 +62,7 @@ export function satteriReadingTimePlugin(): () => MdastPluginDefinition {
 					throw new Error("Reading time requires Astro frontmatter context.");
 				}
 
-				astro.frontmatter.readingTime = readingTime.text;
+				astro.frontmatter.readingTime = `约 ${minutes} 分钟`;
 			},
 		};
 	};

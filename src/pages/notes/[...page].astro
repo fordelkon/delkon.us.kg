@@ -39,13 +39,13 @@ const meta = {
 <PageLayout meta={meta}>
 	<header class="mb-(--receipt-page-heading-gap) flex items-baseline justify-between gap-3">
 		<h1 class="receipt-title">便签</h1>
-		<a class="receipt-section-link gap-1" href="/notes/rss.xml" target="_blank">
+		<a class="receipt-section-link min-h-11 gap-1" href="/notes/rss.xml" target="_blank">
 			<Icon aria-hidden="true" class="h-4 w-4" focusable="false" name="mdi:rss" />
 			便签 RSS
 		</a>
 	</header>
 	{hasSeries && (
-		<section aria-labelledby="note-series">
+		<section class="mb-(--receipt-section-gap)" aria-labelledby="note-series">
 			<h2 class="receipt-section-title mb-(--receipt-heading-gap)" id="note-series">
 				系列
 			</h2>
@@ -53,20 +53,20 @@ const meta = {
 		</section>
 	)}
 	{page.data.length > 0 && (
-		<>
+		<section aria-labelledby={hasSeries ? "note-stream" : undefined}>
 			{hasSeries && (
 				<h2 class="receipt-section-title mb-(--receipt-heading-gap)" id="note-stream">
 					近期便签
 				</h2>
 			)}
-			<ul class="receipt-list receipt-group-rule" aria-labelledby={hasSeries ? "note-stream" : undefined} role="list">
+			<ul class="receipt-list receipt-group-rule" role="list">
 				{page.data.map((note) => (
 					<li>
 						<Note note={note} as={hasSeries ? "h3" : "h2"} isPreview />
 					</li>
 				))}
 			</ul>
-		</>
+		</section>
 	)}
 	<Pagination page={page} />
 </PageLayout>

@@ -15,17 +15,17 @@ export const siteConfig: SiteConfig = {
 	author: "Delkon",
 	// Used as the default description meta property and webmanifest description
 	description: "Delkon 的个人博客",
-	// HTML lang property, found in src/layouts/Base.astro L:18 & astro.config.ts L:48
-	lang: "en-GB",
-	// Meta property, found in src/components/BaseHead.astro L:42
-	ogLocale: "en_GB",
+	// HTML lang property, found in src/layouts/Base.astro L:30 & astro.config.ts L:54
+	lang: "zh-CN",
+	// Meta property, found in src/components/BaseHead.astro L:57
+	ogLocale: "zh_CN",
 	// Determines whether to show the logo in the templates header
 	showLogo: true,
-	// Date.prototype.toLocaleDateString() parameters, found in src/utils/date.ts.
+	// Default numeric receipt date options consumed by src/utils/date.ts.
 	date: {
 		options: {
-			day: "numeric",
-			month: "short",
+			day: "2-digit",
+			month: "2-digit",
 			year: "numeric",
 		},
 	},
@@ -54,16 +54,30 @@ export const menuLinks: { path: string; title: string }[] = [
 // https://expressive-code.com/reference/configuration/
 export const expressiveCodeOptions: AstroExpressiveCodeOptions = {
 	styleOverrides: {
-		borderRadius: "4px",
+		borderRadius: "2px",
+		borderWidth: "1px",
+		codeBackground: ({ theme }) => (theme.type === "dark" ? "#262521" : "#f3f0e7"),
+		borderColor: ({ theme }) => (theme.type === "dark" ? "#3f3d37" : "#dfd9cc"),
 		codeFontFamily:
 			'"JetBrains Mono", "SF Mono", "Fira Code", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace',
 		codeFontSize: "0.875rem",
 		codeLineHeight: "1.7142857rem",
 		codePaddingInline: "1rem",
+		uiFontFamily:
+			'"JetBrains Mono", "PingFang SC", "Noto Sans Mono CJK SC", ui-monospace, monospace',
+		uiLineHeight: "inherit",
 		frames: {
 			frameBoxShadowCssValue: "none",
+			editorActiveTabBackground: ({ theme }) => (theme.type === "dark" ? "#262521" : "#f3f0e7"),
+			editorActiveTabIndicatorBottomColor: ({ theme }) =>
+				theme.type === "dark" ? "#efa479" : "#ff6b35",
+			editorTabBarBackground: ({ theme }) => (theme.type === "dark" ? "#1f1e1b" : "#ebe7dc"),
+			editorTabBarBorderBottomColor: ({ theme }) => (theme.type === "dark" ? "#3f3d37" : "#dfd9cc"),
+			terminalBackground: ({ theme }) => (theme.type === "dark" ? "#262521" : "#f3f0e7"),
+			terminalTitlebarBackground: ({ theme }) => (theme.type === "dark" ? "#1f1e1b" : "#ebe7dc"),
+			terminalTitlebarBorderBottomColor: ({ theme }) =>
+				theme.type === "dark" ? "#3f3d37" : "#dfd9cc",
 		},
-		uiLineHeight: "inherit",
 	},
 	themeCssSelector(theme, { styleVariants }) {
 		// If one dark and one light theme are available

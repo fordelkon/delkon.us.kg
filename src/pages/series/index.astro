@@ -1,7 +1,7 @@
 ---
 import BrowseNav from "@/components/BrowseNav.astro";
 import PostFeedLink from "@/components/blog/PostFeedLink.astro";
-import FormattedDate from "@/components/FormattedDate.astro";
+import PostPreview from "@/components/blog/PostPreview.astro";
 import SeriesArchive from "@/components/SeriesArchive.astro";
 import { getPublishedPosts } from "@/data/entries";
 import { entryUrl } from "@/data/routes";
@@ -34,15 +34,7 @@ const meta = { title: "Series", description: "按系列顺序阅读，或直接�
 			<ul class="receipt-list receipt-group-rule" role="list">
 				{standalonePosts.map((post) => (
 					<li>
-						<a class="receipt-row-link block rounded-xs py-(--receipt-row-padding)" href={entryUrl(post)} aria-labelledby={`title-${post.id}`}>
-							<div class="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
-								<h3 id={`title-${post.id}`} class="font-serif text-base leading-snug tracking-tight sm:text-lg">
-									{post.data.title}
-								</h3>
-								<FormattedDate class="receipt-meta" date={post.data.publishDate} />
-							</div>
-							<p class="mt-2 font-serif text-sm leading-relaxed text-printer-ink-light">{post.data.description}</p>
-						</a>
+						<PostPreview as="h3" post={post} withDesc />
 					</li>
 				))}
 			</ul>

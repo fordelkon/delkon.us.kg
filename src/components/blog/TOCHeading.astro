@@ -7,30 +7,23 @@ interface Props {
 }
 
 const {
-	heading: { children, depth, slug, text },
+	heading: { children, slug, text },
 	nested = false,
 } = Astro.props;
 ---
 
-<li class={`${depth > 2 ? "ms-2" : ""}`}>
+<li class={nested ? "ms-2.5" : undefined}>
 	<a
 		class:list={[
-			"post-disclosure-link relative block ps-3 wrap-anywhere xl:line-clamp-2",
-			{ "mt-2": depth > 2 },
+			"post-disclosure-link block wrap-break-word aria-[current=true]:font-medium xl:line-clamp-3",
+			nested && "text-[0.6875rem]",
 		]}
 		href={`#${slug}`}
 	>
-		<span
-			aria-hidden="true"
-			class:list={[
-				"absolute start-0 top-[0.55em] size-1.5 rounded-full border border-printer-ink",
-				{ "bg-printer-ink": !nested },
-			]}
-		></span>
 		{text}
 	</a>
 	{!!children.length && (
-		<ol>
+		<ol class="mt-2 flex flex-col gap-2">
 			{children.map((subheading) => (
 				<Astro.self heading={subheading} nested />
 			))}

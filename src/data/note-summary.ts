@@ -19,8 +19,6 @@ function hasRichContent(node: MdastNode): boolean {
 const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
 
 export function getNoteSummary(note: CollectionEntry<"note">) {
-	const description = note.data.description?.trim();
-
 	const parse = note.filePath?.endsWith(".mdx") ? mdxToMdast : markdownToMdast;
 	const tree = parse(note.body ?? "", { features: { directive: true, math: true } });
 
@@ -34,7 +32,7 @@ export function getNoteSummary(note: CollectionEntry<"note">) {
 		if (paragraph) break;
 	}
 
-	const text = description || paragraph;
+	const text = paragraph;
 	let length = 0;
 
 	for (const { index } of graphemes.segment(text)) {
@@ -45,7 +43,6 @@ export function getNoteSummary(note: CollectionEntry<"note">) {
 
 	return {
 		text,
-		hasMore:
-			blocks.length > 0 && (blocks.length > 1 || blocks.some(hasRichContent) || text !== paragraph),
+		hasMore: blocks.length > 0 && (blocks.length > 1 || blocks.some(hasRichContent)),
 	};
 }

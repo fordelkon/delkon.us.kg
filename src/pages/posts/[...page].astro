@@ -45,8 +45,11 @@ const groupedByYear = groupPostsByYear(page.data.filter((post) => !pinnedIds.has
 	<BrowseNav current="posts" />
 	{page.currentPage === 1 && pinnedPosts.length > 0 && (
 		<section class="mb-(--receipt-section-gap)" aria-labelledby="pinned-posts">
-			<h2 id="pinned-posts" class="receipt-archive-heading">置顶文章</h2>
-			<ul class="receipt-register receipt-list" role="list">
+			<h2 id="pinned-posts" class="receipt-archive-heading flex items-center gap-1.5">
+				<span aria-hidden="true" class="text-printer-accent">◆</span>
+				置顶文章
+			</h2>
+			<ul class="receipt-register receipt-list bg-printer-ink/3" role="list">
 				{pinnedPosts.map((post) => (
 					<li>
 						<PostPreview showSeries as="h3" post={post} withDesc />

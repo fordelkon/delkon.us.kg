@@ -1,5 +1,6 @@
 ---
 import BrowseNav from "@/components/BrowseNav.astro";
+import PostFeedLink from "@/components/blog/PostFeedLink.astro";
 import { tagUrl } from "@/data/routes";
 import { getTagDirectory, tagGroups } from "@/data/tags";
 import PageLayout from "@/layouts/Base.astro";
@@ -7,7 +8,10 @@ import PageLayout from "@/layouts/Base.astro";
 const tags = await getTagDirectory();
 ---
 <PageLayout meta={{ title: "Tags", description: "按主题、方法与语言查找文章和笔记。" }}>
-	<h1 class="receipt-title">标签索引</h1>
+	<header class="flex items-baseline justify-between gap-3">
+		<h1 class="receipt-title">标签索引</h1>
+		<PostFeedLink />
+	</header>
 	<BrowseNav current="tags" />
 	{tagGroups.map((group) => {
 		const members = tags.filter((tag) => tag.group === group.id);
@@ -19,9 +23,9 @@ const tags = await getTagDirectory();
 				</h2>
 				<ul class="receipt-group-rule grid gap-x-8 sm:grid-cols-2" role="list">
 					{members.map((tag) => (
-						<li class="border-b border-dotted border-(--receipt-rule-subtle)">
-							<a class="receipt-row-link -mx-2 flex min-h-11 px-2 items-baseline justify-between gap-3 py-2.5" href={tagUrl(tag.id)}>
-								<span class="min-w-0 font-serif text-base wrap-anywhere"><span aria-hidden="true" class="me-1 text-printer-ink-light">#</span>{tag.title}</span>
+						<li class="border-b border-dotted border-(--receipt-rule-subtle) last:border-b-0 sm:[&:nth-last-child(2):nth-child(odd)]:border-b-0">
+							<a class="receipt-row-link -mx-2 flex min-h-11 items-baseline justify-between gap-3 rounded-xs px-2 py-2.5" href={tagUrl(tag.id)}>
+								<span class="min-w-0 font-mono text-sm wrap-break-word"><span aria-hidden="true" class="me-0.5 text-printer-ink-light/70">#</span>{tag.title}</span>
 								<span class="receipt-meta shrink-0">{tag.count} 篇</span>
 							</a>
 						</li>

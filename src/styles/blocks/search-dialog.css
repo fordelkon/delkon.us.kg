@@ -19,7 +19,7 @@ body:has(> pagefind-modal > dialog:modal) {
 		max-width: var(--pf-modal-max-width);
 		max-height: calc(var(--search-view-height, 100dvh) - 2 * var(--search-panel-gap));
 		margin: 0;
-		border-radius: 12px;
+		border-radius: 2px;
 	}
 
 	pagefind-modal .pf-modal-close {

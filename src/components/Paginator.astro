@@ -21,7 +21,7 @@ const {
 		<nav aria-label="分页" class="mt-10 grid grid-cols-[1fr_auto_1fr] items-center gap-2 border-t border-dashed border-(--receipt-rule) pt-4">
 			{prev && (
 				<a
-					class="receipt-section-link col-start-1 row-start-1 justify-self-start"
+					class="receipt-section-link col-start-1 row-start-1 min-h-11 justify-self-start"
 					rel="prev"
 					href={prev}
 				>
@@ -33,7 +33,7 @@ const {
 			</span>
 			{next && (
 				<a
-					class="receipt-section-link col-start-3 row-start-1 justify-self-end"
+					class="receipt-section-link col-start-3 row-start-1 min-h-11 justify-self-end"
 					rel="next"
 					href={next}
 				>

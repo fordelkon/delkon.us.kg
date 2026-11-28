@@ -11,21 +11,24 @@ const webMentions = await getWebmentionsForUrl(`${url}`);
 if (!webMentions.length) return;
 ---
 
-<div class="mt-12 border-t border-dashed border-printer-ink/10 pt-8">
+<div class="mt-12 border-t border-dashed border-(--receipt-rule) pt-8">
 	<h2 class="font-serif text-xl font-semibold tracking-tight text-printer-ink">
-		Webmentions for this post
+		本文提及
 	</h2>
 	<div class="mt-6 space-y-8">
 		<Likes mentions={webMentions} />
 		<Comments mentions={webMentions} />
 	</div>
-		<p class="mt-8 print-label text-printer-ink-light">
-		Responses powered by{" "}
+	<p class="mt-8 print-label text-printer-ink-light">
+		由{" "}
 		<a
-			class="transition-colors hover:text-printer-link focus-visible:text-printer-link"
+			class="printer-link transition-colors hover:text-printer-link focus-visible:text-printer-link"
 			href="https://webmention.io"
 			rel="noreferrer"
-			target="_blank">Webmentions</a
+			target="_blank"
 		>
+			Webmentions
+		</a>{" "}
+		提供响应
 	</p>
 </div>

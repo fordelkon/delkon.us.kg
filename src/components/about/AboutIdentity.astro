@@ -9,15 +9,15 @@ interface Props {
 const { quote } = Astro.props;
 ---
 
-<div class="font-serif text-[0.9375rem] leading-[1.8] text-printer-ink sm:text-base [&>p+p]:mt-4">
+<div class="font-serif text-[0.9375rem] leading-[1.8] text-pretty text-printer-ink sm:text-base [&>p+p]:mt-4">
 	<p>
 		我是
 		delkon，西安电子科技大学人工智能学院的在读硕士，研究方向是脑电信号与视觉图像的表征对齐——探索如何从
 		EEG 中检索出人眼所见的图像，并让模型泛化到不同的被试。目前围绕这一方向开发实验框架
 		KGee（尚未公开），并复现{" "}
-		<ProjectLink href="https://arxiv.org/abs/2308.13234" name="NICE" />、
-		<ProjectLink href="https://arxiv.org/abs/2403.07721" name="ATMS" />、
-		<ProjectLink href="https://arxiv.org/abs/2603.22721" name="HyFI" />{" "}
+		<ProjectLink href="https://arxiv.org/abs/2308.13234" icon="/icons/arxiv.png" name="NICE" />、
+		<ProjectLink href="https://arxiv.org/abs/2403.07721" icon="/icons/arxiv.png" name="ATMS" />、
+		<ProjectLink href="https://arxiv.org/abs/2603.22721" icon="/icons/arxiv.png" name="HyFI" />{" "}
 		等已发表方法作为对照。
 	</p>
 	<p>
@@ -26,7 +26,7 @@ const { quote } = Astro.props;
 	</p>
 	<p>
 		真正带我走进网页开发和跨平台软件开发的，是{" "}
-		<ProjectLink href="https://github.com/moeru-ai/airi" name="airi" />
+		<ProjectLink href="https://github.com/moeru-ai/airi" icon="/icons/airi.png" name="airi" />
 		，一个 3D 模型聊天桌宠项目——偶然发现它时，它已经用 Web 技术把我一直想做的事做了出来，我也在里面贡献了自己的第一个
 		commit。现在平时就用 Electron 和 Tauri 做跨平台软件，EEG 范式调控软件{" "}
 		<ProjectLink
@@ -40,22 +40,22 @@ const { quote } = Astro.props;
 	</p>
 	<p>
 		目前日常使用的 Agent 是{" "}
-		<ProjectLink href="https://claude.com/product/claude-code" name="Claude Code" />
+		<ProjectLink href="https://claude.com/product/claude-code" icon="/icons/claude-code.png" name="Claude Code" />
 		，模型搭配{" "}
-		<ProjectLink href="https://openai.com" name="GPT 6.1 Sol medium" /> 和{" "}
-		<ProjectLink href="https://chat.z.ai" name="GLM 5.3 flash" />
+		<ProjectLink href="https://openai.com" icon="/icons/openai.png" name="GPT 6.1 Sol medium" /> 和{" "}
+		<ProjectLink href="https://chat.z.ai" icon="/icons/glm.png" name="GLM 5.3 flash" />
 		，供应商代理用{" "}
-		<ProjectLink href="https://github.com/yetone/magpie" name="magpie" />
+		<ProjectLink href="https://github.com/yetone/magpie" icon="/icons/magpie.png" name="magpie" />
 		，技能主要来自{" "}
-		<ProjectLink href="https://github.com/mattpocock/skills" name="mattpocock's skills" />
+		<ProjectLink href="https://github.com/mattpocock/skills" icon="/icons/github.png" name="mattpocock's skills" />
 		。
 	</p>
 	<p>值得聊的大概就这么多，Bye</p>
-	<blockquote class="mt-7 border-l-2 border-printer-ink/20 pl-4 font-serif text-sm italic leading-relaxed text-printer-ink-light sm:text-[0.9375rem]">
+	<blockquote lang="en" class="mt-7 border-l-2 border-printer-ink/20 pl-4 font-serif text-sm text-balance italic leading-relaxed text-printer-ink-light sm:text-[0.9375rem]">
 		{quote}
 	</blockquote>
 	<div class="mt-5 flex flex-wrap items-center gap-x-4 gap-y-2">
-		<a class="inline-flex min-h-9 items-center rounded-sm bg-printer-ink px-3 font-mono text-sm text-printer-paper focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-printer-link" href="/#works">查看作品 →</a>
+		<a class="receipt-row-link inline-flex min-h-9 items-center gap-2 rounded-sm border border-(--receipt-rule) px-3 font-mono text-xs pointer-coarse:min-h-11" href="/#works">查看作品 <span aria-hidden="true">→</span></a>
 		<SocialList />
 	</div>
 </div>

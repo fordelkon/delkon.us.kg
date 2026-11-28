@@ -79,7 +79,7 @@ export function satteriGithubCardPlugin(): MdastPluginDefinition {
 				]);
 
 				const hDescription = h("div", { class: "gh-description" }, [
-					{ type: "text", value: "Lorem ipsum dolor sit amet, consectetur adipiscing elit." },
+					{ type: "text", value: "Loading repository..." },
 				]);
 
 				return h("div", { id: simpleUUID, class: "github-card gh-loading" }, [

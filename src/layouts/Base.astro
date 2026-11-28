@@ -42,11 +42,11 @@ const hasGutter = Astro.slots.has("gutter");
 		<SkipLink />
 		<!-- Desk and housing chrome stay here; the paper mechanics (sheet,
 		     perforations, feed animation, paperFed script) live in
-		     PaperViewport.astro. The desk's constant px-3 is the desk margin —
-		     the paper's responsive inset is the --paper-inset token (see
-		     printer-housing.css), consumed by PaperViewport's margin and
-		     Header's feed slit. -->
-		<div class="page-grid flex min-h-screen flex-col items-center px-3 py-6 sm:py-10">
+		     PaperViewport.astro. The desk's responsive px-2 / sm:px-3 is the
+		     desk margin — the paper's responsive inset is the --paper-inset
+		     token (see printer-housing.css), consumed by PaperViewport's
+		     margin and Header's feed slit. -->
+		<div class="page-grid flex min-h-screen flex-col items-center px-2 py-4 sm:px-3 sm:py-8">
 			<div class="relative w-full max-w-3xl">
 				<!-- Keep the housing above the sheet as it retracts into the slot. -->
 				<div class="printer-sticky sticky z-30">
@@ -56,7 +56,7 @@ const hasGutter = Astro.slots.has("gutter");
 					     overflow on narrow viewports. -->
 					<div
 						aria-hidden="true"
-						class="page-grid pointer-events-none absolute inset-x-0 top-0 bottom-3"
+						class="page-grid pointer-events-none absolute inset-x-0 top-0 bottom-2"
 					></div>
 					<Header />
 				</div>
@@ -66,7 +66,7 @@ const hasGutter = Astro.slots.has("gutter");
 				{
 					hasStartGutter && (
 						<div class="pointer-events-none absolute inset-y-0 end-full hidden xl:block">
-							<div class="article-gutter flex w-48 flex-col pe-8">
+							<div class="article-gutter flex flex-col pe-8 xl:w-52">
 								<slot name="start-gutter" />
 							</div>
 						</div>
@@ -78,7 +78,7 @@ const hasGutter = Astro.slots.has("gutter");
 					   The slot owner handles its own scrolling within the viewport. */
 					hasGutter && (
 						<div class="pointer-events-none absolute inset-y-0 start-full hidden xl:block">
-							<div class="article-gutter flex w-48 flex-col ps-8">
+							<div class="article-gutter flex flex-col ps-8 xl:w-52">
 								<slot name="gutter" />
 							</div>
 						</div>
@@ -95,7 +95,7 @@ const hasGutter = Astro.slots.has("gutter");
 
 <style>
 	.article-gutter {
-		--gutter-top: clamp(1rem, calc(100dvh - 24rem), 12rem);
+		--gutter-top: clamp(9.5rem, calc(100dvh - 24rem), 11.5rem);
 		position: sticky;
 		inset-block-start: var(--gutter-top);
 		block-size: calc(100dvh - var(--gutter-top) - 4rem);

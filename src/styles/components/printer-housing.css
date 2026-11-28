@@ -13,7 +13,7 @@
    components layer: no other rule competes for these property names, so
    the layer placement has no cascade effect. */
 :root {
-	--paper-inset: 10px;
+	--paper-inset: 8px;
 	/* Short receipts keep a visible sheet without stretching sparse archives
 	   to most of the viewport. svh stays steady as mobile browser chrome moves. */
 	--paper-min-height: 50svh;
@@ -25,15 +25,30 @@
 	/* Single-layer variant for small floating paper controls (BlogPost.astro's
 	   back-to-top button): the sheet's outermost drop layer only. */
 	--paper-shadow-soft: 0 4px 12px rgba(0, 0, 0, 0.15);
+	/* Filter equivalent for the sheet wrapper so the shadow traces the torn
+	   bottom teeth cleanly without leaving a flat stripe above them. */
+	--paper-drop-shadow: drop-shadow(0 4px 12px rgba(0, 0, 0, 0.15))
+		drop-shadow(0 1px 2px rgba(0, 0, 0, 0.1));
 	/* Housing chrome (printer-header-border): the paper's drop layers plus a
 	   top inset highlight that reads as the housing catching overhead light. */
 	--housing-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.4), var(--paper-shadow);
+}
+
+html[data-theme="dark"] {
+	--paper-shadow: 0 8px 24px rgba(0, 0, 0, 0.52), 0 1px 3px rgba(0, 0, 0, 0.35);
+	--paper-shadow-soft: 0 8px 24px rgba(0, 0, 0, 0.52);
+	--paper-drop-shadow: drop-shadow(0 8px 24px rgba(0, 0, 0, 0.52))
+		drop-shadow(0 1px 3px rgba(0, 0, 0, 0.35));
 }
 
 @media (min-width: 640px) {
 	:root {
 		--paper-inset: 40px;
 	}
+}
+
+.paper-sheet {
+	filter: var(--paper-drop-shadow);
 }
 
 /* Industrial workbench grid background with a soft top glow. Used both as
@@ -59,7 +74,11 @@
 }
 html[data-theme="dark"] .page-grid {
 	background-image:
-		radial-gradient(at 50% 0%, rgba(255, 140, 90, 0.04) 0%, transparent 60%),
+		radial-gradient(
+			at 50% 0%,
+			color-mix(in oklab, var(--color-printer-accent) 5%, transparent) 0%,
+			transparent 60%
+		),
 		linear-gradient(rgba(255, 255, 255, 0.018) 1px, transparent 1px),
 		linear-gradient(90deg, rgba(255, 255, 255, 0.018) 1px, transparent 1px);
 }
@@ -73,7 +92,7 @@ html[data-theme="dark"] .thermal-texture {
 	background-image: radial-gradient(circle, rgba(255, 255, 255, 0.03) 0.6px, transparent 0.6px);
 }
 
-/* Paint up to 60 perforations per edge on the moving sheet. */
+/* Paint perforations along both edges of the moving sheet. */
 .paper-feed::before,
 .paper-feed::after {
 	--perforation-radius: 0.1875rem;
@@ -83,7 +102,7 @@ html[data-theme="dark"] .thermal-texture {
 	position: absolute;
 	inset-block-start: 1rem;
 	inline-size: calc(2 * var(--perforation-radius));
-	block-size: min(calc(100% - 1rem), calc(60 * var(--perforation-pitch)));
+	block-size: calc(100% - 1.5rem);
 	background-image: radial-gradient(
 		circle at 50% var(--perforation-radius),
 		transparent calc(var(--perforation-radius) - 1.25px),
@@ -113,26 +132,14 @@ html[data-theme="dark"] .thermal-texture {
 .paper-edge-bottom::after {
 	content: "";
 	position: absolute;
-	bottom: -3px;
+	bottom: -6px;
 	left: 0;
 	right: 0;
-	height: 3px;
+	height: 6px;
 	background:
-		linear-gradient(
-			315deg,
-			transparent 33.33%,
-			currentColor 33.33%,
-			currentColor 66.67%,
-			transparent 66.67%
-		),
-		linear-gradient(
-			45deg,
-			transparent 33.33%,
-			currentColor 33.33%,
-			currentColor 66.67%,
-			transparent 66.67%
-		);
-	background-size: 12px 6px;
+		linear-gradient(135deg, currentColor 25%, transparent 25%),
+		linear-gradient(225deg, currentColor 25%, transparent 25%);
+	background-size: 12px 12px;
 	background-position: 0 0;
 	color: var(--color-printer-paper);
 }
@@ -145,26 +152,50 @@ html[data-theme="dark"] .printer-header-border {
 	box-shadow:
 		inset 0 1px 0 rgba(255, 255, 255, 0.04),
 		0 4px 20px rgba(0, 0, 0, 0.5),
-		0 8px 40px rgba(255, 140, 90, 0.03),
+		0 8px 40px color-mix(in oklab, var(--color-printer-accent) 4%, transparent),
 		0 1px 3px rgba(0, 0, 0, 0.3);
 }
 
-/* Multi-layer inset plastic button */
-.printer-btn {
-	@apply border-printer-ink/10 bg-printer-shell text-printer-ink relative flex min-h-9 cursor-pointer items-center justify-center rounded-md border px-4 font-mono text-[10px] tracking-widest uppercase select-none sm:text-[11px];
+/* Multi-layer inset plastic buttons and miniature utility keycaps */
+.printer-btn,
+.printer-keycap,
+.printer-utility-bay .pf-trigger-btn {
+	@apply border-printer-ink/10 bg-printer-button text-printer-ink relative flex cursor-pointer items-center justify-center rounded-md border select-none;
 	transition:
 		transform 100ms,
 		box-shadow 100ms,
 		background-color 100ms,
-		border-color 100ms;
+		border-color 100ms,
+		color 100ms;
 	box-shadow:
 		inset 0 1px 0.5px rgba(255, 255, 255, 0.5),
 		inset 0 -3px 0 rgba(0, 0, 0, 0.08),
 		inset 0 -4px 6px rgba(0, 0, 0, 0.04),
 		0 1px 1px rgba(0, 0, 0, 0.08);
 }
-html[data-theme="dark"] .printer-btn {
-	background-color: var(--color-printer-button);
+.printer-btn {
+	@apply min-h-9 px-4 font-mono text-[10px] tracking-widest uppercase sm:text-[11px];
+}
+.printer-keycap,
+.printer-utility-bay .pf-trigger-btn {
+	@apply min-h-9 min-w-9 p-0;
+}
+@media (hover: hover) {
+	.printer-btn:hover,
+	.printer-keycap:hover,
+	.printer-utility-bay .pf-trigger-btn:hover {
+		color: var(--color-printer-link);
+	}
+}
+.printer-btn:focus-visible,
+.printer-keycap:focus-visible,
+.printer-utility-bay .pf-trigger-btn:focus-visible {
+	outline: 2px solid var(--color-printer-accent);
+	outline-offset: 2px;
+}
+html[data-theme="dark"] .printer-btn,
+html[data-theme="dark"] .printer-keycap,
+html[data-theme="dark"] .printer-utility-bay .pf-trigger-btn {
 	box-shadow:
 		inset 0 1px 0.5px rgba(255, 255, 255, 0.05),
 		inset 0 -3px 0 rgba(0, 0, 0, 0.38),
@@ -173,7 +204,10 @@ html[data-theme="dark"] .printer-btn {
 }
 .printer-btn:active,
 .printer-btn.active,
-.printer-btn[aria-current] {
+.printer-btn[aria-current],
+.printer-keycap:active,
+.printer-utility-bay .pf-trigger-btn:active {
+	background-color: var(--color-printer-button-active);
 	transform: translateY(1.5px);
 	box-shadow:
 		inset 0 1px 2px rgba(0, 0, 0, 0.2),
@@ -182,8 +216,9 @@ html[data-theme="dark"] .printer-btn {
 }
 html[data-theme="dark"] .printer-btn:active,
 html[data-theme="dark"] .printer-btn.active,
-html[data-theme="dark"] .printer-btn[aria-current] {
-	background: rgba(255, 255, 255, 0.04);
+html[data-theme="dark"] .printer-btn[aria-current],
+html[data-theme="dark"] .printer-keycap:active,
+html[data-theme="dark"] .printer-utility-bay .pf-trigger-btn:active {
 	box-shadow:
 		inset 0 1px 3px rgba(0, 0, 0, 0.55),
 		inset 0 -1px 0 rgba(0, 0, 0, 0.25),
@@ -198,6 +233,11 @@ html[data-theme="dark"] .printer-btn[aria-current] {
 	.printer-btn {
 		@apply min-h-11 min-w-11 px-1.5 text-[0.6875rem];
 	}
+
+	.printer-keycap,
+	.printer-utility-bay .pf-trigger-btn {
+		@apply min-h-11 min-w-11;
+	}
 }
 
 /* The indicator glows steadily between paper feeds. */
@@ -206,6 +246,12 @@ html[data-theme="dark"] .printer-btn[aria-current] {
 	box-shadow:
 		0 0 8px rgba(34, 197, 94, 0.6),
 		inset 0 -1px 2px rgba(0, 0, 0, 0.3);
+}
+html[data-theme="dark"] .printer-led {
+	background-color: rgb(34 197 94 / 0.8);
+	box-shadow:
+		0 0 6px rgba(34, 197, 94, 0.38),
+		inset 0 -1px 2px rgba(0, 0, 0, 0.35);
 }
 
 @media (prefers-reduced-motion: no-preference) {
@@ -264,7 +310,9 @@ html[data-theme="dark"] .printer-btn[aria-current] {
 	.printer-led {
 		animation: none;
 	}
-	.printer-btn {
+	.printer-btn,
+	.printer-keycap,
+	.printer-utility-bay .pf-trigger-btn {
 		transition: none;
 	}
 }
@@ -280,14 +328,19 @@ html[data-theme="dark"] .printer-btn[aria-current] {
 	position: absolute;
 	pointer-events: none;
 	inset-inline: var(--paper-inset);
-	inset-block-start: calc(100% - 12px);
+	inset-block-start: calc(100% - 8px);
 	height: 14px;
 	background: linear-gradient(to bottom, rgb(0 0 0 / 12%), transparent);
 }
 
 .printer-utility-bay {
-	@apply rounded-md bg-black/5 px-0.5;
+	@apply rounded-md bg-black/5 p-0.5 dark:bg-black/25;
 	box-shadow:
 		inset 0 1px 3px rgb(0 0 0 / 18%),
 		0 1px 0 rgb(255 255 255 / 12%);
+}
+html[data-theme="dark"] .printer-utility-bay {
+	box-shadow:
+		inset 0 1px 3px rgb(0 0 0 / 45%),
+		0 1px 0 rgb(255 255 255 / 4%);
 }

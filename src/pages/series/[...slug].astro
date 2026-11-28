@@ -37,7 +37,7 @@ const Content = seriesDocument?.Content;
 			{group.title}
 		</h1>
 		{group.description && (
-			<p class="mt-4 max-w-prose font-serif text-sm leading-relaxed text-printer-ink/80">
+			<p class="mt-4 max-w-prose font-serif text-sm leading-relaxed text-printer-ink-light">
 				{group.description}
 			</p>
 		)}
@@ -52,7 +52,7 @@ const Content = seriesDocument?.Content;
 		</div>
 	)}
 	{group.sections.length > 0 && (
-		<nav aria-label="系列主题" class="my-6 grid grid-cols-2 gap-x-4 border-y border-(--receipt-rule) py-2 sm:grid-cols-3">
+		<nav aria-label="系列主题" class="my-6 grid grid-cols-2 gap-x-4 border-y border-dashed border-(--receipt-rule) py-2 sm:grid-cols-3">
 			{sections.map((section) => (
 				<a class="receipt-section-link min-h-9 justify-between gap-2" href={`#section-${section.id}`}>
 					{section.title}
@@ -94,6 +94,7 @@ const Content = seriesDocument?.Content;
 		content: counter(chapter, decimal-leading-zero) / "";
 		text-align: end;
 		font: 0.75rem/1.5 var(--font-mono);
+		font-variant-numeric: tabular-nums;
 		color: var(--color-printer-ink-light);
 	}
 

@@ -1,7 +1,6 @@
 ---
 import EntryList from "@/components/EntryList.astro";
 import FormattedDate from "@/components/FormattedDate.astro";
-import PrintedDivider from "@/components/printed/PrintedDivider.astro";
 import SocialList from "@/components/SocialList.astro";
 import WorkList from "@/components/work/WorkList.astro";
 import { getPublishedNotes, getPublishedPosts } from "@/data/entries";
@@ -11,16 +10,18 @@ import { entryUrl } from "@/data/routes";
 import { works } from "@/data/works";
 import PageLayout from "@/layouts/Base.astro";
 
-// Posts
-const MAX_POSTS = 5;
+const MAX_RECENT_POSTS = 4;
 const publishedPosts = await getPublishedPosts();
 
-// Series membership does not hide entries from the chronological flow.
-const pinnedPosts = getPinnedPosts(publishedPosts);
+const featuredPost = publishedPosts.find(
+	(post) => post.id === "networking/layered-architecture-packet-journey",
+);
 
-const [leadPost, ...latestPosts] = publishedPosts
-	.filter((post) => !pinnedPosts.includes(post))
-	.slice(0, MAX_POSTS);
+const pinnedPosts = getPinnedPosts(publishedPosts).filter((post) => post !== featuredPost);
+
+const latestPosts = publishedPosts
+	.filter((post) => post !== featuredPost && !pinnedPosts.includes(post))
+	.slice(0, MAX_RECENT_POSTS);
 
 // Notes, set to a max of 4
 const MAX_NOTES = 4;
@@ -31,49 +32,45 @@ const meta = { title: "Home" };
 
 <PageLayout meta={meta}>
 	<section>
-		<h1 class="receipt-title text-printer-ink">
-			delkon
-		</h1>
-		<p class="mt-3 max-w-prose font-serif text-[0.9375rem] leading-[1.8] text-printer-ink">
-			西安电子科技大学人工智能学院在读硕士。这里是一台「热敏打印机」，打印我关于技术与生活的文章与便签。更多
-			<a class="printer-link" href="/about/">
-				关于我
-			</a>
-			。
+		<h1 class="receipt-title">delkon</h1>
+		<p class="mt-3 max-w-prose font-serif text-base leading-[1.8] text-pretty">
+			我在西安电子科技大学研究脑电信号与视觉图像的表征对齐，也用 Electron 和 Tauri 做桌面软件。<a class="printer-link whitespace-nowrap" href="/about/">关于我</a>
 		</p>
-		<div class="mt-4">
+		<div class="mt-2">
 			<SocialList />
 		</div>
 	</section>
 
-	<PrintedDivider style="dotted" />
-
-	<section aria-labelledby="latest-posts">
+	{featuredPost && (
+		<section class="mt-(--receipt-section-gap)" aria-labelledby="featured-post">
+			<header class="receipt-section-header">
+				<h2 id="featured-post" class="receipt-section-title">选读</h2>
+				<a class="receipt-section-link" href="/series/">系列目录</a>
+			</header>
+			<article class="receipt-group-rule">
+				<a class="receipt-row receipt-row-link gap-2 pt-4" href={entryUrl(featuredPost)}>
+					<h3 class="font-serif text-xl leading-snug font-semibold text-balance sm:text-2xl">
+						{featuredPost.data.title}
+					</h3>
+					<p class="font-serif text-sm leading-relaxed text-pretty text-printer-ink-light">
+						{featuredPost.data.description}
+					</p>
+				</a>
+			</article>
+		</section>
+	)}
+	<section class="mt-(--receipt-section-gap)" aria-labelledby="latest-posts">
 		<header class="receipt-section-header">
 			<h2 id="latest-posts" class="receipt-section-title">近期文章</h2>
-			<div class="ms-auto flex flex-wrap items-baseline justify-end gap-x-4">
-				<a class="receipt-section-link printer-link" href="/series/">系列目录</a>
-				<a class="receipt-section-link printer-link" href="/posts/">全部文章</a>
-			</div>
+			<a class="receipt-section-link" href="/posts/">全部文章</a>
 		</header>
 		{pinnedPosts.length > 0 && (
 			<div class="mb-(--receipt-group-gap)">
-				<h3 class="mb-1 print-label text-printer-ink-light">置顶</h3>
+				<h3 class="mb-1.5 print-label text-printer-ink-light">置顶</h3>
 				<EntryList entries={pinnedPosts} />
 			</div>
 		)}
-		{leadPost && (
-			<article class:list={["border-t border-(--receipt-rule) pt-4 pb-5", !pinnedPosts.length && "receipt-group-rule"]}>
-				<FormattedDate class="receipt-meta" date={leadPost.data.publishDate} />
-				<h3 class="mt-1.5 font-serif text-xl leading-snug font-semibold text-balance sm:text-2xl">
-					<a class="printer-link" href={entryUrl(leadPost)}>{leadPost.data.title}</a>
-				</h3>
-				<p class="mt-2 max-w-prose font-serif text-sm leading-relaxed text-printer-ink-light">
-					{leadPost.data.description}
-				</p>
-			</article>
-		)}
-		<EntryList entries={latestPosts} showMark={!leadPost && !pinnedPosts.length} />
+		<EntryList entries={latestPosts} />
 	</section>
 
 	<section class="mt-(--receipt-section-gap)" aria-labelledby="works">
@@ -84,18 +81,30 @@ const meta = { title: "Home" };
 	<section class="mt-(--receipt-section-gap)" aria-labelledby="latest-notes">
 		<header class="receipt-section-header">
 			<h2 id="latest-notes" class="receipt-section-title">便签</h2>
-			<a class="receipt-section-link printer-link" href="/notes/">全部便签</a>
+			<a class="receipt-section-link" href="/notes/">全部便签</a>
 		</header>
-		<ul class="receipt-list" role="list">
+		<ul class="receipt-list receipt-group-rule" role="list">
 			{latestNotes.map((note) => {
 				const { text } = getNoteSummary(note);
 				return (
-					<li class="py-3">
-						<FormattedDate class="receipt-meta" date={note.data.publishDate} />
-						<h3 class="mt-1 font-serif text-base font-semibold leading-snug">
-							<a class="printer-link" href={entryUrl(note)}>{note.data.title}</a>
-						</h3>
-						{text && <p class="mt-2 line-clamp-2 font-serif text-sm leading-relaxed text-printer-ink-light">{text}</p>}
+					<li>
+						<a
+							class="receipt-row receipt-row-link -mx-2 rounded-xs px-2 py-3.5 sm:grid sm:grid-cols-[minmax(0,1fr)_auto] sm:items-baseline sm:gap-x-4"
+							href={entryUrl(note)}
+						>
+							<h3 class="font-serif text-base font-semibold leading-snug">
+								{note.data.title}
+							</h3>
+							<FormattedDate
+								class="receipt-meta sm:justify-self-end"
+								date={note.data.publishDate}
+							/>
+							{text && (
+								<p class="mt-1 line-clamp-2 font-serif text-sm leading-relaxed text-printer-ink-light sm:col-span-full">
+									{text}
+								</p>
+							)}
+						</a>
 					</li>
 				);
 			})}

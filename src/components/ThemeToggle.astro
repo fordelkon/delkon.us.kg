@@ -1,7 +1,7 @@
 ---
 /**
  * "cluster" = the toggle sits in the header's uniform icon-button cluster:
- * a 44px touch target at mobile widths, matching the search trigger.
+ * a 44px touch target at mobile widths and 36px at desktop, matching the search trigger.
  */
 interface Props {
 	size?: "default" | "cluster";
@@ -11,18 +11,18 @@ const { size = "default" } = Astro.props;
 const cluster = size === "cluster";
 ---
 
-<theme-toggle class:list={[cluster ? "ms-0" : "ms-2 sm:ms-4"]}>
+<theme-toggle class:list={[cluster ? "ms-0 flex" : "ms-2 inline-flex sm:ms-4"]}>
 	<button
 		class:list={[
-			"hover:text-printer-link relative cursor-pointer p-2",
-			cluster ? "cluster-button" : "h-9 w-9",
+			"printer-keycap relative",
+			!cluster && "h-9 w-9",
 		]}
 		type="button"
 	>
 		<span class="sr-only">Dark Theme</span>
 		<svg
 			aria-hidden="true"
-			class="absolute inset-s-1/2 top-1/2 h-7 w-7 -translate-x-1/2 -translate-y-1/2 scale-100 opacity-100 transition-all dark:scale-0 dark:opacity-0"
+			class="absolute inset-s-1/2 top-1/2 h-[1.125rem] w-[1.125rem] -translate-x-1/2 -translate-y-1/2 scale-100 opacity-100 transition-all dark:scale-0 dark:opacity-0"
 			fill="none"
 			focusable="false"
 			id="sun-svg"
@@ -53,7 +53,7 @@ const cluster = size === "cluster";
 		</svg>
 		<svg
 			aria-hidden="true"
-			class="absolute inset-s-1/2 top-1/2 h-7 w-7 -translate-x-1/2 -translate-y-1/2 scale-0 opacity-0 transition-all dark:scale-100 dark:opacity-100"
+			class="absolute inset-s-1/2 top-1/2 h-[1.125rem] w-[1.125rem] -translate-x-1/2 -translate-y-1/2 scale-0 opacity-0 transition-all dark:scale-100 dark:opacity-100"
 			fill="none"
 			focusable="false"
 			id="moon-svg"
@@ -70,25 +70,6 @@ const cluster = size === "cluster";
 		</svg>
 	</button>
 </theme-toggle>
-
-<style>
-	/* Cluster sizing: 36px target like the default button, grown to a 44px
-	   touch target at mobile widths so the header's icon-button cluster
-	   (search trigger and theme toggle) stays uniform. Raw media query
-	   (not a Tailwind max-* variant) to match the header's exact 639px
-	   breakpoint. */
-	.cluster-button {
-		width: 2.25rem;
-		height: 2.25rem;
-	}
-
-	@media (max-width: 639px) {
-		.cluster-button {
-			width: 2.75rem;
-			height: 2.75rem;
-		}
-	}
-</style>
 
 <script>
 	// Note that if you fire the theme-change event outside of this component, it will not be reflected in the button's aria-checked attribute. You will need to add an event listener if you want that.

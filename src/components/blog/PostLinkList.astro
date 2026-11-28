@@ -9,17 +9,17 @@ interface Props {
 const { neighbors } = Astro.props;
 
 const directionLabels = {
-	incoming: "Links here",
-	outgoing: "Linked from here",
-	reciprocal: "Links both ways",
+	incoming: "链入本文",
+	outgoing: "本文引用",
+	reciprocal: "双向关联",
 };
 ---
 
-<PostDisclosure title={`${neighbors.length} linked ${neighbors.length === 1 ? "post" : "posts"}`}>
+<PostDisclosure title={`${neighbors.length} 篇关联文章`} open={neighbors.length <= 6}>
 	<ul class="post-disclosure-list">
 		{neighbors.map(({ title, href, direction }) => (
 			<li>
-				<a class="post-disclosure-link block [overflow-wrap:anywhere]" href={href}>
+				<a class="post-disclosure-link block wrap-break-word" href={href}>
 					{title}
 				</a>
 				<span class="block text-xs text-printer-ink-light">{directionLabels[direction]}</span>

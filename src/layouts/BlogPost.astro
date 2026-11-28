@@ -61,10 +61,16 @@ const stylesheets = contentStyles(contentFrontmatter, {
 	showDeskStickers={false}
 >
 	<article class="grow break-words" data-pagefind-body>
-		<div id="blog-hero" class="mb-7">
+		<div
+			id="blog-hero"
+			class:list={[
+				"mb-7 border-b border-dashed border-(--receipt-rule)",
+				toc.length ? "pb-3 xl:pb-6" : "pb-6",
+			]}
+		>
 			<Masthead content={post} readingTime={readingTime} series={series} />
 			{!!toc.length && (
-				<div class="mt-5 border-y border-dashed border-(--receipt-rule) xl:hidden [&_summary]:py-3 [&_summary]:text-xs" data-pagefind-ignore>
+				<div class="mt-5 border-t border-dashed border-(--receipt-rule) pt-2 xl:hidden [&_summary]:py-2.5 [&_summary]:text-xs" data-pagefind-ignore>
 					<TOC items={toc} inline />
 				</div>
 			)}
@@ -75,7 +81,14 @@ const stylesheets = contentStyles(contentFrontmatter, {
 			{inlineParts ? <Fragment set:html={inlineParts[1]} /> : <slot />}
 			<WebMentions />
 		</div>
-		<SeriesNav entry={post} />
+		{series ? (
+			<SeriesNav entry={post} />
+		) : (
+			<footer class="mt-10 flex items-baseline justify-between gap-3 border-t border-dashed border-(--receipt-rule) pt-4">
+				<span class="print-label text-printer-ink-light">全文完</span>
+				<a class="receipt-section-link gap-1" href="/posts/"><span aria-hidden="true">←</span> 全部文章</a>
+			</footer>
+		)}
 	</article>
 	{!!linkedPosts.length && (
 		<div class="mt-8 xl:hidden">
@@ -96,14 +109,14 @@ const stylesheets = contentStyles(contentFrontmatter, {
 	)}
 	<button
 		slot="floating-controls"
-		class="fixed end-4 bottom-8 z-90 flex h-10 w-10 translate-y-28 cursor-pointer items-center justify-center rounded-full border border-printer-ink/10 bg-printer-paper text-printer-ink opacity-0 shadow-(--paper-shadow-soft) transition-all transition-discrete duration-300 hover:border-printer-accent/30 hover:text-printer-accent focus-visible:border-printer-accent/30 focus-visible:text-printer-accent motion-reduce:transition-none data-[show=true]:visible data-[show=true]:translate-y-0 data-[show=true]:opacity-100 data-[show=false]:invisible sm:end-8 sm:h-12 sm:w-12"
+		class="fixed end-4 bottom-8 z-90 flex h-10 w-10 translate-y-28 cursor-pointer items-center justify-center rounded-xs border border-(--receipt-rule) bg-printer-paper text-printer-ink opacity-0 shadow-(--paper-shadow-soft) transition-all transition-discrete duration-300 hover:border-printer-accent/50 hover:text-printer-accent focus-visible:border-printer-accent/50 focus-visible:text-printer-accent focus-visible:outline-2 focus-visible:outline-printer-accent motion-reduce:transition-none data-[show=true]:visible data-[show=true]:translate-y-0 data-[show=true]:opacity-100 data-[show=false]:invisible sm:end-8"
 		data-show="false"
 		id="to-top-btn"
 	>
-		<span class="sr-only">Back to top</span>
+		<span class="sr-only">回到顶部</span>
 		<svg
 			aria-hidden="true"
-			class="h-6 w-6"
+			class="h-5 w-5"
 			fill="none"
 			focusable="false"
 			stroke="currentColor"
@@ -111,7 +124,7 @@ const stylesheets = contentStyles(contentFrontmatter, {
 			viewBox="0 0 24 24"
 			xmlns="http://www.w3.org/2000/svg"
 		>
-			<path d="M4.5 15.75l7.5-7.5 7.5 7.5" stroke-linecap="round" stroke-linejoin="round"></path>
+			<path d="M4.5 15.75l7.5-7.5 7.5 7.5" stroke-linecap="round" stroke-linejoin="round" />
 		</svg>
 	</button>
 </BaseLayout>

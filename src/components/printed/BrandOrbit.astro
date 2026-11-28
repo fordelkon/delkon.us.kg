@@ -24,13 +24,20 @@ const staticPath = `${Array.from({ length: 121 }, (_, index) => {
 
 <style>
 	brand-orbit {
+		--orbit-size: 52px;
 		position: absolute;
-		left: calc(50% - 31px);
-		top: calc(50% - 31px);
-		width: 62px;
-		height: 62px;
+		inset-inline-start: calc(50% - var(--orbit-size) / 2);
+		top: calc(50% - var(--orbit-size) / 2);
+		width: var(--orbit-size);
+		height: var(--orbit-size);
 		pointer-events: none;
 		color: color-mix(in oklab, var(--color-printer-ink) 72%, var(--color-printer-body));
+	}
+
+	@media (min-width: 640px) {
+		brand-orbit {
+			--orbit-size: 58px;
+		}
 	}
 
 	svg {

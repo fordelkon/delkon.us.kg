@@ -43,7 +43,9 @@
 /* Non-colour Tailwind tokens. The printer colour tokens live in
    ./tokens/printer-palette.css. */
 @theme {
-	--font-mono: "JetBrains Mono", "SF Mono", "Fira Code", monospace;
+	--font-mono:
+		"JetBrains Mono", "Maple Mono NF CN", "Sarasa Mono SC", "PingFang SC", "Noto Sans Mono CJK SC",
+		"Microsoft YaHei", ui-monospace, monospace;
 	--font-serif:
 		Georgia, Cambria, "Times New Roman", "Source Han Serif SC", "Noto Serif CJK SC",
 		"Noto Serif SC", "Songti SC", SimSun, serif;
@@ -67,6 +69,7 @@
 	/* workbench background: neutral light desk, near-black neutral dark desk */
 	body {
 		background-color: var(--printer-desk);
+		text-autospace: normal;
 	}
 
 	/* Floating-style scrollbars (same approach as github.com): transparent
@@ -106,17 +109,9 @@
 		}
 	}
 
-	/* global dark-mode border fallback (paper outlines etc. keep their
-	   explicit utilities; layers rank above this base rule) */
-	html[data-theme="dark"] *,
-	html[data-theme="dark"] ::before,
-	html[data-theme="dark"] ::after {
-		border-color: #3a3d38;
-	}
-
 	/* Clear the sticky print-head housing when jumping to anchors. */
 	:target {
-		scroll-margin-block: calc(10.5rem + 5ex);
+		scroll-margin-block: calc(9.5rem + 4ex);
 	}
 
 	/* Astro image responsive styles, modified from -> https://docs.astro.build/en/guides/images/#responsive-image-styles */
@@ -171,7 +166,6 @@
 }
 
 @utility prose {
-	text-autospace: normal;
 	line-break: strict;
 	--tw-prose-body: var(--color-printer-ink);
 	--tw-prose-headings: var(--color-printer-ink);

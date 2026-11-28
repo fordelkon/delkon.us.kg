@@ -1,31 +1,32 @@
 :root {
-	--pf-text-muted: var(--color-printer-ink);
-	--pf-background: var(--color-printer-paper);
-	--pf-border-focus: var(--color-printer-ink);
-	--pf-outline-focus: var(--color-printer-accent);
-	--pf-outline-offset: none;
-	--pf-font: var(--font-mono);
 	--pf-text: var(--color-printer-ink);
 	--pf-text-secondary: var(--color-printer-ink-light);
-	--pf-skeleton: var(--color-printer-paper);
+	--pf-text-muted: var(--color-printer-ink-light);
+	--pf-background: var(--color-printer-paper);
+	--pf-border: var(--receipt-rule);
+	--pf-border-focus: var(--color-printer-accent);
+	--pf-hover: color-mix(in oklab, var(--color-printer-ink) 5%, transparent);
+	--pf-skeleton: color-mix(in oklab, var(--color-printer-ink) 4%, transparent);
+	--pf-skeleton-shine: color-mix(in oklab, var(--color-printer-ink) 9%, transparent);
+	--pf-mark: var(--color-printer-ink);
+	--pf-outline-focus: var(--color-printer-accent);
+	--pf-outline-offset: 2px;
+	--pf-border-radius: 2px;
+	--pf-modal-backdrop: rgb(0 0 0 / 55%);
+	--pf-font: var(--font-mono);
 	--pf-icon-search: url("data:image/svg+xml,%3Csvg fill='none' height='16' width='16' stroke='currentColor' stroke-linecap='round' stroke-linejoin='round' stroke-width='1.5' viewBox='0 0 24 24' xmlns='http://www.w3.org/2000/svg' %3E%3Cpath d='M0 0h24v24H0z' stroke='none'%3E%3C/path%3E%3Cpath d='M3 10a7 7 0 1 0 14 0 7 7 0 1 0-14 0M21 21l-6-6'%3E%3C/path%3E%3C/svg%3E");
 }
 
+html[data-theme="dark"] {
+	--pf-modal-backdrop: rgb(0 0 0 / 70%);
+}
+
 .pf-trigger-btn {
-	--pf-background: #0000;
-	--pf-border-focus: #0000;
-	--pf-hover: var(--color-printer-accent);
-	display: flex;
-	justify-content: center;
-	align-items: center;
-	width: calc(var(--spacing) * 9);
-	height: calc(var(--spacing) * 9);
-	padding: 8px;
+	width: 2.25rem;
+	height: 2.25rem;
+	padding: 0;
 	accent-color: var(--color-printer-accent);
-	color: var(--pf-text-muted);
-	border: 0;
-	border-radius: 0;
-	cursor: pointer;
+	color: var(--color-printer-ink);
 
 	&[aria-busy="true"] {
 		cursor: wait;
@@ -42,17 +43,20 @@
 
 	&:hover {
 		@media (hover: hover) {
-			--pf-text-muted: var(--color-printer-accent);
-			color: var(--color-printer-accent);
+			--pf-text-muted: var(--color-printer-link);
+			color: var(--color-printer-link);
+			border-color: color-mix(in oklab, var(--color-printer-ink) 10%, transparent);
 		}
 	}
+
 	&:focus-visible {
-		outline: auto;
+		outline: 2px solid var(--color-printer-accent);
+		outline-offset: 2px;
 	}
 
 	.pf-trigger-icon {
-		width: calc(var(--spacing) * 7);
-		height: calc(var(--spacing) * 7);
+		width: 1.125rem;
+		height: 1.125rem;
 		flex-shrink: 0;
 		background: currentColor;
 		mask-image: var(--pf-icon-search);
@@ -60,12 +64,37 @@
 	}
 }
 
+dialog.pf-modal {
+	border: 1px dashed var(--receipt-rule);
+	border-radius: 2px;
+	box-shadow: var(--paper-shadow);
+	background-color: var(--color-printer-paper);
+	background-image: radial-gradient(circle, rgba(0, 0, 0, 0.04) 0.6px, transparent 0.6px);
+	background-size: 5px 5px;
+}
+
+html[data-theme="dark"] dialog.pf-modal {
+	background-image: radial-gradient(circle, rgba(255, 255, 255, 0.03) 0.6px, transparent 0.6px);
+}
+
+dialog.pf-modal .pf-modal-header {
+	border-bottom: 1px dashed var(--receipt-rule);
+}
+
+dialog.pf-modal .pf-modal-footer {
+	border-top: 1px dashed var(--receipt-rule);
+}
+
 dialog.pf-modal::backdrop {
 	backdrop-filter: blur(8px);
 }
 
 .pf-modal-body {
-	--pf-hover: var(--color-printer-paper);
+	.pf-result-card:has([data-pf-selected]),
+	.pf-heading-chip:has([data-pf-selected]) {
+		border-color: var(--color-printer-accent);
+		background: var(--pf-hover);
+	}
 
 	.pf-result-link,
 	.pf-heading-link,
@@ -82,11 +111,12 @@ dialog.pf-modal::backdrop {
 		background-image: linear-gradient(
 			transparent,
 			transparent 5px,
-			var(--color-printer-ink) 5px,
-			var(--color-printer-ink)
+			color-mix(in oklab, var(--color-printer-ink) 35%, transparent) 5px,
+			color-mix(in oklab, var(--color-printer-ink) 35%, transparent)
 		);
 
 		&:hover {
+			color: var(--color-printer-link);
 			text-decoration: none;
 			background-image: linear-gradient(
 				transparent,
@@ -107,6 +137,9 @@ dialog.pf-modal::backdrop {
 
 		mark {
 			--pf-mark: var(--color-printer-ink);
+			background: var(--prose-highlight);
+			border-radius: 0.125em;
+			padding-inline: 0.1em;
 			font-weight: var(--font-weight-semibold);
 		}
 	}

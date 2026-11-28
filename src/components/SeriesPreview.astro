@@ -10,29 +10,24 @@ type Props<Tag extends HTMLTag> = Polymorphic<{ as: Tag }> & {
 
 const { as: Tag = "div", group } = Astro.props;
 
-// Single-entry series show one full date instead of a degenerate
-// "20 Oct – 20 Oct" range. `year: undefined` clears the site
-// default so short ranges stay year-less.
 const dates = group.entries.map((entry: SeriesEntry) => entry.data.publishDate.getTime());
 const firstDate = new Date(Math.min(...dates));
 const lastDate = new Date(Math.max(...dates));
 
-const fullDate = getFormattedDate(firstDate);
-
-const shortDate = (date: Date) =>
-	getFormattedDate(date, { day: "numeric", month: "short", year: undefined });
+const firstFull = getFormattedDate(firstDate);
+const lastFull = getFormattedDate(lastDate);
 
 const dateRange =
-	group.entries.length === 1
-		? fullDate
+	firstFull === lastFull
+		? firstFull
 		: firstDate.getFullYear() === lastDate.getFullYear()
-			? `${shortDate(firstDate)} – ${shortDate(lastDate)} ${firstDate.getFullYear()}`
-			: `${shortDate(firstDate)} ${firstDate.getFullYear()} – ${shortDate(lastDate)} ${lastDate.getFullYear()}`;
+			? `${firstFull} – ${getFormattedDate(lastDate, { year: undefined })}`
+			: `${firstFull} – ${lastFull}`;
 ---
 
 <a
 	href={seriesUrl(group.id)}
-	class="receipt-row-link grid grid-cols-[minmax(0,1fr)_auto] items-baseline gap-x-3 gap-y-1.5 py-4"
+	class="receipt-row-link -mx-2 grid grid-cols-[minmax(0,1fr)_auto] items-baseline gap-x-3 gap-y-1.5 rounded-xs px-2 py-4"
 >
 	<Tag class="font-serif text-xl leading-snug font-semibold text-balance">
 		{group.title}

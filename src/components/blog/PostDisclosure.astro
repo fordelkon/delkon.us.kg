@@ -8,7 +8,7 @@ const { title, open = false } = Astro.props;
 ---
 
 <details class="min-w-0 xl:open:flex xl:open:min-h-0 xl:open:flex-1 xl:open:flex-col" open={open}>
-	<summary class="print-label-wide pointer-events-auto shrink-0 cursor-pointer text-printer-ink-light hover:text-printer-ink focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-printer-ink">
+	<summary class="print-label-wide pointer-events-auto shrink-0 cursor-pointer rounded-xs text-printer-ink-light transition-colors hover:text-printer-ink focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-printer-ink motion-reduce:transition-none">
 		{title}
 	</summary>
 	<div

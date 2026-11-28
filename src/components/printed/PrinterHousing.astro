@@ -11,14 +11,14 @@ import HousingStickers from "./HousingStickers.astro";
      sits at a lower z-index (see Base.astro) to slide under this housing. -->
 <header
 	class:list={[
-		"group printer-header-border relative rounded-t-[2.5rem] rounded-b-sm bg-printer-body",
+		"group printer-header-border relative rounded-t-[2rem] rounded-b-sm bg-printer-body",
 	]}
 	data-sticker-housing
 	id="main-header"
 >
-	<div class="relative px-3.5 pt-4 pb-3 sm:px-(--receipt-content-inset) sm:pt-6 sm:pb-5">
+	<div class="relative px-3.5 pt-3.5 pb-2.5 sm:px-(--receipt-content-inset) sm:pt-4 sm:pb-3.5">
 		<!-- Brand plate -->
-		<div class="relative mb-4 flex items-start justify-between sm:mb-5">
+		<div class="relative mb-3 flex items-start justify-between sm:mb-3.5">
 			<brand-signature class="flex items-center gap-4" data-sticker-obstacle>
 				<div class="brand-avatar relative">
 					{siteConfig.showLogo && <BrandOrbit />}
@@ -61,7 +61,7 @@ import HousingStickers from "./HousingStickers.astro";
 
 	<!-- The housing's bottom cutout exposes the scrolling sheet directly,
 	     so no stationary strip can separate from the paper at the feed slot. -->
-	<div class="bg-printer-shell relative flex h-5 items-center justify-center rounded-b-sm" data-sticker-feed>
+	<div class="bg-printer-shell relative flex h-4 items-center justify-center rounded-b-sm" data-sticker-feed>
 		<div
 			aria-hidden="true"
 			class="pointer-events-none absolute inset-0 shadow-[inset_0_2px_4px_rgba(0,0,0,0.08)]"
@@ -76,7 +76,7 @@ import HousingStickers from "./HousingStickers.astro";
 		></div>
 		<div
 			aria-hidden="true"
-			class="absolute inset-x-1.5 h-[6px] rounded-[1px] bg-black/60 shadow-[inset_0_1px_3px_rgba(0,0,0,0.8)] sm:inset-x-8"
+			class="absolute inset-x-[calc(var(--paper-inset)-2px)] bottom-2 h-[5px] rounded-[1px] bg-black/65 shadow-[inset_0_1px_3px_rgba(0,0,0,0.85)] dark:bg-black/75"
 		></div>
 	</div>
 </header>
@@ -138,8 +138,8 @@ import HousingStickers from "./HousingStickers.astro";
 			calc(100% + 60px) -60px,
 			calc(100% + 60px) 100%,
 			calc(100% - var(--paper-inset)) 100%,
-			calc(100% - var(--paper-inset)) calc(100% - 12px),
-			var(--paper-inset) calc(100% - 12px),
+			calc(100% - var(--paper-inset)) calc(100% - 8px),
+			var(--paper-inset) calc(100% - 8px),
 			var(--paper-inset) 100%,
 			-60px 100%
 		);

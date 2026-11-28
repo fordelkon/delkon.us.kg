@@ -14,37 +14,42 @@ const context = await getSeriesContext(entry);
 	<nav
 		aria-label="系列阅读导航"
 		data-pagefind-ignore
-		class="mt-10 border-t border-dashed border-(--receipt-rule) pt-4"
+		class="mt-10 border-t border-dashed border-(--receipt-rule) pt-5"
 	>
 		{/* Progress lives in the Masthead/Note series badge; this bar carries the
 		    series link and the prev/next links only. */}
-		<div class="flex items-baseline">
+		<div class="flex items-baseline gap-2">
+			<span class="print-label text-printer-ink-light">系列</span>
 			<a
-				class="printer-link font-serif text-sm text-printer-link"
+				class="printer-link rounded-xs font-serif text-sm text-printer-link focus-visible:outline-2 focus-visible:outline-printer-link"
 				href={seriesUrl(context.group.id)}
 			>
 				{context.group.title}
 			</a>
 		</div>
-		<div class="mt-4 grid gap-4 font-serif text-sm sm:grid-cols-2">
-			{context.prev && (
-				<a
-					rel="prev"
-					class="printer-link text-printer-ink-light hover:text-printer-link"
-					href={entryUrl(context.prev)}
-				>
-					<span class="mb-1 block font-mono text-xs">← 上一篇</span>{context.prev.data.title}
-				</a>
-			)}
-			{context.next && (
-				<a
-					rel="next"
-					class="printer-link text-printer-ink-light hover:text-printer-link sm:col-start-2 sm:text-right"
-					href={entryUrl(context.next)}
-				>
-					<span class="mb-1 block font-mono text-xs">下一篇 →</span>{context.next.data.title}
-				</a>
-			)}
-		</div>
+		{(context.prev || context.next) && (
+			<div class="mt-4 grid gap-3 font-serif text-sm sm:grid-cols-2">
+				{context.prev && (
+					<a
+						rel="prev"
+						class="receipt-row-link group rounded-xs border border-dashed border-(--receipt-rule) px-3 py-2.5"
+						href={entryUrl(context.prev)}
+					>
+						<span class="mb-1 block font-mono text-xs text-printer-ink-light">← 上一篇</span>
+						<span class="printer-link block font-medium text-printer-ink group-hover:text-printer-link">{context.prev.data.title}</span>
+					</a>
+				)}
+				{context.next && (
+					<a
+						rel="next"
+						class="receipt-row-link group rounded-xs border border-dashed border-(--receipt-rule) px-3 py-2.5 sm:col-start-2 sm:text-right"
+						href={entryUrl(context.next)}
+					>
+						<span class="mb-1 block font-mono text-xs text-printer-ink-light">下一篇 →</span>
+						<span class="printer-link block font-medium text-printer-ink group-hover:text-printer-link">{context.next.data.title}</span>
+					</a>
+				)}
+			</div>
+		)}
 	</nav>
 )}

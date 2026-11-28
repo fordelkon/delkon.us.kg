@@ -36,22 +36,24 @@ const socialLinks: {
 ];
 ---
 
-<div class="flex flex-wrap items-center gap-2">
-	<ul class="flex flex-wrap items-center gap-2" role="list">
-		{
-			socialLinks.map(({ friendlyName, isWebmention, link, name }) => (
+<ul class="flex flex-wrap items-center gap-x-4 gap-y-1" role="list">
+	{
+		socialLinks.map(({ friendlyName, isWebmention, link, name }) => {
+			const isExternal = !link.startsWith("mailto:");
+			const rel = isWebmention ? "noreferrer me authn" : "noreferrer";
+
+			return (
 				<li class="flex">
 					<a
-						class="inline-flex items-center gap-1.5 rounded-sm border border-printer-ink/10 px-2.5 py-1 print-label text-printer-ink-light transition-colors hover:border-printer-accent/30 hover:text-printer-link focus-visible:border-printer-accent/30 focus-visible:text-printer-link"
+						class="inline-flex min-h-9 items-center gap-1.5 rounded-xs font-mono text-xs text-printer-ink-light underline-offset-4 hover:text-printer-link hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-printer-link"
 						href={link}
-						rel={`noreferrer ${isWebmention ? "me authn" : ""}`}
-						target="_blank"
+						{...(isExternal ? { rel, target: "_blank" } : {})}
 					>
-						<Icon aria-hidden="true" class="h-3 w-3" focusable="false" name={name} />
+						<Icon aria-hidden="true" class="size-3.5 shrink-0" focusable="false" name={name} />
 						{friendlyName}
 					</a>
 				</li>
-			))
-		}
-	</ul>
-</div>
+			);
+		})
+	}
+</ul>

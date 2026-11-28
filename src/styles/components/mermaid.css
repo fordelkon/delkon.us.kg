@@ -91,10 +91,12 @@
 @media (max-width: 639px) {
 	.prose-diagram-hint {
 		display: block;
-		margin-bottom: var(--receipt-heading-gap);
+		margin-bottom: 0.5rem;
 		color: var(--color-printer-ink-light);
 		font-family: var(--font-mono);
-		font-size: 0.75rem;
+		font-size: 0.6875rem;
+		letter-spacing: 0.04em;
+		opacity: 0.8;
 	}
 }
 .prose-diagram-viewport:focus-visible {
@@ -133,9 +135,13 @@
 	}
 }
 .prose-diagram figcaption {
+	max-width: 34em;
+	margin-inline: auto;
 	margin-top: var(--receipt-heading-gap);
 	color: var(--color-printer-ink-light);
 	font-family: var(--font-serif);
 	font-size: 0.8125rem;
 	line-height: 1.7;
+	text-align: center;
+	text-wrap: pretty;
 }

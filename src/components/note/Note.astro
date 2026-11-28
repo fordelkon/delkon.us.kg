@@ -1,5 +1,5 @@
 ---
-import type { CollectionEntry } from "astro:content";
+import { type CollectionEntry, render } from "astro:content";
 import type { HTMLTag, Polymorphic } from "astro/types";
 import FormattedDate from "@/components/FormattedDate.astro";
 import SeriesBadge from "@/components/SeriesBadge.astro";
@@ -21,68 +21,102 @@ const { as: Tag = "div", note, isPreview = false, compact = false, series } = As
 const isLinkedRow = isPreview && compact;
 const isStreamEntry = isPreview && !compact;
 const summary = isStreamEntry ? getNoteSummary(note) : undefined;
-const Container = isLinkedRow ? "a" : "article";
+
+const rendered =
+	isStreamEntry && summary && !summary.hasMore && (note.body ?? "").trim().length > 0
+		? await render(note)
+		: undefined;
+
+const InlineContent = rendered?.Content;
+
+const noteTimeOptions: Intl.DateTimeFormatOptions = {
+	hour: "2-digit",
+	minute: "2-digit",
+	hour12: false,
+	year: "numeric",
+	month: "2-digit",
+	day: "2-digit",
+};
 ---
 
-<Container
-	class:list={[isLinkedRow && "receipt-row receipt-row-link", isStreamEntry && "py-6 sm:py-8"]}
-	data-pagefind-body={isPreview ? undefined : true}
-	href={isLinkedRow ? entryUrl(note) : undefined}
->
-	<header
-		class:list={[
-			"flex flex-col items-start gap-2",
-			isStreamEntry && "sm:grid sm:grid-cols-[minmax(0,1fr)_auto] sm:items-baseline sm:gap-x-4",
-			!isPreview && "border-b border-dashed border-(--receipt-rule) pb-4",
-		]}
+{isLinkedRow ? (
+	<a
+		class="receipt-row receipt-row-link rounded-xs sm:grid sm:grid-cols-[minmax(0,1fr)_auto] sm:items-baseline sm:gap-x-4"
+		href={entryUrl(note)}
 	>
-		<Tag
-			class:list={[
-				isPreview ? "font-serif leading-snug tracking-tight" : "receipt-reading-title",
-				isStreamEntry && "text-lg font-semibold text-balance",
-				isLinkedRow && "text-base sm:text-lg",
-			]}
-		>
-			{isStreamEntry ? (
+		<Tag class="font-serif text-base leading-snug sm:col-start-1 sm:row-start-1 sm:text-lg">
+			{note.data.title}
+		</Tag>
+		<FormattedDate
+			class="receipt-meta sm:col-start-2 sm:row-start-1"
+			date={note.data.publishDate}
+		/>
+	</a>
+) : isStreamEntry ? (
+	<article class="py-6 sm:py-7">
+		<header class="flex flex-col gap-1.5">
+			<div class="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
+				<FormattedDate
+					class="receipt-meta"
+					dateTimeOptions={noteTimeOptions}
+					date={note.data.publishDate}
+				/>
+				{note.data.tags.length > 0 && <TagLinks tags={note.data.tags} />}
+			</div>
+			<Tag class="font-serif text-lg leading-snug font-semibold text-balance">
 				<a
 					class="printer-link rounded-xs hover:text-printer-link focus-visible:outline-2 focus-visible:outline-printer-link"
 					href={entryUrl(note)}
 				>
 					{note.data.title}
 				</a>
-			) : (
-				<>{note.data.title}</>
+			</Tag>
+		</header>
+		{InlineContent ? (
+			<div class="prose prose-sm mt-3 max-w-none font-serif [&_table]:block [&_table]:overflow-x-auto">
+				<InlineContent />
+			</div>
+		) : summary && (
+			<>
+				{summary.text && (
+					<p class="mt-2.5 font-serif text-[0.9375rem] leading-[1.8] text-printer-ink-light">
+						{summary.text}
+					</p>
+				)}
+				{summary.hasMore && (
+					<a class="receipt-section-link printer-link mt-3 gap-1" href={entryUrl(note)}>
+						阅读全文
+						<span aria-hidden="true">→</span>
+						<span class="sr-only">《{note.data.title}》</span>
+					</a>
+				)}
+			</>
+		)}
+	</article>
+) : (
+	<article data-pagefind-body>
+		<header class="flex flex-col items-start gap-2 border-b border-dashed border-(--receipt-rule) pb-5">
+			<Tag class="receipt-title">
+				{note.data.title}
+			</Tag>
+			<div class="mt-1 flex flex-wrap items-center gap-x-4 gap-y-2 print-label text-printer-ink-light">
+				<FormattedDate
+					class="tabular-nums"
+					dateTimeOptions={noteTimeOptions}
+					date={note.data.publishDate}
+				/>
+				{series && <SeriesBadge series={series} />}
+			</div>
+			{note.data.tags.length > 0 && (
+				<div class="mt-1">
+					<TagLinks tags={note.data.tags} indexed />
+				</div>
 			)}
-		</Tag>
-		<FormattedDate
-			class="receipt-meta"
-			dateTimeOptions={{
-				...(!isStreamEntry && { hour: "2-digit", minute: "2-digit" }),
-				year: "numeric",
-				month: "short",
-				day: "2-digit",
-			}}
-			date={note.data.publishDate}
-		/>
-		{!isPreview && series && (
-			<div class="mt-2 print-label text-printer-ink-light">
-				<SeriesBadge series={series} />
+		</header>
+		{!compact && (
+			<div class="prose prose-sm mt-6 max-w-none font-serif sm:prose-base [&_table]:block [&_table]:overflow-x-auto">
+				<slot />
 			</div>
 		)}
-		{!isPreview && <TagLinks tags={note.data.tags} indexed />}
-	</header>
-	{summary && (
-		<>
-			{summary.text && <p class="mt-3 font-serif text-[0.9375rem] leading-[1.8] text-printer-ink/85">{summary.text}</p>}
-			{summary.hasMore && <a class="receipt-section-link printer-link mt-3" href={entryUrl(note)}>
-				阅读全文<span class="sr-only">《{note.data.title}》</span>
-				<span aria-hidden="true"> →</span>
-			</a>}
-		</>
-	)}
-	{!isPreview && !compact && (
-		<div class="prose mt-5 max-w-none font-serif [&_table]:block [&_table]:overflow-x-auto">
-			<slot />
-		</div>
-	)}
-</Container>
+	</article>
+)}

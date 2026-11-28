@@ -4,7 +4,6 @@ import sharp from "sharp";
 import RobotoMonoBold from "@/assets/roboto-mono-700.ttf";
 import RobotoMono from "@/assets/roboto-mono-regular.ttf";
 import { getAllPosts } from "@/data/post";
-import { getFormattedDate } from "@/utils/date";
 import { readCache, writeToCache } from "./_cacheUtil";
 import { ogMarkup } from "./_ogMarkup";
 
@@ -39,10 +38,13 @@ export async function GET(context: APIContext<Props>) {
 	if (!pngBuffer) {
 		console.info(`Generating new OG image for: ${title}`);
 
-		const postDate = getFormattedDate(pubDate, {
+		// Format in explicit English ASCII because Satori renders with Latin-only Roboto Mono.
+		const postDate = new Intl.DateTimeFormat("en-GB", {
+			day: "numeric",
 			month: "long",
 			weekday: "long",
-		});
+			year: "numeric",
+		}).format(pubDate);
 
 		const svg = await satori(ogMarkup(title, postDate), ogOptions);
 		pngBuffer = await sharp(Buffer.from(svg)).png().toBuffer();

@@ -7,12 +7,13 @@ export default {
 			typography: () => ({
 				DEFAULT: {
 					css: {
-						/* Serif headings with tight tracking (printer receipt style) */
+						/* Serif headings with lining figures (printer receipt style) */
 						"h1, h2, h3, h4, h5, h6": {
 							fontFamily: "var(--font-serif)",
+							fontVariantNumeric: "lining-nums",
 						},
 						"h1, h2": {
-							letterSpacing: "-0.025em",
+							letterSpacing: "0",
 						},
 						"h3, h4, h5, h6": {
 							letterSpacing: "normal",
@@ -23,18 +24,19 @@ export default {
 						},
 						h2: {
 							fontSize: "1.25rem",
-							marginTop: "3rem",
-							marginBottom: "1rem",
+							marginTop: "2.5rem",
+							marginBottom: "0.875rem",
 						},
 						h3: {
 							fontSize: "1.125rem",
-							marginTop: "2rem",
-							marginBottom: "0.75rem",
+							marginTop: "1.875rem",
+							marginBottom: "0.625rem",
 						},
 						p: {
 							marginTop: "1.25em",
 							marginBottom: "1.25em",
 							lineHeight: "1.8",
+							fontVariantNumeric: "lining-nums",
 							color: "var(--prose-ink)",
 						},
 						/* Prose anchor style (receipt link). Kept here because the
@@ -104,6 +106,7 @@ export default {
 							marginTop: "0.375rem",
 							marginBottom: "0.375rem",
 							lineHeight: "1.8",
+							fontVariantNumeric: "lining-nums",
 							color: "var(--prose-ink)",
 						},
 						blockquote: {
@@ -115,13 +118,13 @@ export default {
 							paddingBottom: "0.25rem",
 						},
 						pre: {
-							border: "1px solid color-mix(in oklab, var(--color-printer-ink) 10%, transparent)",
-							borderRadius: "0.5rem",
+							border: "1px solid var(--receipt-rule-subtle)",
+							borderRadius: "0.125rem",
 							backgroundColor: "color-mix(in oklab, var(--color-printer-ink) 3%, transparent)",
 							paddingInline: "1rem",
 							paddingBlock: "0.75rem",
 						},
-						/* Inline-code chip: a faint ink block with a dashed border,
+						/* Inline-code chip: a faint ink block with a hairline border,
 						   echoing the receipt look of pre blocks and table rules.
 						   Excludes code inside pre so Expressive Code blocks keep
 						   their own background. */
@@ -130,8 +133,8 @@ export default {
 							color: "inherit",
 							"&:not(pre code)": {
 								backgroundColor: "color-mix(in oklab, var(--color-printer-ink) 6%, transparent)",
-								border: "1px solid color-mix(in oklab, var(--color-printer-ink) 15%, transparent)",
-								borderRadius: "0.375rem",
+								border: "1px solid var(--receipt-rule-subtle)",
+								borderRadius: "0.125rem",
 								paddingInline: "0.375em",
 								paddingBlock: "0.125em",
 								fontSize: "0.84em",
@@ -149,11 +152,12 @@ export default {
 						img: {
 							marginTop: "1.5rem",
 							marginBottom: "1.5rem",
-							borderRadius: "0.5rem",
-							border: "1px solid color-mix(in oklab, var(--color-printer-ink) 10%, transparent)",
+							borderRadius: "0.125rem",
+							border: "1px solid var(--receipt-rule-subtle)",
 						},
 						hr: {
-							borderColor: "color-mix(in oklab, var(--color-printer-ink) 10%, transparent)",
+							borderStyle: "dashed",
+							borderColor: "var(--receipt-rule-subtle)",
 						},
 						kbd: {
 							"&:where([data-theme='dark'], [data-theme='dark'] *)": {
@@ -223,21 +227,74 @@ export default {
 							"text-align": "left",
 						},
 						".expressive-code, .admonition, .github-card": {
-							marginTop: "calc(var(--spacing)*4)",
-							marginBottom: "calc(var(--spacing)*4)",
+							marginTop: "1.5rem",
+							marginBottom: "1.5rem",
+						},
+					},
+				},
+				base: {
+					css: {
+						h1: {
+							fontSize: "1.5rem",
+							marginBottom: "1rem",
+						},
+						h2: {
+							fontSize: "1.25rem",
+							marginTop: "2.5rem",
+							marginBottom: "0.875rem",
+						},
+						h3: {
+							fontSize: "1.125rem",
+							marginTop: "1.875rem",
+							marginBottom: "0.625rem",
+						},
+						p: {
+							lineHeight: "1.8",
+						},
+						li: {
+							marginTop: "0.375rem",
+							marginBottom: "0.375rem",
+							lineHeight: "1.8",
+						},
+						pre: {
+							borderRadius: "0.125rem",
+						},
+						img: {
+							marginTop: "1.5rem",
+							marginBottom: "1.5rem",
 						},
 					},
 				},
 				sm: {
 					css: {
 						h1: {
-							fontSize: "1.875rem",
+							fontSize: "1.375rem",
+							marginBottom: "0.875rem",
 						},
 						h2: {
-							fontSize: "1.5rem",
+							fontSize: "1.125rem",
+							marginTop: "2rem",
+							marginBottom: "0.75rem",
 						},
 						h3: {
-							fontSize: "1.25rem",
+							fontSize: "1rem",
+							marginTop: "1.5rem",
+							marginBottom: "0.5rem",
+						},
+						p: {
+							lineHeight: "1.8",
+						},
+						li: {
+							marginTop: "0.375rem",
+							marginBottom: "0.375rem",
+							lineHeight: "1.8",
+						},
+						pre: {
+							borderRadius: "0.125rem",
+						},
+						img: {
+							marginTop: "1.5rem",
+							marginBottom: "1.5rem",
 						},
 					},
 				},

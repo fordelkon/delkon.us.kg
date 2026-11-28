@@ -23,14 +23,14 @@ const { records } = Astro.props;
 					{record.period}
 				</span>
 				<div class="mt-1 sm:mt-0">
-					<div class="font-mono text-sm font-medium text-printer-ink">
+					<div class="font-serif text-base font-medium text-printer-ink">
 						{record.school}
 						<span class="font-normal text-printer-ink-light"><span aria-hidden="true" class="mx-1 text-printer-ink-light/50">·</span>{record.degree}</span>
 						{record.status && (
 							<span class="ml-2 rounded-xs border border-(--receipt-rule) px-1.5 py-0.5 print-label text-printer-ink-light">{record.status}</span>
 						)}
 					</div>
-					<div class="mt-1 font-mono text-xs text-printer-ink-light">
+					<div class="mt-1 font-serif text-sm text-printer-ink-light">
 						{record.academy}<span aria-hidden="true" class="mx-1 text-printer-ink-light/50">·</span>{record.major}
 					</div>
 				</div>

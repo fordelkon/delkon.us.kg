@@ -15,6 +15,9 @@
 
 /* Footnote entries read like the small print under a receipt. */
 .prose section[data-footnotes] {
+	margin-top: var(--receipt-section-gap);
+	padding-top: 1.25rem;
+	border-top: 1px dashed var(--receipt-rule);
 	font-size: 0.875em;
 }
 
@@ -34,6 +37,13 @@
 .prose sup:has(a:target) {
 	background-color: var(--prose-highlight);
 	animation: footnote-flash 1.5s 4s ease-in-out forwards;
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.prose section[data-footnotes] li:target,
+	.prose sup:has(a:target) {
+		animation: none;
+	}
 }
 
 @keyframes footnote-flash {

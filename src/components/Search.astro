@@ -171,22 +171,23 @@ import "@/styles/blocks/search.css";
 </script>
 
 <pagefind-config
+	hidden
 	instance="site-search"
 	baseUrl={`${import.meta.env.BASE_URL}`}
 	bundle-path={`${import.meta.env.BASE_URL.replace(/\/$/, "")}/pagefind/`}></pagefind-config>
-<div id="search" class="ms-auto shrink-0">
+<div id="search" class="ms-auto flex shrink-0">
 	<button
 		aria-haspopup="dialog"
 		aria-keyshortcuts="Control+K Meta+K"
 		aria-label="Search"
-		class="pf-trigger-btn"
+		class="pf-trigger-btn printer-keycap"
 		data-search-start
 		type="button"
 	>
 		<span aria-hidden="true" class="pf-trigger-icon"></span>
 	</button>
 	<template>
-		<pagefind-modal-trigger instance="site-search" id="search" class="ms-auto shrink-0" hide-shortcut compact>
+		<pagefind-modal-trigger instance="site-search" id="search" class="ms-auto flex shrink-0" hide-shortcut compact>
 		</pagefind-modal-trigger>
 	</template>
 </div>

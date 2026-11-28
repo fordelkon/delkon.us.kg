@@ -57,7 +57,8 @@ export function satteriAdmonitionsPlugin(): MdastPluginDefinition {
 
 			if (ctx.data.astro) ctx.data.astro.frontmatter.hasAdmonition = true;
 
-			let title: string = admonitionType;
+			let title: string = admonitionType.toUpperCase();
+			let hasCustomTitle = false;
 			let titleNode: PhrasingContent[] = [{ type: "text", value: title }];
 
 			// Check if there's a custom title
@@ -69,6 +70,7 @@ export function satteriAdmonitionsPlugin(): MdastPluginDefinition {
 				"directiveLabel" in firstChild.data &&
 				firstChild.children.length > 0
 			) {
+				hasCustomTitle = true;
 				titleNode = firstChild.children;
 				title = mdastToString(firstChild.children);
 				// The first paragraph contains a custom title, we can safely remove it.
@@ -78,7 +80,12 @@ export function satteriAdmonitionsPlugin(): MdastPluginDefinition {
 			// Do not change prefix to AD, ADM, or similar, adblocks will block the content inside.
 			return h(
 				"aside",
-				{ "aria-label": title, class: "admonition", "data-admonition-type": admonitionType },
+				{
+					"aria-label": title,
+					class: "admonition",
+					"data-admonition-type": admonitionType,
+					"data-custom-title": hasCustomTitle ? true : undefined,
+				},
 				[
 					h("p", { class: "admonition-title", "aria-hidden": "true" }, [...titleNode]),
 					h("div", { class: "admonition-content" }, node.children),

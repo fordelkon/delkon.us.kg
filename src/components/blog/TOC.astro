@@ -16,9 +16,9 @@ const { items, inline = false } = Astro.props;
 		{!inline && (
 			<div
 				aria-hidden="true"
-				class="pointer-events-none absolute top-0 start-0 h-2 w-0.5 origin-top bg-printer-accent opacity-0 transition-[transform,opacity] duration-300 motion-reduce:transition-none"
+				class="pointer-events-none absolute top-0 start-0 h-2 w-0.5 origin-top rounded-xs bg-printer-accent opacity-0 transition-[transform,opacity] duration-300 motion-reduce:transition-none"
 				data-toc-marker
-			></div>
+			/>
 		)}
 		<ol class="post-disclosure-list">
 			{items.map((heading) => (
