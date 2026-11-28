@@ -12,9 +12,12 @@ import PageLayout from "@/layouts/Base.astro";
 export const getStaticPaths = (async ({ paginate }) => {
 	const publishedPosts = await getPublishedPosts();
 
-	return paginate(publishedPosts, {
+	const pinnedPosts = getPinnedPosts(publishedPosts);
+	const timeline = publishedPosts.filter((post) => !pinnedPosts.includes(post));
+
+	return paginate([...pinnedPosts, ...timeline], {
 		pageSize: MAX_POSTS_PER_PAGE,
-		props: { pinnedPosts: getPinnedPosts(publishedPosts) },
+		props: { pinnedPosts },
 	});
 }) satisfies GetStaticPaths;
 
@@ -30,7 +33,8 @@ const meta = {
 	title: "Timeline",
 };
 
-const groupedByYear = groupPostsByYear(page.data);
+const pinnedIds = new Set(pinnedPosts.map((post) => post.id));
+const groupedByYear = groupPostsByYear(page.data.filter((post) => !pinnedIds.has(post.id)));
 ---
 
 <PageLayout meta={meta}>
@@ -41,7 +45,7 @@ const groupedByYear = groupPostsByYear(page.data);
 	<BrowseNav current="posts" />
 	{page.currentPage === 1 && pinnedPosts.length > 0 && (
 		<section class="mb-(--receipt-section-gap)" aria-labelledby="pinned-posts">
-			<h2 id="pinned-posts" class="receipt-section-title mb-(--receipt-heading-gap)">置顶文章</h2>
+			<h2 id="pinned-posts" class="receipt-archive-heading">置顶文章</h2>
 			<ul class="receipt-register receipt-list" role="list">
 				{pinnedPosts.map((post) => (
 					<li>
@@ -53,7 +57,7 @@ const groupedByYear = groupPostsByYear(page.data);
 	)}
 	{groupedByYear.map(([yearKey, posts]) => (
 		<section class="mb-(--receipt-section-gap)" aria-labelledby={`year-${yearKey}`}>
-			<h2 id={`year-${yearKey}`} class="mb-(--receipt-heading-gap) font-mono text-sm font-semibold text-printer-ink tabular-nums">
+			<h2 id={`year-${yearKey}`} class="receipt-archive-heading">
 				<span class="sr-only">Posts in </span>
 				{yearKey}
 			</h2>

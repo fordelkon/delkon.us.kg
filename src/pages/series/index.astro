@@ -31,17 +31,17 @@ const meta = { title: "Series", description: "按系列顺序阅读，或直接�
 			<h2 id="standalone-posts" class="receipt-section-title mb-(--receipt-heading-gap)">
 				独立文章
 			</h2>
-			<ul class="receipt-list rounded-sm border border-(--receipt-rule)" role="list">
+			<ul class="receipt-list receipt-group-rule" role="list">
 				{standalonePosts.map((post) => (
 					<li>
-						<a class="receipt-row-link block rounded-xs px-(--receipt-series-indent) py-(--receipt-row-padding)" href={entryUrl(post)} aria-labelledby={`title-${post.id}`}>
+						<a class="receipt-row-link block rounded-xs py-(--receipt-row-padding)" href={entryUrl(post)} aria-labelledby={`title-${post.id}`}>
 							<div class="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
 								<h3 id={`title-${post.id}`} class="font-serif text-base leading-snug tracking-tight sm:text-lg">
 									{post.data.title}
 								</h3>
 								<FormattedDate class="receipt-meta" date={post.data.publishDate} />
 							</div>
-							<p class="mt-2 font-serif text-sm leading-relaxed text-printer-ink/80">{post.data.description}</p>
+							<p class="mt-2 font-serif text-sm leading-relaxed text-printer-ink-light">{post.data.description}</p>
 						</a>
 					</li>
 				))}

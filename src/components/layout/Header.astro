@@ -3,17 +3,20 @@ import PrinterHousing from "@/components/printed/PrinterHousing.astro";
 import Search from "@/components/Search.astro";
 import ThemeToggle from "@/components/ThemeToggle.astro";
 import { menuLinks } from "@/site.config";
+
+const { pathname } = Astro.url;
+const sectionPath = /^\/(posts|tags)\//.test(pathname) ? "/series/" : `/${pathname.split("/")[1]}/`;
 ---
 
 <PrinterHousing>
-	<div class="relative mt-2 flex flex-wrap items-center gap-x-2 gap-y-1">
+	<div class="relative mt-2 flex flex-wrap items-center gap-x-1 gap-y-1 sm:gap-x-2">
 		<nav
 			aria-label="Main"
 			class="flex flex-auto flex-wrap items-center gap-1"
 		>
 			{menuLinks.map((link) => (
 				<a
-					aria-current={Astro.url.pathname === link.path ? "page" : false}
+					aria-current={pathname === link.path ? "page" : sectionPath === link.path ? "location" : undefined}
 					class="printer-btn grow whitespace-nowrap sm:grow-0"
 					data-sticker-obstacle
 					href={link.path}
@@ -22,7 +25,7 @@ import { menuLinks } from "@/site.config";
 				</a>
 			))}
 		</nav>
-		<div class="ms-auto flex shrink-0 items-center gap-1 sm:gap-2" data-sticker-obstacle>
+		<div class="printer-utility-bay ms-auto flex shrink-0 items-center sm:gap-1" data-sticker-obstacle>
 			{import.meta.env.PROD && <Search />}
 			<ThemeToggle size="cluster" />
 		</div>

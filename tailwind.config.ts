@@ -10,7 +10,12 @@ export default {
 						/* Serif headings with tight tracking (printer receipt style) */
 						"h1, h2, h3, h4, h5, h6": {
 							fontFamily: "var(--font-serif)",
+						},
+						"h1, h2": {
 							letterSpacing: "-0.025em",
+						},
+						"h3, h4, h5, h6": {
+							letterSpacing: "normal",
 						},
 						h1: {
 							fontSize: "1.5rem",
@@ -30,7 +35,7 @@ export default {
 							marginTop: "1.25em",
 							marginBottom: "1.25em",
 							lineHeight: "1.8",
-							color: "color-mix(in oklab, var(--color-printer-ink) 85%, transparent)",
+							color: "var(--prose-ink)",
 						},
 						/* Prose anchor style (receipt link). Kept here because the
 						   typography plugin re-emits its own default `a` rule
@@ -77,16 +82,19 @@ export default {
 						strong: {
 							fontWeight: "700",
 							color: "var(--color-printer-ink)",
-							/* Highlighter band behind key text (half-height accent
+							/* Highlighter band behind key text (shallow accent
 							   strip). `box-decoration-break: clone` repeats the band
 							   per line when a strong phrase wraps, instead of only
 							   highlighting the last fragment. */
 							backgroundImage: "linear-gradient(var(--prose-highlight), var(--prose-highlight))",
 							backgroundRepeat: "no-repeat",
-							backgroundSize: "100% 45%",
+							backgroundSize: "100% 32%",
 							backgroundPosition: "left bottom",
 							borderRadius: "0.125em",
 							boxDecorationBreak: "clone",
+						},
+						"strong:has(a), a strong": {
+							backgroundImage: "none",
 						},
 						"ul, ol": {
 							marginTop: "1.25rem",
@@ -96,7 +104,7 @@ export default {
 							marginTop: "0.375rem",
 							marginBottom: "0.375rem",
 							lineHeight: "1.8",
-							color: "color-mix(in oklab, var(--color-printer-ink) 80%, transparent)",
+							color: "var(--prose-ink)",
 						},
 						blockquote: {
 							fontWeight: "400",
@@ -126,7 +134,7 @@ export default {
 								borderRadius: "0.375rem",
 								paddingInline: "0.375em",
 								paddingBlock: "0.125em",
-								fontSize: "0.875em",
+								fontSize: "0.84em",
 							},
 						},
 						/* Removing the plugin's decorative backticks requires these
@@ -230,10 +238,6 @@ export default {
 						},
 						h3: {
 							fontSize: "1.25rem",
-						},
-						code: {
-							fontSize: "var(--text-sm)",
-							fontWeight: "400",
 						},
 					},
 				},

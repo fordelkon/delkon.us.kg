@@ -3,10 +3,6 @@ import siteIconUrl from "@/icons/icon.svg?url";
 import { siteConfig } from "@/site.config";
 import BrandOrbit from "./BrandOrbit.astro";
 import HousingStickers from "./HousingStickers.astro";
-
-// Offset the decorative LED pulse using the static page's build time, so the
-// housing's LED does not start every page at the same pulse phase.
-const indicatorDelay = `-${Date.now() % 2000}ms`;
 ---
 
 <!-- Sticky print head: the housing stays pinned to the viewport while the
@@ -20,16 +16,16 @@ const indicatorDelay = `-${Date.now() % 2000}ms`;
 	data-sticker-housing
 	id="main-header"
 >
-	<div class="relative px-(--receipt-content-inset) pt-4 pb-3 sm:pt-10 sm:pb-5">
+	<div class="relative px-3.5 pt-4 pb-3 sm:px-(--receipt-content-inset) sm:pt-6 sm:pb-5">
 		<!-- Brand plate -->
-		<div class="relative mb-4 flex items-start justify-between sm:mb-8">
+		<div class="relative mb-4 flex items-start justify-between sm:mb-5">
 			<brand-signature class="flex items-center gap-4" data-sticker-obstacle>
 				<div class="brand-avatar relative">
 					{siteConfig.showLogo && <BrandOrbit />}
 					<a
 						aria-current={Astro.url.pathname === "/" ? "page" : false}
 						aria-label={siteConfig.title}
-						class="relative z-10 ml-2 block h-8 w-8 overflow-hidden rounded-full bg-printer-paper shadow-sm ring-1 ring-black/10 dark:ring-white/15"
+						class="relative z-10 block h-8 w-8 overflow-hidden rounded-full bg-printer-paper shadow-sm ring-1 ring-black/10 dark:ring-white/15"
 						href="/"
 					>
 						<img alt="" class="h-full w-full object-cover" decoding="sync" src={siteIconUrl} />
@@ -49,10 +45,7 @@ const indicatorDelay = `-${Date.now() % 2000}ms`;
 			<!-- ON indicator light -->
 			<div aria-hidden="true" class="flex flex-col items-center gap-1.5" data-sticker-obstacle>
 				<div class="relative flex h-3.5 w-3.5 items-center justify-center rounded-full bg-black/10 dark:bg-black/40">
-					<div
-						class="printer-led h-2.5 w-2.5 rounded-full"
-						style={`animation-delay: ${indicatorDelay}`}
-					></div>
+					<div class="printer-led h-2.5 w-2.5 rounded-full"></div>
 					<div class="pointer-events-none absolute inset-0 rounded-full border border-black/10 shadow-inner dark:border-white/5"></div>
 				</div>
 				<span class="font-mono text-[8px] leading-none tracking-widest text-printer-ink-light uppercase">
@@ -83,7 +76,7 @@ const indicatorDelay = `-${Date.now() % 2000}ms`;
 		></div>
 		<div
 			aria-hidden="true"
-			class="absolute inset-x-0.5 h-[6px] rounded-[1px] bg-black/60 shadow-[inset_0_1px_3px_rgba(0,0,0,0.8)] sm:inset-x-8"
+			class="absolute inset-x-1.5 h-[6px] rounded-[1px] bg-black/60 shadow-[inset_0_1px_3px_rgba(0,0,0,0.8)] sm:inset-x-8"
 		></div>
 	</div>
 </header>
@@ -125,8 +118,8 @@ const indicatorDelay = `-${Date.now() % 2000}ms`;
 	}
 
 	.brand-avatar {
-		flex: 0 0 3rem;
-		width: 3rem;
+		flex: 0 0 2rem;
+		width: 2rem;
 		height: 2rem;
 	}
 

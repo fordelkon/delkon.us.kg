@@ -23,7 +23,7 @@ const currentKind = pathname === `/${current}/` ? "page" : "location";
 			class:list={[
 				"inline-flex min-h-11 items-center border-b-2 px-1 hover:text-printer-link focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-printer-link",
 				current === link.id
-					? "border-printer-accent font-semibold text-printer-ink"
+					? "-mb-px border-printer-accent font-semibold text-printer-ink"
 					: "border-transparent text-printer-ink-light",
 			]}
 			href={link.href}

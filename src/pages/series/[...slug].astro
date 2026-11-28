@@ -1,7 +1,6 @@
 ---
 import { getEntry, render } from "astro:content";
 import type { GetStaticPaths, InferGetStaticPropsType } from "astro";
-import BrowseNav from "@/components/BrowseNav.astro";
 import PostPreview from "@/components/blog/PostPreview.astro";
 import Note from "@/components/note/Note.astro";
 import TagLinks from "@/components/TagLinks.astro";
@@ -32,6 +31,7 @@ const Content = seriesDocument?.Content;
 	stylesheets={contentStyles(seriesDocument?.remarkPluginFrontmatter)}
 	meta={{ title: group.title, description: group.description ?? `按顺序阅读${group.title}。` }}
 >
+	<a class="receipt-section-link printer-link mb-4 gap-1" href="/series/"><span aria-hidden="true">←</span> 返回系列目录</a>
 	<header>
 		<h1 class="receipt-title">
 			{group.title}
@@ -46,7 +46,6 @@ const Content = seriesDocument?.Content;
 			<TagLinks tags={group.tags} />
 		</div>
 	</header>
-	<BrowseNav current="series" />
 	{Content && (
 		<div class="prose prose-sm mt-6 max-w-none font-serif">
 			<Content />
@@ -65,7 +64,7 @@ const Content = seriesDocument?.Content;
 	{sections.map((section) => (
 		<section class="mt-8" aria-labelledby={`section-${section.id}`}>
 			<h2 id={`section-${section.id}`} class="receipt-section-title mb-3">{section.title}</h2>
-			<ol class="receipt-group-rule list-[decimal-leading-zero] divide-y divide-dotted divide-(--receipt-rule-subtle) ps-8 marker:font-mono marker:text-xs marker:text-printer-ink-light">
+			<ol class="chapter-list receipt-group-rule receipt-list" role="list">
 				{section.entries.map((entry) => (
 					<li>
 						{entry.collection === "post"
@@ -77,3 +76,29 @@ const Content = seriesDocument?.Content;
 		</section>
 	))}
 </PageLayout>
+
+<style>
+	.chapter-list {
+		counter-reset: chapter;
+	}
+
+	.chapter-list > li {
+		display: grid;
+		grid-template-columns: 3ch minmax(0, 1fr);
+		column-gap: 0.75rem;
+		align-items: baseline;
+		counter-increment: chapter;
+	}
+
+	.chapter-list > li::before {
+		content: counter(chapter, decimal-leading-zero) / "";
+		text-align: end;
+		font: 0.75rem/1.5 var(--font-mono);
+		color: var(--color-printer-ink-light);
+	}
+
+	.chapter-list :global(.receipt-row) {
+		margin-inline: 0;
+		padding-inline: 0;
+	}
+</style>

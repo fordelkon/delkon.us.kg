@@ -7,7 +7,7 @@
 		@apply border-s-2 border-(--admonition-color) p-4;
 
 		.admonition-title {
-			@apply my-0! flex items-center gap-2 text-base font-bold text-(--admonition-color) capitalize;
+			@apply my-0! flex items-center gap-2 font-mono text-xs font-semibold tracking-wider text-(--admonition-color) uppercase;
 			&:before {
 				@apply inline-block h-4 w-4 shrink-0 overflow-visible bg-(--admonition-color) align-middle content-[''];
 				mask-size: contain;
@@ -17,6 +17,10 @@
 		}
 
 		.admonition-content {
+			> :first-child {
+				@apply mt-0!;
+			}
+
 			> :last-child {
 				@apply mb-0!;
 			}

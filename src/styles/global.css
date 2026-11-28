@@ -139,11 +139,19 @@
 	@import "./components/math.css";
 
 	/* Warm-faded filter for images inside printed prose */
-	.prose img {
-		filter: saturate(0.78) contrast(1.06) brightness(0.98) sepia(0.16) hue-rotate(-4deg);
+	html[data-theme="dark"] .prose {
+		--prose-image-filter: saturate(0.8) contrast(1.04) brightness(0.95) sepia(0.08);
 	}
-	html[data-theme="dark"] .prose img {
-		filter: saturate(0.64) contrast(1.08) brightness(0.9) sepia(0.12) hue-rotate(-6deg);
+	.prose img:not([src$=".svg" i], .img-raw, [data-raw]) {
+		filter: var(
+			--prose-image-filter,
+			saturate(0.78) contrast(1.06) brightness(0.98) sepia(0.16) hue-rotate(-4deg)
+		);
+	}
+	@media (hover: hover) {
+		.prose img:not([src$=".svg" i], .img-raw, [data-raw]):hover {
+			filter: none;
+		}
 	}
 }
 
@@ -163,6 +171,8 @@
 }
 
 @utility prose {
+	text-autospace: normal;
+	line-break: strict;
 	--tw-prose-body: var(--color-printer-ink);
 	--tw-prose-headings: var(--color-printer-ink);
 	--tw-prose-lead: var(--color-printer-ink-light);

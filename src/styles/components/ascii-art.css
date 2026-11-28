@@ -7,12 +7,16 @@
 	mask: var(--ascii-source) center / contain no-repeat;
 }
 
+.skill-inventory-row .ascii-icon {
+	width: 2.25rem;
+	height: 2.25rem;
+}
+
 .skill-inventory-row {
 	display: flex;
 	align-items: center;
 	gap: 0.625rem;
 	min-width: 0;
-	padding: 0.75rem 0;
 	color: var(--color-printer-ink);
 }
 
@@ -25,6 +29,7 @@
 }
 
 .skill-inventory-name::after {
+	min-width: 0.75rem;
 	flex: 1;
 	border-bottom: 1px dotted var(--receipt-rule-subtle);
 	content: "";
@@ -72,11 +77,5 @@
 
 	.skill-inventory-bars > span {
 		width: 0.625rem;
-	}
-}
-
-@media (min-width: 640px) {
-	.skill-inventory-row .ascii-icon {
-		width: 2.5rem;
 	}
 }

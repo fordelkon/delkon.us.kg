@@ -43,8 +43,8 @@ housing. The four navigation keys remain visible on phones. Search and theme
 controls move together to a second row when space is tight. A stationary
 workbench backdrop behind the rounded housing masks the scrolling sheet.
 The workbench texture shares a fixed viewport origin with that backdrop. The
-housing has an open feed slot that exposes the same scrolling sheet, so no fixed
-paper strip or shading separates from the moving text. The housing decals can
+housing has an open feed slot that exposes the same scrolling sheet, with a
+shallow shadow at the feed lip. The housing decals can
 be dragged around the printer face without covering the brand, status light,
 navigation, or feed slot. On wide screens, the workbench decals start around
 mid-height beside the printer except on post detail pages, where the gutters are
@@ -68,7 +68,7 @@ Example English and Chinese writing lives in `content/posts/` and `content/notes
 [Content collection schemas](src/content.config.ts) are the source of truth for frontmatter. [Entry selection](src/data/entries.ts) provides chronological listings including series members, backed by shared [ordering](src/data/ordering.ts) and [series membership](src/data/series.ts).
 
 The home page lists recent posts before works and notes, with a link to the series directory.
-The posts archive lists all published posts by year, including series members.
+The posts archive shows up to three pinned posts first, then lists the remaining published posts by year, including series members.
 Its browse navigation links to the directory of series and standalone posts and to the tag directory.
 
 - Posts: `content/posts/**/*.{md,mdx}`; required `title`, `description`, and `publishDate`. Optional tags, pinned status, draft status, cover image, update date, and custom social image.

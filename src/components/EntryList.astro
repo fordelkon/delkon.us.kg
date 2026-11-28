@@ -5,13 +5,14 @@ import { entryUrl } from "@/data/routes";
 
 interface Props {
 	entries: Entry[];
+	showMark?: boolean;
 }
 
-const { entries } = Astro.props;
+const { entries, showMark = true } = Astro.props;
 ---
 
 {entries.length > 0 && (
-	<ul class="receipt-register receipt-list" role="list">
+	<ul class:list={["receipt-register receipt-list", !showMark && "before:hidden"]} role="list">
 		{entries.map((entry) => (
 			<li>
 				<a class="receipt-row receipt-row-link receipt-compact-row" href={entryUrl(entry)}>

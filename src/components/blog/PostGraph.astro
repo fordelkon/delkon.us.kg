@@ -17,7 +17,7 @@ const points = layoutPostGraph(postId, neighborhood);
 	<h2 class="print-label-wide shrink-0 text-printer-ink-light">Link graph</h2>
 	<post-link-graph class="pointer-events-auto block shrink-0">
 		<svg class="mt-2 block w-full" viewBox="0 0 160 160" role="group" aria-label="Linked articles">
-			<g aria-hidden="true">
+			<g aria-hidden="true" class="graph-edges">
 				{edges.map(({ source, target }) => {
 					const from = points.get(source);
 					const to = points.get(target);
@@ -102,6 +102,18 @@ const points = layoutPostGraph(postId, neighborhood);
 </script>
 
 <style>
+	.graph-edges {
+		opacity: 0.5;
+	}
+	post-link-graph:is(:hover, :focus-within) .graph-edges {
+		opacity: 1;
+	}
+	@media (prefers-reduced-motion: no-preference) {
+		.graph-edges {
+			transition: opacity 150ms ease-out;
+		}
+	}
+
 	.edge {
 		stroke: var(--color-printer-ink-light);
 		stroke-opacity: 0.45;

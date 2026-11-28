@@ -13,7 +13,7 @@
    components layer: no other rule competes for these property names, so
    the layer placement has no cascade effect. */
 :root {
-	--paper-inset: 6px;
+	--paper-inset: 10px;
 	/* Short receipts keep a visible sheet without stretching sparse archives
 	   to most of the viewport. svh stays steady as mobile browser chrome moves. */
 	--paper-min-height: 50svh;
@@ -151,7 +151,7 @@ html[data-theme="dark"] .printer-header-border {
 
 /* Multi-layer inset plastic button */
 .printer-btn {
-	@apply border-printer-ink/10 bg-printer-shell text-printer-ink relative flex h-9 cursor-pointer items-center justify-center rounded-md border px-4 font-mono text-[10px] tracking-widest uppercase select-none sm:text-[11px];
+	@apply border-printer-ink/10 bg-printer-shell text-printer-ink relative flex min-h-9 cursor-pointer items-center justify-center rounded-md border px-4 font-mono text-[10px] tracking-widest uppercase select-none sm:text-[11px];
 	transition:
 		transform 100ms,
 		box-shadow 100ms,
@@ -164,6 +164,7 @@ html[data-theme="dark"] .printer-header-border {
 		0 1px 1px rgba(0, 0, 0, 0.08);
 }
 html[data-theme="dark"] .printer-btn {
+	background-color: var(--color-printer-button);
 	box-shadow:
 		inset 0 1px 0.5px rgba(255, 255, 255, 0.05),
 		inset 0 -3px 0 rgba(0, 0, 0, 0.38),
@@ -172,7 +173,7 @@ html[data-theme="dark"] .printer-btn {
 }
 .printer-btn:active,
 .printer-btn.active,
-.printer-btn[aria-current="page"] {
+.printer-btn[aria-current] {
 	transform: translateY(1.5px);
 	box-shadow:
 		inset 0 1px 2px rgba(0, 0, 0, 0.2),
@@ -181,7 +182,7 @@ html[data-theme="dark"] .printer-btn {
 }
 html[data-theme="dark"] .printer-btn:active,
 html[data-theme="dark"] .printer-btn.active,
-html[data-theme="dark"] .printer-btn[aria-current="page"] {
+html[data-theme="dark"] .printer-btn[aria-current] {
 	background: rgba(255, 255, 255, 0.04);
 	box-shadow:
 		inset 0 1px 3px rgba(0, 0, 0, 0.55),
@@ -189,21 +190,29 @@ html[data-theme="dark"] .printer-btn[aria-current="page"] {
 		0 0 0 rgba(0, 0, 0, 0);
 }
 @media (max-width: 639px) {
+	.paper-feed::before,
+	.paper-feed::after {
+		content: none;
+	}
+
 	.printer-btn {
-		@apply h-10 min-w-11 px-2 text-[11px];
+		@apply min-h-11 min-w-11 px-1.5 text-[0.6875rem];
 	}
 }
 
-/* Green ON indicator light with a decorative pulse. */
+/* The indicator glows steadily between paper feeds. */
 .printer-led {
 	background-color: rgb(34 197 94 / 0.9);
 	box-shadow:
 		0 0 8px rgba(34, 197, 94, 0.6),
 		inset 0 -1px 2px rgba(0, 0, 0, 0.3);
-	animation: printer-led-pulse 2s ease-in-out infinite;
 }
 
 @media (prefers-reduced-motion: no-preference) {
+	html:not(.paper-fed) .printer-led {
+		animation: printer-led-pulse 450ms ease-out;
+	}
+
 	/* Paper feed entry: slides out of the slit with a small paper-jam stutter.
 	   Repeat navigations in the same session print instantly (the inline
 	   script in PaperViewport.astro sets .paper-fed), so switching pages does
@@ -264,4 +273,21 @@ html[data-theme="dark"] .printer-btn[aria-current="page"] {
    clips the brand plate and shifts the housing when a control gains focus. */
 .printer-sticky {
 	top: 0;
+}
+
+.printer-sticky::after {
+	content: "";
+	position: absolute;
+	pointer-events: none;
+	inset-inline: var(--paper-inset);
+	inset-block-start: calc(100% - 12px);
+	height: 14px;
+	background: linear-gradient(to bottom, rgb(0 0 0 / 12%), transparent);
+}
+
+.printer-utility-bay {
+	@apply rounded-md bg-black/5 px-0.5;
+	box-shadow:
+		inset 0 1px 3px rgb(0 0 0 / 18%),
+		0 1px 0 rgb(255 255 255 / 12%);
 }

@@ -51,11 +51,11 @@ const { quote } = Astro.props;
 		。
 	</p>
 	<p>值得聊的大概就这么多，Bye</p>
-	<blockquote class="mt-4 border-l-2 border-printer-ink/20 pl-4 font-serif text-[13px] italic leading-relaxed text-printer-ink-light sm:text-sm">
+	<blockquote class="mt-7 border-l-2 border-printer-ink/20 pl-4 font-serif text-sm italic leading-relaxed text-printer-ink-light sm:text-[0.9375rem]">
 		{quote}
 	</blockquote>
 	<div class="mt-5 flex flex-wrap items-center gap-x-4 gap-y-2">
-		<a class="receipt-section-link" href="/#works">查看作品 →</a>
+		<a class="inline-flex min-h-9 items-center rounded-sm bg-printer-ink px-3 font-mono text-sm text-printer-paper focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-printer-link" href="/#works">查看作品 →</a>
 		<SocialList />
 	</div>
 </div>

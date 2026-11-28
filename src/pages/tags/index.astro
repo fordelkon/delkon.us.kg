@@ -20,7 +20,7 @@ const tags = await getTagDirectory();
 				<ul class="receipt-group-rule grid gap-x-8 sm:grid-cols-2" role="list">
 					{members.map((tag) => (
 						<li class="border-b border-dotted border-(--receipt-rule-subtle)">
-							<a class="receipt-row-link flex min-h-11 items-baseline justify-between gap-3 py-2.5" href={tagUrl(tag.id)}>
+							<a class="receipt-row-link -mx-2 flex min-h-11 px-2 items-baseline justify-between gap-3 py-2.5" href={tagUrl(tag.id)}>
 								<span class="min-w-0 font-serif text-base wrap-anywhere"><span aria-hidden="true" class="me-1 text-printer-ink-light">#</span>{tag.title}</span>
 								<span class="receipt-meta shrink-0">{tag.count} 篇</span>
 							</a>

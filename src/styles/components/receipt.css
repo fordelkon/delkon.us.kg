@@ -53,6 +53,10 @@
 	content: "";
 }
 
+.receipt-archive-heading {
+	@apply mb-(--receipt-heading-gap) font-mono text-sm font-semibold text-printer-ink tabular-nums;
+}
+
 .receipt-section-title {
 	@apply font-serif text-lg leading-snug font-semibold text-printer-ink;
 }
@@ -93,6 +97,10 @@
 
 /* Index and utility-page titles share a scale; article mastheads remain larger. */
 .receipt-title {
+	@apply font-serif text-2xl leading-tight font-bold tracking-tight text-balance sm:text-3xl;
+}
+
+.receipt-reading-title {
 	@apply font-serif text-3xl leading-tight font-bold tracking-tight text-balance sm:text-4xl;
 }
 
@@ -110,6 +118,16 @@
 
 .post-disclosure-list {
 	@apply flex flex-col gap-2.5 border-s border-dashed border-printer-ink/20 pb-1 ps-3;
+}
+
+@media (min-width: 1280px) {
+	.article-gutter .post-disclosure-list {
+		border-inline-start-color: var(--receipt-rule-subtle);
+	}
+
+	.article-gutter:is(:hover, :focus-within) .post-disclosure-list {
+		border-inline-start-color: var(--receipt-rule);
+	}
 }
 
 .post-disclosure-link {

@@ -50,7 +50,7 @@ const meta = { title: "Home" };
 
 	<section aria-labelledby="latest-posts">
 		<header class="receipt-section-header">
-			<h2 id="latest-posts" class="receipt-section-title text-lg">近期文章</h2>
+			<h2 id="latest-posts" class="receipt-section-title">近期文章</h2>
 			<div class="ms-auto flex flex-wrap items-baseline justify-end gap-x-4">
 				<a class="receipt-section-link printer-link" href="/series/">系列目录</a>
 				<a class="receipt-section-link printer-link" href="/posts/">全部文章</a>
@@ -63,7 +63,7 @@ const meta = { title: "Home" };
 			</div>
 		)}
 		{leadPost && (
-			<article class="receipt-group-rule pt-4 pb-5">
+			<article class:list={["border-t border-(--receipt-rule) pt-4 pb-5", !pinnedPosts.length && "receipt-group-rule"]}>
 				<FormattedDate class="receipt-meta" date={leadPost.data.publishDate} />
 				<h3 class="mt-1.5 font-serif text-xl leading-snug font-semibold text-balance sm:text-2xl">
 					<a class="printer-link" href={entryUrl(leadPost)}>{leadPost.data.title}</a>
@@ -73,29 +73,29 @@ const meta = { title: "Home" };
 				</p>
 			</article>
 		)}
-		<EntryList entries={latestPosts} />
+		<EntryList entries={latestPosts} showMark={!leadPost && !pinnedPosts.length} />
 	</section>
 
-	<section class="mt-8" aria-labelledby="works">
-		<h2 id="works" class="receipt-section-title mb-(--receipt-heading-gap) text-lg">作品</h2>
+	<section class="mt-(--receipt-section-gap)" aria-labelledby="works">
+		<h2 id="works" class="receipt-section-title mb-(--receipt-heading-gap)">作品</h2>
 		<WorkList records={works} />
 	</section>
 
-	<section class="mt-8" aria-labelledby="latest-notes">
+	<section class="mt-(--receipt-section-gap)" aria-labelledby="latest-notes">
 		<header class="receipt-section-header">
-			<h2 id="latest-notes" class="receipt-section-title text-lg">便签</h2>
+			<h2 id="latest-notes" class="receipt-section-title">便签</h2>
 			<a class="receipt-section-link printer-link" href="/notes/">全部便签</a>
 		</header>
 		<ul class="receipt-list" role="list">
 			{latestNotes.map((note) => {
-				const summary = getNoteSummary(note);
+				const { text } = getNoteSummary(note);
 				return (
 					<li class="py-3">
 						<FormattedDate class="receipt-meta" date={note.data.publishDate} />
 						<h3 class="mt-1 font-serif text-base font-semibold leading-snug">
 							<a class="printer-link" href={entryUrl(note)}>{note.data.title}</a>
 						</h3>
-						{summary && <p class="mt-2 font-serif text-sm leading-relaxed text-printer-ink-light">{summary}</p>}
+						{text && <p class="mt-2 line-clamp-2 font-serif text-sm leading-relaxed text-printer-ink-light">{text}</p>}
 					</li>
 				);
 			})}

@@ -3,7 +3,7 @@
 
 @layer components {
 	.github-card {
-		@apply bg-printer-ink/5 rounded-md px-4 py-3;
+		@apply rounded-[2px] border border-dashed border-(--receipt-rule) px-4 py-3;
 
 		.gh-title {
 			@apply relative flex items-center gap-2 text-base;
@@ -37,7 +37,7 @@
 			.gh-repositories {
 				@apply flex items-center gap-x-1;
 				&:before {
-					@apply bg-printer-ink block h-5 w-5 content-[''];
+					@apply bg-printer-ink block size-3.5 content-[''];
 					mask: var(--chip-image) center center / 16px auto no-repeat;
 				}
 			}

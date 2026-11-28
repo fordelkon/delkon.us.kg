@@ -115,6 +115,7 @@
 @layer base {
 	html {
 		--printer-desk: #d9dad6;
+		--prose-ink: color-mix(in oklab, var(--color-printer-ink) 86%, transparent);
 		--receipt-rule: color-mix(in oklab, var(--color-printer-ink) 24%, transparent);
 		--receipt-rule-subtle: color-mix(in oklab, var(--color-printer-ink) 15%, transparent);
 
@@ -127,16 +128,21 @@
 		--prose-highlight-heading: color-mix(in oklab, var(--color-printer-accent) 24%, transparent);
 
 		&[data-theme="dark"] {
-			--printer-desk: #141615;
+			--printer-desk: #111312;
+			--prose-ink: color-mix(in oklab, var(--color-printer-ink) 90%, transparent);
 
-			/* var-swapped dark values: desk darkest, then paper, housing and
-			   shell rise above it so the printer reads as a lit object */
-			--color-printer-body: #292c29;
-			--color-printer-shell: #353932;
+			/* The feed lip recedes into the body; the warm sheet catches the light. */
+			--color-printer-body: #232623;
+			--color-printer-shell: #171916;
 			--color-printer-accent: #efa479;
+			--color-printer-link: color-mix(
+				in oklab,
+				var(--color-printer-accent) 74%,
+				var(--color-printer-ink)
+			);
 			--color-printer-button: #2f322e;
 			--color-printer-button-active: #383c37;
-			--color-printer-paper: #282825;
+			--color-printer-paper: #2c2b27;
 			--color-printer-ink: #e6e2d8;
 			/* no upstream dark counterpart; keeps muted text legible on dark */
 			--color-printer-ink-light: #a7a69b;
