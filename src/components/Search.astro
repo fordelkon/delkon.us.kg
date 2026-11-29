@@ -68,7 +68,12 @@ import "@/styles/blocks/search.css";
 		const pageY = window.scrollY;
 		const pageUrl = location.href;
 
-		button.focus({ preventScroll: true });
+		// The dialog restores the active element on close, including a trigger focused by a tap.
+		if (touch) {
+			button.blur();
+		} else {
+			button.focus({ preventScroll: true });
+		}
 
 		const header = touch ? dialog.querySelector<HTMLElement>(".pf-modal-header") : null;
 		const input = header?.querySelector<HTMLElement>("pagefind-input");
