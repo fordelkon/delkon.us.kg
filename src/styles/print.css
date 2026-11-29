@@ -1,0 +1,110 @@
+/* Loaded only for paged media. Both screen themes print on white paper. */
+html {
+	color-scheme: light;
+	--color-printer-ink: #222;
+	--color-printer-ink-light: #444;
+	--color-printer-paper: white;
+	--color-printer-link: #222;
+	--prose-ink: var(--color-printer-ink);
+	--prose-highlight: transparent;
+	--prose-highlight-heading: transparent;
+	transition: none;
+}
+
+body,
+.page-grid,
+.paper-sheet {
+	background: white;
+}
+
+.page-grid,
+.page-grid > div,
+.paper-sheet {
+	display: block;
+	max-width: none;
+	min-height: 0;
+	padding: 0;
+}
+
+.paper-viewport {
+	margin: 0;
+}
+
+.paper-sheet {
+	overflow: visible;
+	filter: none;
+	animation: none;
+}
+
+.paper-sheet > main {
+	padding: 0;
+}
+
+.printer-sticky,
+.article-gutter,
+body > pagefind-modal,
+dialog.pf-modal:modal,
+dialog.pf-modal::backdrop,
+#to-top-btn,
+.paper-feed::before,
+.paper-feed::after,
+.paper-edge-bottom,
+.paper-sheet > footer nav,
+.table-scroll-hint,
+.expressive-code .copy,
+.expressive-code .code-watermark {
+	display: none;
+}
+
+.prose :is(h2, h3, h4) {
+	break-after: avoid;
+}
+
+.prose .table-scroll,
+.prose .prose-diagram-viewport {
+	overflow: visible;
+}
+
+.prose table {
+	display: table;
+	width: 100%;
+	max-width: 100%;
+	overflow: visible;
+}
+
+.prose table :is(th, td) {
+	min-width: 0;
+	white-space: normal;
+	overflow-wrap: anywhere;
+}
+
+.prose-diagram .prose-diagram-viewport .mermaid-diagram {
+	width: 100%;
+	min-width: 0;
+}
+
+.prose .prose-diagram svg {
+	max-width: 100%;
+	height: auto;
+}
+
+/* Expressive Code has a separate palette for the editor, terminal and tokens. */
+.expressive-code .frame {
+	--ec-codeFg: var(--color-printer-ink);
+	--ec-frm-edBg: white;
+	--ec-frm-trmBg: white;
+	--ec-frm-edTabBarBg: white;
+	--ec-frm-edActTabBg: white;
+	--ec-frm-trmTtbBg: white;
+	--ec-frm-edActTabFg: var(--color-printer-ink);
+	--ec-frm-trmTtbFg: var(--color-printer-ink);
+}
+
+.expressive-code .frame .ec-line .code {
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+}
+
+#main .expressive-code .ec-line .code span {
+	color: var(--color-printer-ink);
+}

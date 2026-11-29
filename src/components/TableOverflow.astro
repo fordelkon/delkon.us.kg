@@ -47,7 +47,7 @@
 			wrapper.className = "table-overflow";
 			const hint = wrapper.querySelector<HTMLParagraphElement>(".table-scroll-hint") ?? document.createElement("p");
 			hint.className = "table-scroll-hint";
-			hint.textContent = "左右滑动查看完整表格 · 键盘聚焦后可用方向键";
+			hint.textContent = "左右滑动查看完整表格；键盘聚焦后可用方向键。";
 			hint.setAttribute("data-pagefind-ignore", "all");
 			const viewport = wrapper.querySelector<HTMLDivElement>(".table-scroll") ?? document.createElement("div");
 			viewport.className = "table-scroll";
@@ -79,12 +79,6 @@
 	.prose .table-overflow {
 		margin-block: 2em;
 		min-width: 0;
-	}
-	.prose .table-scroll-hint {
-		margin: 0 0 0.5rem;
-		font-family: var(--font-mono);
-		font-size: 0.75rem;
-		color: var(--color-printer-ink-light);
 	}
 	.table-scroll {
 		overflow-x: auto;

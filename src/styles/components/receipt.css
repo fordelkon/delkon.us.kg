@@ -165,7 +165,8 @@
    (font-weight 500, --tw-prose-links colour, bare underline) into the
    utilities layer, which outranks any components-layer equivalent here — so
    the two seams cannot share one CSS rule set. Keep them in sync by hand. */
-.printer-link {
+.printer-link,
+.pf-modal-body :is(.pf-result-link, .pf-heading-link) {
 	text-decoration-line: underline;
 	text-decoration-thickness: 1px;
 	text-underline-offset: 2px;
@@ -173,8 +174,9 @@
 	transition-property: text-decoration-color, text-decoration-thickness, text-underline-offset;
 	transition-duration: 150ms;
 }
-.printer-link:hover,
-.printer-link:focus-visible {
+.printer-link:is(:hover, :focus-visible),
+.pf-modal-body
+	:is(.pf-result-link, .pf-heading-link):is(:hover, :focus-visible, [data-pf-selected]) {
 	text-decoration-thickness: 2px;
 	text-underline-offset: 4px;
 	text-decoration-color: color-mix(in oklab, var(--color-printer-ink) 85%, transparent);

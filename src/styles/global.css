@@ -13,6 +13,7 @@
 @import "./components/ascii-art.css";
 /* Footnote return links override the typography plugin's prose link styles. */
 @import "./components/footnotes.css";
+@import "./print.css" print;
 
 /* Match the cascade level of Expressive Code's scrollbar reset. */
 .expressive-code .frame > pre {
@@ -214,6 +215,13 @@
 .receipt-reading-copy {
 	font-size: var(--receipt-reading-size);
 	hanging-punctuation: first allow-end last;
+}
+
+.prose :is(.table-scroll-hint, .prose-diagram-hint) {
+	margin: 0 0 0.5rem;
+	color: var(--color-printer-ink-light);
+	font: 0.75rem / 1.5 var(--font-mono);
+	letter-spacing: 0.04em;
 }
 
 html[data-theme="dark"] .receipt-reading-copy {

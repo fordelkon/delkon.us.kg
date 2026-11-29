@@ -88,15 +88,9 @@
 .prose-diagram-hint {
 	display: none;
 }
-@media (max-width: 639px) {
+@media screen and (max-width: 639px) {
 	.prose-diagram-hint {
 		display: block;
-		margin-bottom: 0.5rem;
-		color: var(--color-printer-ink-light);
-		font-family: var(--font-mono);
-		font-size: 0.6875rem;
-		letter-spacing: 0.04em;
-		opacity: 0.8;
 	}
 }
 .prose-diagram-viewport:focus-visible {

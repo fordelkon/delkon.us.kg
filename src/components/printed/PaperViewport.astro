@@ -39,7 +39,9 @@ import Footer from "@/components/layout/Footer.astro";
 <style>
 	/* Clip only the feed-entry animation. The stationary housing backdrop
 	   masks scrolling paper without moving this clipping boundary. */
-	.paper-viewport {
-		clip-path: inset(0 -40px -56px);
+	@media screen {
+		.paper-viewport {
+			clip-path: inset(0 -40px -56px);
+		}
 	}
 </style>

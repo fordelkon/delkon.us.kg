@@ -26,8 +26,10 @@ html:has(body > pagefind-modal > dialog:modal) {
 	overscroll-behavior: none;
 }
 
-body:has(> pagefind-modal > dialog:modal) {
-	overflow: hidden;
+@media screen {
+	body:has(> pagefind-modal > dialog:modal) {
+		overflow: hidden;
+	}
 }
 
 dialog.pf-modal {
@@ -81,28 +83,8 @@ dialog.pf-modal::backdrop {
 		font-family: var(--font-serif);
 	}
 
-	.pf-result-link,
-	.pf-heading-link {
-		background-size: 100% 6px;
-		background-position: bottom;
-		background-repeat: repeat-x;
-		background-image: linear-gradient(
-			transparent,
-			transparent 5px,
-			color-mix(in oklab, var(--color-printer-ink) 35%, transparent) 5px,
-			color-mix(in oklab, var(--color-printer-ink) 35%, transparent)
-		);
-
-		&:hover {
-			color: var(--color-printer-link);
-			text-decoration: none;
-			background-image: linear-gradient(
-				transparent,
-				transparent 4px,
-				var(--color-printer-accent) 4px,
-				var(--color-printer-accent)
-			);
-		}
+	:is(.pf-result-link, .pf-heading-link):is(:hover, :focus-visible, [data-pf-selected]) {
+		color: var(--color-printer-link);
 	}
 
 	.pf-heading-link {

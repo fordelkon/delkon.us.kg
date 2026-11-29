@@ -71,7 +71,7 @@ const stylesheets = contentStyles(contentFrontmatter, {
 		>
 			<Masthead content={post} readingTime={readingTime} series={series} />
 			{!!toc.length && (
-				<div class="mt-5 border-y border-dashed border-(--receipt-rule) xl:hidden [&_details[open]]:pb-3 [&_summary]:min-h-11 [&_summary]:py-3 [&_summary]:text-xs [&_summary]:font-medium [&_summary]:text-printer-ink" data-pagefind-ignore>
+				<div class="mt-5 border-y border-dashed border-(--receipt-rule) xl:hidden print:hidden [&_details[open]]:pb-3 [&_summary]:min-h-11 [&_summary]:py-3 [&_summary]:text-xs [&_summary]:font-medium [&_summary]:text-printer-ink" data-pagefind-ignore>
 					<TOC items={toc} inline />
 				</div>
 			)}
@@ -87,12 +87,12 @@ const stylesheets = contentStyles(contentFrontmatter, {
 		) : (
 			<footer class="mt-10 flex items-baseline justify-between gap-3 border-t border-dashed border-(--receipt-rule) pt-4">
 				<span class="print-label text-printer-ink-light">全文完</span>
-				<a class="receipt-section-link gap-1" href="/posts/"><span aria-hidden="true">←</span> 全部文章</a>
+				<a class="receipt-section-link gap-1 print:hidden" href="/posts/"><span aria-hidden="true">←</span> 全部文章</a>
 			</footer>
 		)}
 	</article>
 	{!!linkedPosts.length && (
-		<div class="mt-8 xl:hidden">
+		<div class="mt-8 xl:hidden print:hidden">
 			<PostLinkList neighbors={linkedPosts} />
 		</div>
 	)}
