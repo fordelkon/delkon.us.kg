@@ -21,12 +21,31 @@
 	font-size: 0.875em;
 }
 
-/* Backref arrows are quiet trailing glyphs: no underline, and room around
-   the arrow so repeated backrefs (↩ ↩²) do not fuse into one blob. */
-.prose a[data-footnote-backref] {
+.prose section[data-footnotes] ol {
+	text-wrap: pretty;
+}
+
+/* Keep each return arrow and its superscript together when a queue wraps. */
+.prose section[data-footnotes] a[data-footnote-backref] {
 	@apply no-underline;
-	padding: 0.3em;
-	margin-inline-start: 0.25em;
+	display: inline-block;
+	padding: 0.3em 0.25em;
+	margin-inline-start: 0.15em;
+	color: color-mix(in oklab, var(--color-printer-ink) 70%, transparent);
+	font-family: var(--font-mono);
+	font-size: 0.8em;
+	font-variant-numeric: tabular-nums;
+	white-space: nowrap;
+
+	&:focus-visible {
+		color: var(--color-printer-link);
+	}
+
+	@media (hover: hover) {
+		&:hover {
+			color: var(--color-printer-link);
+		}
+	}
 }
 
 /* Flash the destination with the same accent tint the bold highlighter

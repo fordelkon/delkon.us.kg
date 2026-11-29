@@ -135,9 +135,9 @@
 	}
 }
 .prose-diagram figcaption {
-	max-width: 34em;
+	max-width: 38em;
 	margin-inline: auto;
-	margin-top: var(--receipt-heading-gap);
+	margin-top: 0.5rem;
 	color: var(--color-printer-ink-light);
 	font-family: var(--font-serif);
 	font-size: 0.8125rem;

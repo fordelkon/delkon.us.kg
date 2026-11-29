@@ -8,7 +8,7 @@ const { title, open = false } = Astro.props;
 ---
 
 <details class="min-w-0 xl:open:flex xl:open:min-h-0 xl:open:flex-1 xl:open:flex-col" open={open}>
-	<summary class="print-label-wide pointer-events-auto shrink-0 cursor-pointer rounded-xs text-printer-ink-light transition-colors hover:text-printer-ink focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-printer-ink motion-reduce:transition-none">
+	<summary class="print-label-wide pointer-events-auto flex shrink-0 cursor-pointer list-none items-center gap-2 rounded-xs text-printer-ink-light transition-colors hover:text-printer-ink focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-printer-ink motion-reduce:transition-none">
 		{title}
 	</summary>
 	<div
@@ -20,6 +20,30 @@ const { title, open = false } = Astro.props;
 </details>
 
 <style>
+	summary::-webkit-details-marker {
+		display: none;
+	}
+
+	summary::before {
+		content: "";
+		inline-size: 0.4em;
+		block-size: 0.4em;
+		flex: none;
+		border-block-end: 1px solid currentColor;
+		border-inline-end: 1px solid currentColor;
+		rotate: -45deg;
+	}
+
+	details[open] > summary::before {
+		rotate: 45deg;
+	}
+
+	@media (prefers-reduced-motion: no-preference) {
+		summary::before {
+			transition: rotate 150ms;
+		}
+	}
+
 	details[open]::details-content {
 		display: flex;
 		flex: 1;
@@ -29,5 +53,30 @@ const { title, open = false } = Astro.props;
 
 	.disclosure-scroll {
 		scrollbar-width: none;
+	}
+
+	@media (width >= 80rem) {
+		@supports (mask-image: linear-gradient(black, transparent)) {
+			.disclosure-scroll {
+				--disclosure-fade: 1.5rem;
+				padding-block-end: var(--disclosure-fade);
+				scroll-padding-block-end: var(--disclosure-fade);
+
+				@media (forced-colors: active) {
+					--disclosure-fade: 0px;
+				}
+			}
+
+			.disclosure-scroll:not(:focus-within) {
+				mask-image: linear-gradient(
+					black calc(100% - var(--disclosure-fade)),
+					transparent
+				);
+
+				@media (forced-colors: active) {
+					mask-image: none;
+				}
+			}
+		}
 	}
 </style>

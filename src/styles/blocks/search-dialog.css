@@ -35,12 +35,8 @@ dialog.pf-modal {
 	border-radius: 2px;
 	box-shadow: var(--paper-shadow);
 	background-color: var(--color-printer-paper);
-	background-image: radial-gradient(circle, rgba(0, 0, 0, 0.04) 0.6px, transparent 0.6px);
-	background-size: 5px 5px;
-}
-
-html[data-theme="dark"] dialog.pf-modal {
-	background-image: radial-gradient(circle, rgba(255, 255, 255, 0.03) 0.6px, transparent 0.6px);
+	background-image: var(--paper-texture);
+	background-size: var(--paper-texture-size);
 }
 
 dialog.pf-modal .pf-modal-header {

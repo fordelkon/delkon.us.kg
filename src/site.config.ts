@@ -62,7 +62,7 @@ export const expressiveCodeOptions: AstroExpressiveCodeOptions = {
 			'"JetBrains Mono", "SF Mono", "Fira Code", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace',
 		codeFontSize: "0.875rem",
 		codeLineHeight: "1.7142857rem",
-		codePaddingInline: "1rem",
+		codePaddingInline: "1.125rem",
 		uiFontFamily:
 			'"JetBrains Mono", "PingFang SC", "Noto Sans Mono CJK SC", ui-monospace, monospace',
 		uiLineHeight: "inherit",

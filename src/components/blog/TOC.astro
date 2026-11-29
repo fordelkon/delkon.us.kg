@@ -80,8 +80,10 @@ const { items, inline = false } = Astro.props;
 			// Pointer and keyboard interaction take priority over automatic scrolling.
 			if (scrollRegion.matches(":hover, :focus-within")) return;
 			const regionRect = scrollRegion.getBoundingClientRect();
+			const scrollPadding = getComputedStyle(scrollRegion).scrollPaddingBlockEnd;
+			const visibleBottom = regionRect.bottom - (Number.parseFloat(scrollPadding) || 0);
 
-			if (linkRect.top < regionRect.top || linkRect.bottom > regionRect.bottom) {
+			if (linkRect.top < regionRect.top || linkRect.bottom > visibleBottom) {
 				scrollRegion.scrollTo({
 					behavior: motion.matches ? "instant" : "smooth",
 					top:

@@ -132,11 +132,11 @@ export default {
 							fontWeight: "400",
 							color: "inherit",
 							"&:not(pre code)": {
-								backgroundColor: "color-mix(in oklab, var(--color-printer-ink) 6%, transparent)",
-								border: "1px solid var(--receipt-rule-subtle)",
+								backgroundColor: "color-mix(in oklab, var(--color-printer-ink) 4.5%, transparent)",
+								border: "1px solid color-mix(in oklab, var(--color-printer-ink) 9%, transparent)",
 								borderRadius: "0.125rem",
-								paddingInline: "0.375em",
-								paddingBlock: "0.125em",
+								paddingInline: "0.35em",
+								paddingBlock: "0.06em",
 								fontSize: "0.84em",
 							},
 						},
@@ -181,12 +181,26 @@ export default {
 							},
 						},
 						/* Table */
+						table: {
+							fontVariantNumeric: "tabular-nums lining-nums",
+						},
 						"table th, table td": {
+							paddingBlock: "0.625em",
+							verticalAlign: "top",
 							/* Let the existing table scroller absorb overflow instead of
 							   squeezing CJK comparison columns into one-character lines. */
 							"@media (max-width: 639px)": {
 								minWidth: "9rem",
 							},
+						},
+						"table :is(th, td):first-child:not(:where(.algorithm-table *))": {
+							"@media (min-width: 640px)": {
+								minInlineSize: "6.5em",
+								textWrap: "balance",
+							},
+						},
+						"tbody td:first-child:not(:where(.algorithm-table *))": {
+							fontWeight: "500",
 						},
 						".algorithm-table table :is(th, td)": {
 							"@media (max-width: 639px)": {
@@ -203,7 +217,15 @@ export default {
 							outlineOffset: "2px",
 						},
 						"tbody tr": {
-							borderBottomWidth: "none",
+							borderBottomWidth: "0",
+						},
+						"tbody tr + tr": {
+							borderTop: "1px dotted var(--receipt-rule-subtle)",
+						},
+						"tbody tr:hover": {
+							"@media (hover: hover)": {
+								backgroundColor: "color-mix(in oklab, var(--color-printer-ink) 3%, transparent)",
+							},
 						},
 						tfoot: {
 							borderTop:

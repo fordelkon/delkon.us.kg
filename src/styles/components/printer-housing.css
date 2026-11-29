@@ -33,9 +33,17 @@
 	/* Housing chrome (printer-header-border): the paper's drop layers plus a
 	   top inset highlight that reads as the housing catching overhead light. */
 	--housing-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.4), var(--paper-shadow);
+
+	/* The receipt and search dialog share the printed paper surface. */
+	--paper-dot-ink: rgb(0 0 0 / 3.6%);
+	--paper-texture:
+		radial-gradient(circle, var(--paper-dot-ink) 0.6px, transparent 0.6px),
+		url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='180' height='180'%3E%3Cfilter id='grain'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.82' numOctaves='2' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='180' height='180' filter='url(%23grain)' opacity='.022'/%3E%3C/svg%3E");
+	--paper-texture-size: 5px 5px, 180px 180px;
 }
 
 html[data-theme="dark"] {
+	--paper-dot-ink: rgb(255 255 255 / 2.8%);
 	--paper-shadow: 0 8px 24px rgba(0, 0, 0, 0.52), 0 1px 3px rgba(0, 0, 0, 0.35);
 	--paper-shadow-soft: 0 8px 24px rgba(0, 0, 0, 0.52);
 	--paper-drop-shadow: drop-shadow(0 8px 24px rgba(0, 0, 0, 0.52))
@@ -61,15 +69,18 @@ html[data-theme="dark"] {
 	background-color: var(--printer-desk);
 	background-attachment: fixed;
 	background-image:
-		radial-gradient(at 50% 0%, rgba(255, 255, 255, 0.4) 0%, transparent 80%),
+		radial-gradient(at 50% 0%, rgba(255, 255, 255, 0.42) 0%, transparent 72%),
+		radial-gradient(ellipse at center, transparent 55%, rgb(0 0 0 / 4.5%)),
 		linear-gradient(rgba(0, 0, 0, 0.04) 1px, transparent 1px),
 		linear-gradient(90deg, rgba(0, 0, 0, 0.04) 1px, transparent 1px);
 	background-size:
+		100% 100%,
 		100% 100%,
 		40px 40px,
 		40px 40px;
 	/* Offset grid to prevent it from looking too rigid */
 	background-position:
+		0 0,
 		0 0,
 		13px 13px,
 		13px 13px;
@@ -81,17 +92,14 @@ html[data-theme="dark"] .page-grid {
 			color-mix(in oklab, var(--color-printer-accent) 5%, transparent) 0%,
 			transparent 60%
 		),
+		radial-gradient(ellipse at center, transparent 50%, rgb(0 0 0 / 28%)),
 		linear-gradient(rgba(255, 255, 255, 0.018) 1px, transparent 1px),
 		linear-gradient(90deg, rgba(255, 255, 255, 0.018) 1px, transparent 1px);
 }
 
-/* Dot matrix / thermal print texture on the paper */
 .thermal-texture {
-	background-image: radial-gradient(circle, rgba(0, 0, 0, 0.04) 0.6px, transparent 0.6px);
-	background-size: 5px 5px;
-}
-html[data-theme="dark"] .thermal-texture {
-	background-image: radial-gradient(circle, rgba(255, 255, 255, 0.03) 0.6px, transparent 0.6px);
+	background-image: var(--paper-texture);
+	background-size: var(--paper-texture-size);
 }
 
 /* Paint perforations along both edges of the moving sheet. */

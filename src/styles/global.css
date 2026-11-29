@@ -11,6 +11,13 @@
 /* Expressive Code emits unlayered resets; the decorative watermark must
    share that cascade level to retain its layout and mask. */
 @import "./components/ascii-art.css";
+/* Footnote return links override the typography plugin's prose link styles. */
+@import "./components/footnotes.css";
+
+/* Match the cascade level of Expressive Code's scrollbar reset. */
+.expressive-code .frame > pre {
+	scrollbar-color: color-mix(in oklab, var(--color-printer-ink) 55%, transparent) transparent;
+}
 
 /* Native cross-document transition fallback for full page loads (e.g. when
    the ClientRouter script is unavailable). Keep this outside the cascade
@@ -69,6 +76,23 @@
 	/* workbench background: neutral light desk, near-black neutral dark desk */
 	body {
 		background-color: var(--printer-desk);
+	}
+
+	html[data-theme="dark"] {
+		--selection-accent-strength: 34%;
+	}
+
+	::selection {
+		background-color: color-mix(
+			in oklab,
+			var(--color-printer-accent) var(--selection-accent-strength, 26%),
+			transparent
+		);
+
+		@media (forced-colors: active) {
+			background-color: Highlight;
+			color: HighlightText;
+		}
 	}
 
 	/* Floating-style scrollbars (same approach as github.com): transparent
@@ -134,7 +158,6 @@
 @layer components {
 	@import "./components/printer-housing.css";
 	@import "./components/receipt.css";
-	@import "./components/footnotes.css";
 	@import "./components/math.css";
 
 	/* Warm-faded filter for images inside printed prose */

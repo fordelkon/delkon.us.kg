@@ -145,7 +145,7 @@
 }
 
 .post-disclosure-link {
-	@apply rounded-xs font-mono text-xs leading-relaxed text-printer-ink-light transition-colors hover:text-printer-ink hover:underline focus-visible:text-printer-ink focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-printer-ink aria-current:text-printer-ink motion-reduce:transition-none;
+	@apply rounded-xs font-mono text-xs leading-relaxed text-pretty text-printer-ink-light transition-colors hover:text-printer-ink hover:underline focus-visible:text-printer-ink focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-printer-ink aria-current:text-printer-ink motion-reduce:transition-none;
 }
 
 /* Receipt link: thin ink underline that thickens on hover, for standalone

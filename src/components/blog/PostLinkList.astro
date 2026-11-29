@@ -8,10 +8,10 @@ interface Props {
 
 const { neighbors } = Astro.props;
 
-const directionLabels = {
-	incoming: "链入本文",
-	outgoing: "本文引用",
-	reciprocal: "双向关联",
+const directions = {
+	incoming: { label: "链入本文", arrow: "←" },
+	outgoing: { label: "本文引用", arrow: "→" },
+	reciprocal: { label: "双向关联", arrow: "↔" },
 };
 ---
 
@@ -19,10 +19,13 @@ const directionLabels = {
 	<ul class="post-disclosure-list">
 		{neighbors.map(({ title, href, direction }) => (
 			<li>
-				<a class="post-disclosure-link block wrap-break-word" href={href}>
+				<a class="post-disclosure-link block wrap-break-word dark:text-printer-ink/80 dark:hover:text-printer-ink dark:focus-visible:text-printer-ink" href={href}>
 					{title}
 				</a>
-				<span class="block text-xs text-printer-ink-light">{directionLabels[direction]}</span>
+				<span class="mt-0.5 block font-mono text-[0.6875rem] tracking-wide text-printer-ink/70">
+					<span aria-hidden="true" class="me-1">{directions[direction].arrow}</span>
+					{directions[direction].label}
+				</span>
 			</li>
 		))}
 	</ul>

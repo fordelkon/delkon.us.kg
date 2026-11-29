@@ -14,11 +14,13 @@ const {
 	},
 	labels = { next: "下一页 →", prev: "← 上一页" },
 } = Astro.props;
+
+const pageDigits = Math.max(2, String(lastPage).length);
 ---
 
 {
 	(prev || next) && (
-		<nav aria-label="分页" class="mt-10 grid grid-cols-[1fr_auto_1fr] items-center gap-2 border-t border-dashed border-(--receipt-rule) pt-4">
+		<nav aria-label="分页" class="mt-10 grid grid-cols-[1fr_auto_1fr] items-center gap-2">
 			{prev && (
 				<a
 					class="receipt-section-link col-start-1 row-start-1 min-h-11 justify-self-start"
@@ -28,8 +30,11 @@ const {
 					{labels.prev}
 				</a>
 			)}
-			<span class="receipt-meta col-start-2 row-start-1">
-				<span class="sr-only">第 </span>{currentPage}<span aria-hidden="true"> / </span><span class="sr-only"> 页，共 </span>{lastPage}<span class="sr-only"> 页</span>
+			<span class="receipt-meta col-start-2 row-start-1 tracking-[0.06em]">
+				<span class="sr-only">第 {currentPage} 页，共 {lastPage} 页</span>
+				<span aria-hidden="true">
+					{String(currentPage).padStart(pageDigits, "0")} / {String(lastPage).padStart(pageDigits, "0")}
+				</span>
 			</span>
 			{next && (
 				<a
