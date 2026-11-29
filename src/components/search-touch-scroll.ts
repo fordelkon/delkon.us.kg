@@ -1,48 +1,50 @@
-export function containSearchTouch(dialog: HTMLDialogElement, start: TouchEvent): void {
-	const { target, touches } = start;
-	const touch = touches.item(0);
+export function containSearchTouch(dialog: HTMLDialogElement): void {
+	const listeners = new AbortController();
+	const options = { capture: true, signal: listeners.signal };
+	let previousY = 0;
 
-	if (!touch || touches.length !== 1 || !(target instanceof Element)) return;
-
-	const results = target.closest<HTMLElement>(".pf-modal-body");
-	const gesture = new AbortController();
-	const options = { capture: true, signal: gesture.signal };
-	const end = () => gesture.abort();
-	let previousY = touch.clientY;
-
-	// Register a cancelable listener only for a gesture started while search is open.
 	document.addEventListener(
-		"touchmove",
+		"touchstart",
 		(event) => {
-			if (!dialog.open || !dialog.isConnected) {
-				end();
+			// A page swap or a Pagefind rerender can detach the dialog without a close event.
+			if (!dialog.matches(":modal")) {
+				listeners.abort();
 
 				return;
 			}
 
+			previousY = event.touches.item(0)?.clientY ?? 0;
+		},
+		{ ...options, passive: true },
+	);
+
+	// Install before the first touch so the browser can still cancel the gesture.
+	document.addEventListener(
+		"touchmove",
+		(event) => {
 			const touch = event.touches.item(0);
 
-			if (!touch || event.touches.length !== 1) return;
+			if (!touch || !event.cancelable || event.touches.length !== 1) return;
 
 			const y = touch.clientY;
 			const delta = y - previousY;
-
 			previousY = y;
 
-			if (!delta || !event.cancelable) return;
+			if (!delta || !(event.target instanceof Element)) return;
 
-			if (results && dialog.contains(results)) {
+			const results = event.target.closest<HTMLElement>(".pf-modal-body");
+
+			if (results) {
 				const { scrollTop, scrollHeight, clientHeight } = results;
 				const canScroll = delta < 0 ? scrollTop < scrollHeight - clientHeight - 1 : scrollTop > 0;
 
 				if (canScroll) return;
 			}
 
-			// Keep backdrop swipes and gestures at result boundaries off the page.
 			event.preventDefault();
 		},
 		{ ...options, passive: false },
 	);
-	document.addEventListener("touchend", end, { ...options, once: true });
-	document.addEventListener("touchcancel", end, { ...options, once: true });
+
+	dialog.addEventListener("close", () => listeners.abort(), { once: true });
 }

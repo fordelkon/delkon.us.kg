@@ -3,14 +3,14 @@ import "@/styles/blocks/search.css";
 ---
 
 <script>
-	import type { PagefindModal, PagefindModalTrigger } from "@pagefind/component-ui";
+	import type { PagefindModal } from "@pagefind/component-ui";
 	import dialogStyles from "@/styles/blocks/search-dialog.css?url";
 	import { containSearchTouch } from "./search-touch-scroll";
 
 	let pagefind: typeof import("@pagefind/component-ui") | undefined;
 	let stylesheet: HTMLLinkElement | undefined;
 	let stylesReady: Promise<void> | undefined;
-	let searchReady = false;
+	let lastPointerType = "";
 
 	const searchStartButton = "button[data-search-start]";
 	const openSearchDialog = "pagefind-modal > dialog:modal";
@@ -38,12 +38,6 @@ import "@/styles/blocks/search.css";
 		});
 	}
 
-	document.addEventListener("touchstart", (event) => {
-		const dialog = document.querySelector<HTMLDialogElement>(openSearchDialog);
-
-		if (dialog) containSearchTouch(dialog, event);
-	}, { capture: true, passive: true });
-
 	function loadDialogStyles() {
 		return new Promise<void>((resolve, reject) => {
 			const link = document.createElement("link");
@@ -65,34 +59,56 @@ import "@/styles/blocks/search.css";
 		pagefind ??= await import("@pagefind/component-ui");
 	}
 
-	function mountSearchTrigger(button: HTMLButtonElement) {
-		const { parentElement: fallback, nextElementSibling: template } = button;
+	function openSearch(button: HTMLButtonElement, touch: boolean) {
+		const modal = document.querySelector<PagefindModal>("pagefind-modal");
+		const dialog = modal?.dialogEl;
 
-		if (!fallback || !(template instanceof HTMLTemplateElement)) return;
+		if (!modal || !dialog || dialog.open) return;
 
-		// Importing Pagefind upgrades connected triggers and binds their shortcuts immediately.
-		const trigger = template.content.querySelector<PagefindModalTrigger>("pagefind-modal-trigger");
+		const pageY = window.scrollY;
+		const pageUrl = location.href;
 
-		if (!trigger) return;
+		if (touch) {
+			button.blur();
+		} else {
+			button.focus({ preventScroll: true });
+		}
 
-		fallback.replaceWith(trigger);
+		// showModal() focuses the first control, then Pagefind focuses the input next frame.
+		const input = touch ? dialog.querySelector<HTMLElement>("pagefind-input") : null;
 
-		return trigger;
+		if (input) input.inert = true;
+		containSearchTouch(dialog);
+		modal.open();
+
+		if (input) {
+			requestAnimationFrame(() => {
+				input.inert = false;
+			});
+		}
+
+		fitSearchPanel();
+
+		button.setAttribute("aria-controls", dialog.id);
+		button.setAttribute("aria-expanded", "true");
+		dialog.addEventListener("close", () => {
+			button.setAttribute("aria-expanded", "false");
+
+			// Safari can shift the document when the user taps the input to raise the keyboard.
+			if (touch && button.isConnected && location.href === pageUrl) {
+				window.scrollTo({ top: pageY, behavior: "instant" });
+			}
+		}, { once: true });
 	}
 
-	function mountIdleSearchTrigger() {
-		const button = document.querySelector<HTMLButtonElement>(searchStartButton);
-
-		if (!button || button.hasAttribute("aria-busy")) return;
-
-		const wasFocused = document.activeElement === button;
-		const trigger = mountSearchTrigger(button);
-
-		if (wasFocused) trigger?.buttonEl?.focus({ preventScroll: true });
-	}
-
-	async function startSearch(button: HTMLButtonElement) {
+	async function startSearch(button: HTMLButtonElement, touch: boolean) {
 		if (button.hasAttribute("aria-busy")) return;
+
+		if (pagefind && stylesheet?.sheet) {
+			openSearch(button, touch);
+
+			return;
+		}
 
 		const status = document.getElementById("search-load-status");
 		button.setAttribute("aria-busy", "true");
@@ -101,18 +117,8 @@ import "@/styles/blocks/search.css";
 
 		try {
 			await Promise.all([stylesReady ??= loadDialogStyles(), loadPagefind()]);
-			searchReady = true;
 
-			if (!button.isConnected) {
-				// Prepare the new page, but do not open search for an abandoned click.
-				mountIdleSearchTrigger();
-
-				return;
-			}
-
-			const trigger = mountSearchTrigger(button);
-			trigger?.buttonEl?.focus({ preventScroll: true });
-			trigger?.openModal();
+			if (button.isConnected) openSearch(button, touch);
 
 			if (status) status.textContent = "";
 		} catch {
@@ -122,21 +128,27 @@ import "@/styles/blocks/search.css";
 		}
 	}
 
+	// iOS Safari can report a touch-generated click as a mouse click.
+	document.addEventListener("pointerdown", (event) => {
+		lastPointerType = event.pointerType;
+	}, true);
+
 	document.addEventListener("click", (event) => {
 		if (!(event.target instanceof Element)) return;
 
 		const button = event.target.closest<HTMLButtonElement>(searchStartButton);
 
-		if (button) void startSearch(button);
+		if (button) {
+			const touch = event.pointerType === "touch" || (event.detail > 0 && lastPointerType === "touch");
+
+			void startSearch(button, touch);
+		}
 	});
 
 	document.addEventListener("keydown", (event) => {
 		if (event.defaultPrevented || event.isComposing || event.altKey || event.shiftKey) return;
 
-		const isMac = /mac/i.test(navigator.userAgent);
-		const usesShortcut = isMac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
-
-		if (!usesShortcut || event.key.toLowerCase() !== "k") return;
+		if (event.ctrlKey === event.metaKey || event.key.toLowerCase() !== "k") return;
 
 		const activeElement = document.activeElement;
 
@@ -145,13 +157,12 @@ import "@/styles/blocks/search.css";
 			(activeElement instanceof HTMLElement && activeElement.isContentEditable)
 		) return;
 
-		// Pagefind handles the shortcut itself once its trigger is mounted.
 		const button = document.querySelector<HTMLButtonElement>(searchStartButton);
 
 		if (!button) return;
 
 		event.preventDefault();
-		button.click();
+		void startSearch(button, false);
 	});
 
 	document.addEventListener("astro:before-swap", (event) => {
@@ -160,13 +171,9 @@ import "@/styles/blocks/search.css";
 
 		if (!pagefind) return;
 
-		// Fresh elements and registry entries keep triggers from finding detached dialogs.
+		// Release the old page’s search components before the new ones register.
 		document.querySelector<PagefindModal>("pagefind-modal")?.close();
 		pagefind.getInstanceManager().removeInstance("site-search");
-	});
-
-	document.addEventListener("astro:after-swap", () => {
-		if (searchReady) mountIdleSearchTrigger();
 	});
 </script>
 
@@ -177,6 +184,7 @@ import "@/styles/blocks/search.css";
 	bundle-path={`${import.meta.env.BASE_URL.replace(/\/$/, "")}/pagefind/`}></pagefind-config>
 <div id="search" class="ms-auto flex shrink-0">
 	<button
+		aria-expanded="false"
 		aria-haspopup="dialog"
 		aria-keyshortcuts="Control+K Meta+K"
 		aria-label="Search"
@@ -186,9 +194,5 @@ import "@/styles/blocks/search.css";
 	>
 		<span aria-hidden="true" class="pf-trigger-icon"></span>
 	</button>
-	<template>
-		<pagefind-modal-trigger instance="site-search" id="search" class="ms-auto flex shrink-0" hide-shortcut compact>
-		</pagefind-modal-trigger>
-	</template>
 </div>
 <span class="sr-only" id="search-load-status" role="status"></span>
