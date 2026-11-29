@@ -26,7 +26,7 @@ A tag is a reusable category that aggregates posts and notes for retrieval, not 
 - Use a series for an ordered tutorial or a curated topic collection. Posts and notes can belong to the same series; tags remain independent retrieval facets.
 - Series members also appear in chronological home-page and archive listings. Membership never removes an entry from those flows or from pinning.
 - Definitions may declare `tags` for links to topic pages and an `order` of qualified member keys (`post/concurrency/example` or `note/concurrency/example`). Listed members come first; unlisted members use oldest-first publication order. Duplicate or unknown order keys fail the build, including references to absent local files. Do not reference unpublished local-only files in committed definitions.
-- Topic collections may declare `sections` with a `tag` and `title`. Entries belong to the first matching section, appear once, and unmatched entries remain in a final section. Previous/next navigation stays within the current section. Tutorials without sections navigate the complete sequence.
+- Topic collections may declare `sections` with a `tag` and `title`. Sections can share a `route` label to appear together in the series index. Entries belong to the first matching section, appear once, and unmatched entries remain in a final section. Previous/next navigation stays within the current section. Tutorials without sections navigate the complete sequence.
 - Follow the [series setup instructions](../content/TEMPLATE-post.md#series). Membership and ordering are owned by [series selection](../src/data/series.ts). Preserve existing file locations and URLs when changing the reading order.
 
 ## Titles, Descriptions, and Slugs

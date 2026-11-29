@@ -66,7 +66,9 @@ const series = defineCollection({
 	schema: z.object({
 		tags: tagsSchema,
 		order: z.array(z.string()).default([]),
-		sections: z.array(z.object({ tag: z.string(), title: titleSchema })).default([]),
+		sections: z
+			.array(z.object({ tag: z.string(), title: titleSchema, route: titleSchema.optional() }))
+			.default([]),
 		title: titleSchema.optional(),
 		description: z.string().optional(),
 	}),

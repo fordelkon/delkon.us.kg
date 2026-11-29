@@ -6,6 +6,7 @@ export type SeriesEntry = CollectionEntry<"post"> | CollectionEntry<"note">;
 export interface SeriesSection {
 	id: string;
 	title: string;
+	route: string | undefined;
 	entries: SeriesEntry[];
 }
 
@@ -86,12 +87,17 @@ export async function getSeriesGroups(collection?: "post" | "note"): Promise<Ser
 
 					for (const entry of matches) remaining.delete(entry);
 
-					return { id: section.tag, title: section.title, entries: matches };
+					return { id: section.tag, title: section.title, route: section.route, entries: matches };
 				})
 				.filter((section) => section.entries.length > 0);
 
 			if (sections.length > 0 && remaining.size > 0)
-				sections.push({ id: "other", title: "其他题目", entries: [...remaining] });
+				sections.push({
+					id: "other",
+					title: "其他题目",
+					route: undefined,
+					entries: [...remaining],
+				});
 
 			return {
 				id: definition.id,

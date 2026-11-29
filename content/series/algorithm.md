@@ -112,45 +112,51 @@ order:
 sections:
   - tag: hash-table
     title: 哈希表与查找
+    route: 数组与扫描
   - tag: two-pointer
     title: 双指针
+    route: 数组与扫描
   - tag: sliding-window
     title: 滑动窗口
+    route: 数组与扫描
   - tag: interval
     title: 区间
+    route: 数组与扫描
   - tag: linked-list
     title: 链表
+    route: 链表、树与图
   - tag: binary-tree
     title: 二叉树
+    route: 链表、树与图
   - tag: dynamic-programming
     title: 动态规划
+    route: 搜索与决策
   - tag: backtracking
     title: 回溯
+    route: 搜索与决策
   - tag: graph
     title: 图论
+    route: 链表、树与图
   - tag: binary-search
     title: 二分查找
+    route: 查找与进阶技巧
   - tag: stack
     title: 栈
+    route: 查找与进阶技巧
   - tag: heap
     title: 堆
+    route: 查找与进阶技巧
   - tag: greedy
     title: 贪心
+    route: 搜索与决策
   - tag: matrix
     title: 矩阵与数组
+    route: 数组与扫描
   - tag: tricks
     title: 技巧
+    route: 查找与进阶技巧
 title: "算法题解与思考"
 description: "以 LeetCode Hot 100 及相关题目为线索，整理常见数据结构与算法的解题思路、实现方法和复杂度分析。"
 ---
 
-本系列通过具体题目讨论常见的数据结构与算法，从问题契约、不变式推导到代码实现，比较不同方法的适用条件与时间、空间成本，并梳理题目之间可以复用的核心机制。
-
-内容以 LeetCode Hot 100 及相关题目为主，按数据结构与解题范式组织为 15 个专题，每个专题内部按由浅入深的递进顺序编排。示例主要使用 Python 与 C++；阅读递归、回溯与树图遍历相关解法时，建议先结合[《从调用栈理解递归》](/posts/understanding-recursion/)建立栈帧与状态恢复模型。
-
-### 推荐阅读路线
-
-1. **线性结构与扫描不变式**：从**哈希表与查找**、**双指针**与**滑动窗口**起步，掌握“以空间换查表”“单调排除候选”与“窗口扩张/收缩”，再延伸至**区间**扫描线与**矩阵与数组**中的原地编码和边界收缩。
-2. **指针、树与图遍历**：先通过**链表**训练指针不变式与快慢指针（后续直接复用于[《寻找重复数》](/posts/algorithm/find-the-duplicate-number/)），再进入**二叉树**的递归贡献与中序/层序遍历，最后自然过渡到**图论**的连通分量、多源 BFS、拓扑判环与 Trie 状态机。
-3. **搜索、剪枝与最优决策**：**回溯**专题围绕共享路径恢复与剪枝展开；**动态规划**按一维滚动、背包、序列对齐与括号结构递进；**贪心**则聚焦局部支配与最远边界，并与[《零钱兑换》](/posts/algorithm/coin-change/)等反例对照适用边界。
-4. **单调结构、选择与常数空间技巧**：**二分查找**从边界模板推进到旋转数组与切分点二分；**栈**与**堆**分别处理嵌套上下文、单调边界与流式极值维护；**技巧**专题收束异或/投票对消、荷兰国旗三路划分与字典序后继等 $O(1)$ 空间原语。
+示例主要使用 Python 和 C++。初读递归与回溯，可以先从[调用栈与状态恢复](/posts/understanding-recursion/)入手。读完链表的快慢指针，再试试用同一思路解[《寻找重复数》](/posts/algorithm/find-the-duplicate-number/)；比较贪心与动态规划时，可以从[《零钱兑换》](/posts/algorithm/coin-change/)看局部选择何时失效。

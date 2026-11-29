@@ -23,6 +23,8 @@ const sections = group.sections.length
 	? group.sections
 	: [{ id: "chapters", title: "阅读顺序", entries: group.entries }];
 
+const readingRoutes = Map.groupBy(group.sections, (section) => section.route);
+
 const seriesDocument = definition ? await render(definition) : null;
 const Content = seriesDocument?.Content;
 ---
@@ -52,13 +54,25 @@ const Content = seriesDocument?.Content;
 		</div>
 	)}
 	{group.sections.length > 0 && (
-		<nav aria-label="系列主题" class="my-6 grid grid-cols-2 gap-x-4 border-y border-dashed border-(--receipt-rule) py-2 sm:grid-cols-3">
-			{sections.map((section) => (
-				<a class="receipt-section-link min-h-9 justify-between gap-2" href={`#section-${section.id}`}>
-					{section.title}
-					<span class="tabular-nums">{section.entries.length}</span>
-				</a>
-			))}
+		<nav aria-labelledby="推荐阅读路线" class="mt-6">
+			<h2 id="推荐阅读路线" class="receipt-section-title mb-3">推荐阅读路线</h2>
+			<div class="receipt-group-rule border-b border-(--receipt-rule)">
+				{Array.from(readingRoutes, ([route, topics]) => (
+					<div class:list={["route-row", { "route-labeled": route }]}>
+						{route && <h3 class="font-serif text-base font-semibold text-printer-ink">{route}</h3>}
+						<ul class="flex flex-wrap items-baseline gap-x-5" role="list">
+							{topics.map((topic) => (
+								<li>
+									<a class="topic-link" href={`#section-${topic.id}`}>
+										<span>{topic.title}</span>
+										<span class="receipt-meta">{topic.entries.length} 篇</span>
+									</a>
+								</li>
+							))}
+						</ul>
+					</div>
+				))}
+			</div>
 		</nav>
 	)}
 	{sections.map((section) => (
@@ -78,6 +92,48 @@ const Content = seriesDocument?.Content;
 </PageLayout>
 
 <style>
+	.route-row {
+		padding-block: 0.5rem;
+	}
+
+	.route-row + .route-row {
+		border-block-start: 1px dotted var(--receipt-rule);
+	}
+
+	.route-labeled {
+		display: grid;
+		align-items: baseline;
+		gap: 0.25rem 1.25rem;
+	}
+
+	@media (min-width: 40rem) {
+		.route-labeled {
+			grid-template-columns: 8rem minmax(0, 1fr);
+		}
+	}
+
+	.topic-link {
+		display: inline-flex;
+		align-items: baseline;
+		gap: 0.375rem;
+		padding-block: 0.375rem;
+		color: var(--color-printer-ink);
+		font-size: 0.9375rem;
+		line-height: 1.5;
+		text-underline-offset: 0.2em;
+	}
+
+	.topic-link:is(:hover, :focus-visible) > :first-child {
+		color: var(--color-printer-link);
+		text-decoration: underline;
+	}
+
+	@media (pointer: coarse) {
+		.topic-link {
+			padding-block: 0.6875rem;
+		}
+	}
+
 	.chapter-list {
 		counter-reset: chapter;
 	}
