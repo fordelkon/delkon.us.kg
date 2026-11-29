@@ -1,0 +1,71 @@
+---
+import SeriesIllustration from "@/components/SeriesIllustration.astro";
+import { entryUrl } from "@/data/routes";
+import type { SeriesGroup } from "@/data/series";
+
+interface Props {
+	group: SeriesGroup;
+	stages: { stage: string; members: string[] }[];
+}
+
+const { group, stages } = Astro.props;
+const stageByMember = new Map<string, number>();
+
+for (const [index, stage] of stages.entries()) {
+	for (const key of stage.members) stageByMember.set(key, index);
+}
+
+const chapters = group.entries.map((entry, index) => ({
+	entry,
+	number: index + 1,
+	stage: stageByMember.get(`${entry.collection}/${entry.id}`),
+}));
+
+const grouped = Map.groupBy(chapters, (chapter) => chapter.stage);
+const seriesPrefix = group.title.replace(/系列$/u, "");
+
+function chapterTitle(title: string) {
+	if (title.startsWith(`${seriesPrefix}（`))
+		return title.replace(/^.+?（[一二三四五六七八九十百]+）：/u, "");
+
+	return title;
+}
+---
+
+<nav id="section-chapters" aria-labelledby="阅读路线" class="mt-6">
+	<h2 id="阅读路线" class="receipt-section-title mb-3">阅读路线</h2>
+	<div class="receipt-group-rule border-b border-(--receipt-rule)">
+		{Array.from(grouped, ([step, members]) => (
+			<div class="stage-grid">
+				<h3 class="flex items-center gap-2 font-serif text-base font-semibold sm:flex-col sm:items-start">
+					{step !== undefined && <SeriesIllustration series={group.id} step={step} class="w-11" />}
+					{step === undefined ? "更多篇章" : stages[step]?.stage}
+				</h3>
+				<ol role="list">
+					{members.map(({ entry, number }) => (
+						<li>
+							<a class="receipt-row-link flex min-h-11 items-baseline gap-3 rounded-xs py-2" href={entryUrl(entry)}>
+								<span class="receipt-meta">{String(number).padStart(2, "0")}</span>
+								<span class="font-serif">{chapterTitle(entry.data.title)}</span>
+							</a>
+						</li>
+					))}
+				</ol>
+			</div>
+		))}
+	</div>
+</nav>
+
+<style>
+	.stage-grid {
+		display: grid;
+		gap: 0.25rem 1.25rem;
+		padding-block: 0.625rem;
+	}
+
+	.stage-grid + .stage-grid { border-block-start: 1px dotted var(--receipt-rule); }
+
+	@media (min-width: 40rem) {
+		.stage-grid { grid-template-columns: 8rem minmax(0, 1fr); align-items: center; }
+	}
+</style>

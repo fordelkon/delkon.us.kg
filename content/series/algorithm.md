@@ -156,7 +156,7 @@ sections:
     title: 技巧
     route: 查找与进阶技巧
 title: "算法题解与思考"
-description: "以 LeetCode Hot 100 及相关题目为线索，整理常见数据结构与算法的解题思路、实现方法和复杂度分析。"
+description: "从两数之和到动态规划，按解题方法选读 LeetCode Hot 100 及相关题解。"
 ---
 
 示例主要使用 Python 和 C++。初读递归与回溯，可以先从[调用栈与状态恢复](/posts/understanding-recursion/)入手。读完链表的快慢指针，再试试用同一思路解[《寻找重复数》](/posts/algorithm/find-the-duplicate-number/)；比较贪心与动态规划时，可以从[《零钱兑换》](/posts/algorithm/coin-change/)看局部选择何时失效。

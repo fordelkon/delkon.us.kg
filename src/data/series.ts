@@ -48,7 +48,7 @@ export async function getSeriesGroups(collection?: "post" | "note"): Promise<Ser
 			);
 
 			const keys = new Set(members.map(memberKey));
-			const order = definition.data.order;
+			const order = definition.data.order.members;
 
 			if (new Set(order).size !== order.length || order.some((key) => !keys.has(key))) {
 				throw new Error(

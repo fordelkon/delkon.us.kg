@@ -1,5 +1,6 @@
 ---
 import type { HTMLTag, Polymorphic } from "astro/types";
+import SeriesIllustration from "@/components/SeriesIllustration.astro";
 import { seriesUrl } from "@/data/routes";
 import type { SeriesEntry, SeriesGroup } from "@/data/series";
 import { getFormattedDate } from "@/utils/date";
@@ -27,16 +28,17 @@ const dateRange =
 
 <a
 	href={seriesUrl(group.id)}
-	class="receipt-row-link -mx-2 grid grid-cols-[minmax(0,1fr)_auto] items-baseline gap-x-3 gap-y-1.5 rounded-xs px-2 py-4"
+	class="receipt-row-link -mx-2 flex items-center gap-3 rounded-xs px-2 py-4 sm:gap-6"
 >
-	<Tag class="font-serif text-xl leading-snug font-semibold text-balance">
-		{group.title}
-	</Tag>
-	<span class="receipt-meta">{group.entries.length} 篇</span>
-	{group.description && (
-		<p class="col-span-full font-serif text-sm leading-relaxed text-printer-ink-light">
-			{group.description}
+	<SeriesIllustration series={group.id} class="w-16 shrink-0 sm:w-24" />
+	<div class="grid min-w-0 gap-1">
+		<Tag class="font-serif text-xl leading-snug font-semibold text-balance">{group.title}</Tag>
+		{group.description && (
+			<p class="font-serif text-sm leading-relaxed text-printer-ink-light">{group.description}</p>
+		)}
+		<p class="mt-1 flex flex-wrap items-baseline gap-x-3 receipt-meta">
+			<span>{group.entries.length} 篇</span>
+			<span>{dateRange}</span>
 		</p>
-	)}
-	<p class="receipt-meta col-span-full">{dateRange}</p>
+	</div>
 </a>

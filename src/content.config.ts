@@ -65,7 +65,14 @@ const series = defineCollection({
 	loader: glob({ base: "./content/series", pattern: "*.md" }),
 	schema: z.object({
 		tags: tagsSchema,
-		order: z.array(z.string()).default([]),
+		order: z
+			.union([
+				z.array(z.string()).transform((members) => ({ members, stages: [] })),
+				z
+					.array(z.object({ stage: titleSchema, members: z.array(z.string()).min(1) }))
+					.transform((stages) => ({ members: stages.flatMap((stage) => stage.members), stages })),
+			])
+			.default({ members: [], stages: [] }),
 		sections: z
 			.array(z.object({ tag: z.string(), title: titleSchema, route: titleSchema.optional() }))
 			.default([]),

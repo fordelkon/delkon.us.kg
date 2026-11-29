@@ -3,6 +3,8 @@ import { getEntry, render } from "astro:content";
 import type { GetStaticPaths, InferGetStaticPropsType } from "astro";
 import PostPreview from "@/components/blog/PostPreview.astro";
 import Note from "@/components/note/Note.astro";
+import SeriesChapterGuide from "@/components/SeriesChapterGuide.astro";
+import SeriesIllustration from "@/components/SeriesIllustration.astro";
 import TagLinks from "@/components/TagLinks.astro";
 import { getSeriesGroups } from "@/data/series";
 import PageLayout from "@/layouts/Base.astro";
@@ -24,6 +26,8 @@ const sections = group.sections.length
 	: [{ id: "chapters", title: "阅读顺序", entries: group.entries }];
 
 const readingRoutes = Map.groupBy(group.sections, (section) => section.route);
+const stages = definition?.data.order.stages ?? [];
+const showChapterGuide = stages.length > 0 && !group.sections.length;
 
 const seriesDocument = definition ? await render(definition) : null;
 const Content = seriesDocument?.Content;
@@ -34,32 +38,34 @@ const Content = seriesDocument?.Content;
 	meta={{ title: group.title, description: group.description ?? `按顺序阅读${group.title}。` }}
 >
 	<a class="receipt-section-link printer-link mb-4 gap-1" href="/series/"><span aria-hidden="true">←</span> 返回系列目录</a>
-	<header>
-		<h1 class="receipt-title">
-			{group.title}
-		</h1>
-		{group.description && (
-			<p class="mt-4 max-w-prose font-serif text-sm leading-relaxed text-printer-ink-light">
-				{group.description}
-			</p>
-		)}
-		<div class="mt-3 flex flex-wrap items-baseline gap-x-4 gap-y-1">
-			<span class="receipt-meta">全 {group.entries.length} 篇</span>
-			<TagLinks tags={group.tags} />
+	<header class="flex items-center justify-between gap-3">
+		<div class="min-w-0">
+			<h1 class="receipt-title">
+				{group.title}
+			</h1>
+			{group.description && (
+				<p class="mt-4 max-w-prose font-serif text-sm leading-relaxed text-printer-ink-light">
+					{group.description}
+				</p>
+			)}
+			<div class="mt-3 flex flex-wrap items-baseline gap-x-4 gap-y-1">
+				<span class="receipt-meta">全 {group.entries.length} 篇</span>
+				<TagLinks tags={group.tags} />
+			</div>
 		</div>
+		<SeriesIllustration series={group.id} class="w-16 shrink-0 sm:w-28" />
 	</header>
-	{Content && (
-		<div class="prose prose-sm receipt-reading-copy mt-6 max-w-none font-serif">
-			<Content />
-		</div>
-	)}
+	{showChapterGuide && <SeriesChapterGuide group={group} stages={stages} />}
 	{group.sections.length > 0 && (
 		<nav aria-labelledby="推荐阅读路线" class="mt-6">
 			<h2 id="推荐阅读路线" class="receipt-section-title mb-3">推荐阅读路线</h2>
 			<div class="receipt-group-rule border-b border-(--receipt-rule)">
-				{Array.from(readingRoutes, ([route, topics]) => (
+				{Array.from(readingRoutes, ([route, topics], index) => (
 					<div class:list={["route-row", { "route-labeled": route }]}>
-						{route && <h3 class="font-serif text-base font-semibold text-printer-ink">{route}</h3>}
+						{route && <h3 class="flex items-center gap-2 font-serif text-base font-semibold text-printer-ink sm:flex-col sm:items-start">
+							<SeriesIllustration series={group.id} step={index} class="w-11" />
+							{route}
+						</h3>}
 						<ul class="flex flex-wrap items-baseline gap-x-5" role="list">
 							{topics.map((topic) => (
 								<li>
@@ -75,7 +81,12 @@ const Content = seriesDocument?.Content;
 			</div>
 		</nav>
 	)}
-	{sections.map((section) => (
+	{Content && (
+		<div class="prose prose-sm receipt-reading-copy mt-6 max-w-none font-serif">
+			<Content />
+		</div>
+	)}
+	{!showChapterGuide && sections.map((section) => (
 		<section class="mt-8" aria-labelledby={`section-${section.id}`}>
 			<h2 id={`section-${section.id}`} class="receipt-section-title mb-3">{section.title}</h2>
 			<ol class="chapter-list receipt-group-rule receipt-list" role="list">

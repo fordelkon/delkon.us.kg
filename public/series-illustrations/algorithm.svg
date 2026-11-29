@@ -1,0 +1,43 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 80" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round">
+	<style>
+		:root { color: #292824; --muted: #5e5b54; --paper: #faf8f1; --accent: #ff6b35; }
+		@media (prefers-color-scheme: dark) {
+			:root { color: #e6e2d8; --muted: #a7a69b; --paper: #302e29; --accent: #efa479; }
+		}
+		.muted { stroke: var(--muted); }
+		.paper { fill: var(--paper); }
+		.accent { fill: var(--accent); }
+	</style>
+	<view id="stage-1" viewBox="0 96 44 16"/>
+	<view id="stage-2" viewBox="0 120 44 16"/>
+	<view id="stage-3" viewBox="0 144 44 16"/>
+	<view id="stage-4" viewBox="0 168 44 16"/>
+	<defs>
+		<g id="track">
+			<path class="muted" d="M2 4h8v8H2zM12 4h8v8h-8zM22 4h8v8h-8zM32 4h8v8h-8z"/>
+		</g>
+	</defs>
+	<g stroke-width="1.8">
+		<path class="muted" d="M9 18v-5h110v5M29 54v5h55v-5"/>
+		<rect x="9" y="25" width="110" height="22" rx="2"/>
+		<path d="M31 25v22m22-22v22m22-22v22m22-22v22"/>
+		<rect class="accent" x="54" y="26" width="20" height="20"/>
+		<path d="M59 36h10m-4-4 4 4-4 4M53 61v5h22v-5"/>
+	</g>
+	<g transform="translate(0 96)" stroke-width="1.4">
+		<use href="#track"/>
+		<rect class="accent" x="2" y="4" width="8" height="8"/>
+	</g>
+	<g transform="translate(0 120)" stroke-width="1.4">
+		<use href="#track"/>
+		<rect class="accent" x="12" y="4" width="8" height="8"/>
+	</g>
+	<g transform="translate(0 144)" stroke-width="1.4">
+		<use href="#track"/>
+		<rect class="accent" x="22" y="4" width="8" height="8"/>
+	</g>
+	<g transform="translate(0 168)" stroke-width="1.4">
+		<use href="#track"/>
+		<rect class="accent" x="32" y="4" width="8" height="8"/>
+	</g>
+</svg>
