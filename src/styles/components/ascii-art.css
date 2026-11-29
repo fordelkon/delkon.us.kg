@@ -36,9 +36,9 @@
 }
 
 .ascii-not-found {
-	width: min(100%, 20rem);
-	height: 12rem;
-	margin-bottom: var(--receipt-section-gap);
+	inline-size: min(100%, clamp(14rem, 40vw, 20rem));
+	block-size: clamp(5rem, 19svh, 12rem);
+	margin-block-end: var(--receipt-heading-gap);
 	background: var(--color-printer-ink);
 	mask: url("/ascii/not-found.svg") center / contain no-repeat;
 }

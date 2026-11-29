@@ -19,20 +19,14 @@
 	   to most of the viewport. svh stays steady as mobile browser chrome moves. */
 	--paper-min-height: 50svh;
 
-	/* Drop shadow of the paper sheet (PaperViewport.astro). The housing and
-	   the back-to-top button reuse subsets of these layers, so the values
-	   are composed from this token instead of duplicated. */
-	--paper-shadow: 0 4px 12px rgba(0, 0, 0, 0.15), 0 1px 2px rgba(0, 0, 0, 0.1);
-	/* Single-layer variant for small floating paper controls (BlogPost.astro's
-	   back-to-top button): the sheet's outermost drop layer only. */
-	--paper-shadow-soft: 0 4px 12px rgba(0, 0, 0, 0.15);
-	/* Filter equivalent for the sheet wrapper so the shadow traces the torn
+	--paper-shadow: 0 4px 12px rgb(0 0 0 / 15%), 0 1px 2px rgb(0 0 0 / 10%);
+	/* Filter the sheet so the shadow traces the torn
 	   bottom teeth cleanly without leaving a flat stripe above them. */
 	--paper-drop-shadow: drop-shadow(0 4px 12px rgba(0, 0, 0, 0.15))
 		drop-shadow(0 1px 2px rgba(0, 0, 0, 0.1));
-	/* Housing chrome (printer-header-border): the paper's drop layers plus a
-	   top inset highlight that reads as the housing catching overhead light. */
-	--housing-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.4), var(--paper-shadow);
+	--paper-edge-shadow: drop-shadow(0 2px 3px rgb(0 0 0 / 20%));
+	--feed-lip-shadow: rgb(0 0 0 / 12%);
+	--printer-key-size: 2.5rem;
 
 	/* The receipt and search dialog share the printed paper surface. */
 	--paper-dot-ink: rgb(0 0 0 / 3.6%);
@@ -44,19 +38,21 @@
 
 html[data-theme="dark"] {
 	--paper-dot-ink: rgb(255 255 255 / 2.8%);
-	--paper-shadow: 0 8px 24px rgba(0, 0, 0, 0.52), 0 1px 3px rgba(0, 0, 0, 0.35);
-	--paper-shadow-soft: 0 8px 24px rgba(0, 0, 0, 0.52);
+	--paper-shadow: 0 8px 24px rgb(0 0 0 / 52%), 0 1px 3px rgb(0 0 0 / 35%);
 	--paper-drop-shadow: drop-shadow(0 8px 24px rgba(0, 0, 0, 0.52))
 		drop-shadow(0 1px 3px rgba(0, 0, 0, 0.35));
+	--paper-edge-shadow: drop-shadow(0 2px 3px rgb(0 0 0 / 55%));
+	--feed-lip-shadow: rgb(0 0 0 / 58%);
 }
 
-.paper-sheet {
-	box-shadow: var(--paper-shadow-soft);
+@media (pointer: coarse) {
+	:root {
+		--printer-key-size: 2.75rem;
+	}
 }
 
 @media (min-width: 48rem) {
 	.paper-sheet {
-		box-shadow: none;
 		filter: var(--paper-drop-shadow);
 	}
 }
@@ -154,9 +150,18 @@ html[data-theme="dark"] .page-grid {
 	color: var(--color-printer-paper);
 }
 
+@media (width < 48rem) {
+	/* Filter only the torn edge on narrow screens to bound the painted area. */
+	.paper-edge-bottom::after {
+		filter: var(--paper-edge-shadow);
+	}
+}
+
 /* Printer header housing shadow */
 .printer-header-border {
-	box-shadow: var(--housing-shadow);
+	box-shadow:
+		inset 0 1px 0 rgb(255 255 255 / 40%),
+		var(--paper-shadow);
 }
 html[data-theme="dark"] .printer-header-border {
 	box-shadow:
@@ -168,9 +173,10 @@ html[data-theme="dark"] .printer-header-border {
 
 /* Multi-layer inset plastic buttons and miniature utility keycaps */
 .printer-btn,
-.printer-keycap,
-.printer-utility-bay .pf-trigger-btn {
+.printer-keycap {
 	@apply border-printer-ink/10 bg-printer-button text-printer-ink relative flex cursor-pointer items-center justify-center rounded-md border select-none;
+	min-block-size: var(--printer-key-size);
+	min-inline-size: var(--printer-key-size);
 	transition:
 		transform 100ms,
 		box-shadow 100ms,
@@ -184,40 +190,38 @@ html[data-theme="dark"] .printer-header-border {
 		0 1px 1px rgba(0, 0, 0, 0.08);
 }
 .printer-btn {
-	@apply min-h-9 px-4 font-mono text-[10px] tracking-widest uppercase sm:text-[11px];
+	@apply px-4 font-mono text-[0.6875rem] tracking-widest uppercase;
 }
-.printer-keycap,
-.printer-utility-bay .pf-trigger-btn {
-	@apply min-h-9 min-w-9 p-0;
+.printer-keycap {
+	padding: 0;
 }
 @media (hover: hover) {
 	.printer-btn:hover,
-	.printer-keycap:hover,
-	.printer-utility-bay .pf-trigger-btn:hover {
+	.printer-keycap:hover {
 		color: var(--color-printer-link);
 	}
 }
 .printer-btn:focus-visible,
-.printer-keycap:focus-visible,
-.printer-utility-bay .pf-trigger-btn:focus-visible {
+.printer-keycap:focus-visible {
 	outline: 2px solid var(--color-printer-link);
 	outline-offset: 2px;
 }
 .printer-btn:active,
 .printer-btn.active,
 .printer-btn[aria-current],
-.printer-keycap:active,
-.printer-utility-bay .pf-trigger-btn:active {
+.printer-keycap:active {
 	background-color: var(--color-printer-button-active);
-	transform: translateY(1.5px);
 	box-shadow:
 		inset 0 1px 2px rgba(0, 0, 0, 0.2),
 		inset 0 -1px 0 rgba(0, 0, 0, 0.05),
 		0 0 0 rgba(0, 0, 0, 0);
 }
+.printer-btn:active,
+.printer-keycap:active {
+	transform: translateY(1.5px);
+}
 html[data-theme="dark"] .printer-btn,
-html[data-theme="dark"] .printer-keycap,
-html[data-theme="dark"] .printer-utility-bay .pf-trigger-btn {
+html[data-theme="dark"] .printer-keycap {
 	box-shadow:
 		inset 0 1px 0.5px rgba(255, 255, 255, 0.05),
 		inset 0 -3px 0 rgba(0, 0, 0, 0.38),
@@ -227,8 +231,7 @@ html[data-theme="dark"] .printer-utility-bay .pf-trigger-btn {
 html[data-theme="dark"] .printer-btn:active,
 html[data-theme="dark"] .printer-btn.active,
 html[data-theme="dark"] .printer-btn[aria-current],
-html[data-theme="dark"] .printer-keycap:active,
-html[data-theme="dark"] .printer-utility-bay .pf-trigger-btn:active {
+html[data-theme="dark"] .printer-keycap:active {
 	box-shadow:
 		inset 0 1px 3px rgba(0, 0, 0, 0.55),
 		inset 0 -1px 0 rgba(0, 0, 0, 0.25),
@@ -241,27 +244,23 @@ html[data-theme="dark"] .printer-utility-bay .pf-trigger-btn:active {
 	}
 
 	.printer-btn {
-		@apply min-h-10 min-w-10 px-1.5 text-[0.6875rem];
-	}
-
-	.printer-keycap,
-	.printer-utility-bay .pf-trigger-btn {
-		@apply min-h-10 min-w-10;
+		@apply px-1.5;
 	}
 }
 
 /* The indicator glows steadily between paper feeds. */
 .printer-led {
-	background-color: rgb(34 197 94 / 0.9);
+	background: radial-gradient(circle at 37% 28%, #f1ffe1, #9cf590 26%, #39be61 56%, #176438 86%);
 	box-shadow:
-		0 0 8px rgba(34, 197, 94, 0.6),
-		inset 0 -1px 2px rgba(0, 0, 0, 0.3);
+		inset 0 1px 1px rgb(255 255 255 / 55%),
+		inset 0 -1px 2px rgb(0 0 0 / 35%),
+		0 0 6px rgb(34 197 94 / 50%);
 }
 html[data-theme="dark"] .printer-led {
-	background-color: rgb(34 197 94 / 0.8);
 	box-shadow:
-		0 0 6px rgba(34, 197, 94, 0.38),
-		inset 0 -1px 2px rgba(0, 0, 0, 0.35);
+		inset 0 1px 1px rgb(255 255 255 / 38%),
+		inset 0 -1px 2px rgb(0 0 0 / 50%),
+		0 0 8px rgb(74 222 128 / 48%);
 }
 
 @media (prefers-reduced-motion: no-preference) {
@@ -321,8 +320,7 @@ html[data-theme="dark"] .printer-led {
 		animation: none;
 	}
 	.printer-btn,
-	.printer-keycap,
-	.printer-utility-bay .pf-trigger-btn {
+	.printer-keycap {
 		transition: none;
 	}
 }
@@ -340,7 +338,7 @@ html[data-theme="dark"] .printer-led {
 	inset-inline: var(--paper-inset);
 	inset-block-start: calc(100% - 8px);
 	height: 14px;
-	background: linear-gradient(to bottom, rgb(0 0 0 / 12%), transparent);
+	background: linear-gradient(to bottom, var(--feed-lip-shadow), transparent);
 }
 
 .printer-utility-bay {
@@ -353,14 +351,6 @@ html[data-theme="dark"] .printer-utility-bay {
 	box-shadow:
 		inset 0 1px 3px rgb(0 0 0 / 45%),
 		0 1px 0 rgb(255 255 255 / 4%);
-}
-
-@media (pointer: coarse) {
-	.printer-btn,
-	.printer-keycap,
-	.printer-utility-bay .pf-trigger-btn {
-		@apply min-h-11 min-w-11;
-	}
 }
 
 /* The reading indicator lies inside the slot, above the housing's cutout. */

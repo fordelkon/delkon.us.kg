@@ -1,8 +1,4 @@
 ---
-/**
- * "cluster" = the toggle sits in the header's uniform icon-button cluster:
- * a 44px touch target at mobile widths and 36px at desktop, matching the search trigger.
- */
 interface Props {
 	size?: "default" | "cluster";
 }
@@ -13,10 +9,7 @@ const cluster = size === "cluster";
 
 <theme-toggle class:list={[cluster ? "ms-0 flex" : "ms-2 inline-flex sm:ms-4"]}>
 	<button
-		class:list={[
-			"printer-keycap relative",
-			!cluster && "h-9 w-9",
-		]}
+		class="printer-keycap"
 		type="button"
 	>
 		<span class="sr-only">Dark Theme</span>

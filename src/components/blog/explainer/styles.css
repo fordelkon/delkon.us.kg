@@ -42,6 +42,7 @@
 	flex-wrap: wrap;
 	gap: 0;
 	border-block-start: 1px dashed var(--receipt-rule);
+	background: color-mix(in oklab, var(--color-printer-ink) 3%, transparent);
 	padding-inline: 0;
 	font-size: var(--explainer-copy-font-size);
 }
@@ -84,6 +85,11 @@
 	height: 1.5rem;
 	background: transparent;
 	cursor: pointer;
+}
+@media (pointer: coarse) {
+	.explainer-slider input[type="range"] {
+		min-block-size: 2.75rem;
+	}
 }
 .explainer-slider input[type="range"]::-webkit-slider-runnable-track {
 	height: 2px;
@@ -139,8 +145,8 @@
 	border-block-end: 0;
 }
 .explainer-controls button {
-	min-height: 2.75rem;
-	min-width: 2.75rem;
+	min-block-size: 2.75rem;
+	min-inline-size: 2.75rem;
 	padding-inline: 0.65rem;
 	border-inline-start: 1px solid var(--receipt-rule-subtle);
 	color: var(--color-printer-ink);
@@ -148,7 +154,8 @@
 	touch-action: manipulation;
 	transition:
 		background-color 150ms ease,
-		color 150ms ease;
+		color 150ms ease,
+		box-shadow 150ms ease;
 }
 .explainer-controls button[aria-disabled="true"] {
 	color: var(--color-printer-ink-light);
@@ -158,6 +165,12 @@
 .explainer-controls button:focus-visible {
 	outline: 2px solid var(--color-printer-link);
 	outline-offset: -2px;
+}
+.explainer-controls button:not([aria-disabled="true"]):active {
+	box-shadow: inset 0 2px 4px rgb(0 0 0 / 18%);
+}
+.explainer-controls button[data-play] {
+	color: var(--color-printer-link);
 }
 @media (hover: hover) and (pointer: fine) {
 	.explainer-controls button:not([aria-disabled="true"]):hover {

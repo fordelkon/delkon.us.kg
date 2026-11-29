@@ -3,7 +3,7 @@
 
 @layer components {
 	.github-card {
-		@apply rounded-xs border border-dashed border-(--receipt-rule) px-4 py-3;
+		@apply rounded-xs border border-dashed border-(--receipt-rule) px-4 py-3 transition-colors focus-within:border-printer-accent/60 focus-within:bg-printer-ink/3 hover:border-printer-accent/60 hover:bg-printer-ink/3 motion-reduce:transition-none;
 
 		.gh-title {
 			@apply relative flex items-center gap-2 font-mono text-sm font-semibold;
@@ -28,7 +28,7 @@
 			@apply mt-3 font-serif text-sm leading-relaxed text-printer-ink-light;
 		}
 		.gh-chips {
-			@apply mt-3 flex flex-wrap items-center gap-x-4 gap-y-1.5 font-mono text-xs tabular-nums text-printer-ink-light;
+			@apply mt-3 flex flex-wrap items-center gap-x-4 gap-y-1.5 border-t border-dashed border-(--receipt-rule-subtle) pt-2 font-mono text-xs tabular-nums text-printer-ink-light;
 
 			.gh-stars,
 			.gh-forks,

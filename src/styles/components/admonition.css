@@ -1,6 +1,12 @@
 @reference "../global.css";
 @layer theme, base, pagefind, components, utilities;
 
+/* Expressive Code defines its frame variables outside Tailwind's layers. */
+.admonition .expressive-code {
+	--ec-brdWd: 0px;
+	--ec-frm-frameBoxShdCssVal: none;
+}
+
 @layer components {
 	.admonition {
 		--admonition-color: var(--color-printer-ink);

@@ -192,14 +192,27 @@
 	}
 }
 
+/* Apply CJK punctuation spacing throughout the receipt, including listings. */
+.paper-sheet {
+	line-break: strict;
+	text-spacing-trim: normal;
+
+	@supports not (text-spacing-trim: normal) {
+		font-feature-settings: "chws" 1;
+	}
+
+	/* Match Expressive Code's descendant resets as well as plain code. */
+	:where(pre, code, kbd, samp),
+	.expressive-code .frame > pre,
+	.expressive-code pre > code {
+		text-spacing-trim: space-all;
+		font-feature-settings: normal;
+	}
+}
+
 /* Override the prose presets' body size without changing their heading scale. */
 .receipt-reading-copy {
 	font-size: var(--receipt-reading-size);
-	line-break: strict;
-	font-feature-settings:
-		"halt" 1,
-		"chws" 1;
-	text-spacing-trim: space-all;
 	hanging-punctuation: first allow-end last;
 }
 
@@ -219,12 +232,6 @@ html[data-theme="dark"] .receipt-reading-copy {
 }
 
 @utility prose {
-	line-break: strict;
-	font-feature-settings:
-		"halt" 1,
-		"chws" 1;
-	text-spacing-trim: space-all;
-	hanging-punctuation: first allow-end last;
 	--tw-prose-body: var(--color-printer-ink);
 	--tw-prose-headings: var(--color-printer-ink);
 	--tw-prose-lead: var(--color-printer-ink-light);

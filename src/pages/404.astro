@@ -10,7 +10,7 @@ const meta = {
 <PageLayout meta={meta}>
 	<section class="not-found" aria-labelledby="not-found-title">
 		<div class="ascii-not-found" aria-hidden="true" />
-		<p class="print-label-wide text-printer-ink-light">
+	<p class="not-found-code print-label-wide text-printer-ink-light">
 			ERR_404 · PAPER NOT FOUND
 		</p>
 		<h1 id="not-found-title" class="receipt-title mt-3">
@@ -21,7 +21,7 @@ const meta = {
 		</p>
 		<div class="mt-6 flex flex-wrap items-center justify-center gap-x-5 gap-y-3">
 			<a
-				class="receipt-row-link inline-flex min-h-10 items-center rounded-xs border border-(--receipt-rule) px-4 font-mono text-xs text-printer-ink transition-colors hover:border-printer-accent/50 pointer-coarse:min-h-11"
+				class="receipt-row-link inline-flex min-h-10 items-center rounded-xs border border-(--receipt-rule) px-4 font-mono text-xs transition-colors hover:border-printer-accent/50 pointer-coarse:min-h-11"
 				href="/"
 			>
 				返回首页
@@ -45,15 +45,14 @@ const meta = {
 		text-align: center;
 	}
 
-	@media (max-width: 639px) {
+	.not-found-code {
+		border-block-end: 1px dashed var(--receipt-rule);
+		padding-block-end: 0.375rem;
+	}
+
+	@media (width < 40rem) {
 		.not-found {
 			min-block-size: auto;
-		}
-
-		.ascii-not-found {
-			inline-size: min(100%, 15rem);
-			block-size: clamp(5rem, 14svh, 8rem);
-			margin-block-end: 1rem;
 		}
 	}
 </style>

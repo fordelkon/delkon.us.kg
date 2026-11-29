@@ -110,9 +110,10 @@ const stylesheets = contentStyles(contentFrontmatter, {
 	)}
 	<button
 		slot="floating-controls"
-		class="fixed inset-e-4 bottom-8 z-90 flex min-h-11 min-w-11 translate-y-28 cursor-pointer items-center justify-center rounded-xs border border-(--receipt-rule) bg-printer-paper text-printer-ink opacity-0 shadow-(--paper-shadow-soft) transition-all transition-discrete duration-300 hover:border-printer-accent/50 hover:text-printer-accent active:translate-y-px focus-visible:border-printer-accent/50 focus-visible:text-printer-accent focus-visible:outline-2 focus-visible:outline-printer-accent motion-reduce:transition-none data-[show=true]:visible data-[show=true]:translate-y-0 data-[show=true]:opacity-100 data-[show=false]:invisible sm:inset-e-8 sm:min-h-10 sm:min-w-10"
+		class="printer-keycap fixed inset-e-4 bottom-8 z-90 translate-y-28 opacity-0 transition-[translate,opacity,visibility,transform,box-shadow,color,background-color] transition-discrete duration-200 motion-reduce:transition-none data-[show=true]:visible data-[show=true]:translate-y-0 data-[show=true]:opacity-100 data-[show=false]:invisible sm:inset-e-8"
 		data-show="false"
 		id="to-top-btn"
+		type="button"
 	>
 		<span class="sr-only">回到顶部</span>
 		<svg

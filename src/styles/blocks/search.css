@@ -3,31 +3,8 @@
 }
 
 .pf-trigger-btn {
-	width: 2.25rem;
-	height: 2.25rem;
-	padding: 0;
-	color: var(--color-printer-ink);
-
 	&[aria-busy="true"] {
 		cursor: wait;
-	}
-
-	/* Match the theme toggle's 44px touch target in the mobile header. */
-	@media (max-width: 639px) {
-		width: 2.75rem;
-		height: 2.75rem;
-	}
-
-	&:hover {
-		@media (hover: hover) {
-			color: var(--color-printer-link);
-			border-color: color-mix(in oklab, var(--color-printer-ink) 10%, transparent);
-		}
-	}
-
-	&:focus-visible {
-		outline: 2px solid var(--color-printer-link);
-		outline-offset: 2px;
 	}
 
 	.pf-trigger-icon {

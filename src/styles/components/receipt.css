@@ -12,6 +12,10 @@
 	@apply text-printer-ink hover:bg-printer-ink/3 hover:text-printer-link focus-visible:bg-printer-ink/3 focus-visible:text-printer-link focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-printer-link motion-reduce:transition-none;
 }
 
+.receipt-leader {
+	@apply relative -top-[0.18em] min-w-2 flex-1 border-b border-dotted border-(--receipt-rule-subtle) transition-colors group-hover:border-printer-accent/50 group-focus-visible:border-printer-accent/50 motion-reduce:transition-none;
+}
+
 /* A simple rule on narrow paper; the ruled registration margin needs room. */
 .receipt-register {
 	position: relative;
@@ -70,10 +74,22 @@
 
 .receipt-section-title {
 	@apply font-serif text-lg leading-snug font-semibold text-printer-ink lining-nums;
-	font-feature-settings:
-		"halt" 1,
-		"chws" 1;
 	letter-spacing: 0.012em;
+}
+
+.receipt-section-rule {
+	@apply flex items-center gap-4;
+
+	&::after {
+		flex: 1;
+		block-size: 2px;
+		background:
+			linear-gradient(var(--color-printer-accent), var(--color-printer-accent)) left / 0.75rem 2px
+			no-repeat,
+			linear-gradient(var(--receipt-rule-subtle), var(--receipt-rule-subtle)) center / 100% 1px
+			no-repeat;
+		content: "";
+	}
 }
 
 .receipt-section-header {
@@ -104,17 +120,11 @@
 /* Index and utility-page titles share a scale; article mastheads remain larger. */
 .receipt-title {
 	@apply font-serif text-2xl leading-tight font-bold text-balance lining-nums sm:text-3xl;
-	font-feature-settings:
-		"halt" 1,
-		"chws" 1;
 	letter-spacing: 0.012em;
 }
 
 .receipt-reading-title {
 	@apply font-serif text-3xl leading-tight font-bold text-balance lining-nums sm:text-4xl;
-	font-feature-settings:
-		"halt" 1,
-		"chws" 1;
 	letter-spacing: 0.012em;
 }
 
