@@ -37,14 +37,14 @@ function chapterTitle(title: string) {
 	<div class="receipt-group-rule border-b border-(--receipt-rule)">
 		{Array.from(grouped, ([step, members]) => (
 			<div class="stage-grid">
-				<h3 class="flex items-center gap-2 font-serif text-base font-semibold sm:flex-col sm:items-start">
+				<h3 class="flex items-center gap-2 font-serif text-base font-semibold sm:flex-col sm:items-start sm:pt-1">
 					{step !== undefined && <SeriesIllustration series={group.id} step={step} class="w-11" />}
 					{step === undefined ? "更多篇章" : stages[step]?.stage}
 				</h3>
 				<ol role="list">
 					{members.map(({ entry, number }) => (
 						<li>
-							<a class="receipt-row-link flex min-h-11 items-baseline gap-3 rounded-xs py-2" href={entryUrl(entry)}>
+							<a class="receipt-row-link -mx-2 flex min-h-11 items-baseline gap-3 rounded-xs px-2 py-2" href={entryUrl(entry)}>
 								<span class="receipt-meta">{String(number).padStart(2, "0")}</span>
 								<span class="font-serif">{chapterTitle(entry.data.title)}</span>
 							</a>
@@ -66,6 +66,6 @@ function chapterTitle(title: string) {
 	.stage-grid + .stage-grid { border-block-start: 1px dotted var(--receipt-rule); }
 
 	@media (min-width: 40rem) {
-		.stage-grid { grid-template-columns: 8rem minmax(0, 1fr); align-items: center; }
+		.stage-grid { grid-template-columns: 8rem minmax(0, 1fr); align-items: start; }
 	}
 </style>

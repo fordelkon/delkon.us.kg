@@ -1,24 +1,34 @@
 import { createHash } from "node:crypto";
-import { h } from "hastscript";
-import { htmlToHast, type MdastPluginDefinition } from "satteri";
+import type { MdastPluginDefinition } from "satteri";
 import { renderDiagram } from "../utils/mermaid.ts";
 
-function renderSvg(source: string, id: string) {
-	const tree = htmlToHast(renderDiagram(source, id), { fragment: true });
+const ATTRIBUTE_PATTERN = /(?:^|\s)([a-zA-Z0-9-]+)="([^"]*)"/g;
+const FLOWCHART_HEADER_PATTERN = /^(\s*(?:flowchart|graph)\s+)(?:TB|TD|BT|RL|LR)\b/;
+const VALID_DIRECTIONS = new Set(["TB", "TD", "BT", "RL", "LR"]);
 
-	if (tree.type !== "root") throw new Error("Expected a Mermaid SVG fragment root.");
+function escapeHtml(text: string): string {
+	return text
+		.replaceAll("&", "&amp;")
+		.replaceAll("<", "&lt;")
+		.replaceAll(">", "&gt;")
+		.replaceAll('"', "&quot;");
+}
 
-	const svg = tree.children.find((child) => child.type === "element" && child.tagName === "svg");
+function parseMeta(meta: string | null | undefined): Map<string, string> {
+	const attrs = new Map<string, string>();
 
-	if (svg?.type !== "element") throw new Error("Mermaid did not produce an SVG.");
+	if (!meta) return attrs;
 
-	// Normalize the namespace attribute produced by Satteri's HTML parser.
-	delete svg.properties[":xmlns"];
-	svg.properties.xmlns = "http://www.w3.org/2000/svg";
-	svg.properties.ariaHidden = "true";
-	svg.properties.focusable = "false";
+	for (const match of meta.matchAll(ATTRIBUTE_PATTERN)) {
+		const key = match[1];
+		const value = match[2];
 
-	return svg;
+		if (key !== undefined && value !== undefined) {
+			attrs.set(key, value);
+		}
+	}
+
+	return attrs;
 }
 
 export function satteriMermaidPlugin(): () => MdastPluginDefinition {
@@ -30,78 +40,64 @@ export function satteriMermaidPlugin(): () => MdastPluginDefinition {
 			code(node, ctx) {
 				if (node.lang !== "mermaid") return;
 
-				const title = node.meta?.match(/(?:^|\s)title="([^"]+)"/)?.[1];
-				const description = node.meta?.match(/(?:^|\s)description="([^"]+)"/)?.[1];
-				const mobileDirection = node.meta?.match(/(?:^|\s)mobile-direction="([^"]+)"/)?.[1];
+				const attrs = parseMeta(node.meta);
+				const title = attrs.get("title")?.trim();
+				const description = attrs.get("description")?.trim();
 
 				if (!title || !description) {
 					throw new Error('Mermaid diagrams require title="..." and description="..." metadata.');
 				}
 
-				const id = `diagram-${createHash("sha256")
-					.update(`${ctx.fileURL?.href ?? ""}:${diagramIndex++}:${node.value}`)
-					.digest("hex")
-					.slice(0, 16)}`;
-
-				const svg = renderSvg(node.value, id);
-				const diagrams = [svg];
-				const classes = ["prose-diagram", "not-prose"];
-
-				if (mobileDirection) {
-					const direction = /^(\s*(?:flowchart|graph)\s+)LR\b/;
-
-					if (mobileDirection !== "TB" || !direction.test(node.value)) {
-						throw new Error('mobile-direction="TB" requires an LR flowchart.');
-					}
-
-					const mobileSvg = renderSvg(node.value.replace(direction, "$1TB"), `${id}-mobile`);
-					mobileSvg.properties.className = ["prose-diagram-narrow"];
-					svg.properties.className = ["prose-diagram-wide"];
-					diagrams.push(mobileSvg);
-					classes.push("prose-diagram-responsive");
+				if (ctx.data.astro) {
+					ctx.data.astro.frontmatter.hasMermaid = true;
 				}
 
-				if (ctx.data.astro) ctx.data.astro.frontmatter.hasMermaid = true;
+				const id = createHash("sha256")
+					.update(`${ctx.fileURL?.href ?? ""}:${diagramIndex++}:${node.value}`)
+					.digest("hex")
+					.slice(0, 16);
 
-				// Replace before code highlighting; index the caption once, not SVG labels or syntax.
-				ctx.replaceNode(node, {
-					type: "paragraph",
-					children: [],
-					data: {
-						hName: "figure",
-						hProperties: { className: classes },
-						hChildren: [
-							h(
-								"p",
-								{ className: "prose-diagram-hint", dataPagefindIgnore: "all" },
-								"宽图可左右滑动查看；键盘聚焦后可用方向键。",
-							),
-							h(
-								"div",
-								{
-									className: "prose-diagram-viewport",
-									tabIndex: 0,
-									role: "region",
-									ariaLabel: `${title}，宽图可横向滚动`,
-								},
-								[
-									h(
-										"div",
-										{
-											className: "mermaid-diagram",
-											role: "img",
-											ariaLabel: title,
-											ariaDescribedBy: `${id}-caption`,
-											dataPagefindIgnore: "all",
-										},
-										diagrams,
-									),
-								],
-							),
-							h("figcaption", { id: `${id}-caption` }, description),
-						],
-					},
-				});
+				const prefix = `mermaid-diagram-${id}`;
+				const captionId = `${prefix}-caption`;
+				const mobileDirection = attrs.get("mobile-direction")?.trim();
+
+				if (
+					mobileDirection &&
+					(!VALID_DIRECTIONS.has(mobileDirection) || !FLOWCHART_HEADER_PATTERN.test(node.value))
+				) {
+					throw new Error(
+						"Mermaid mobile-direction requires a flowchart and one of TB, TD, BT, RL, or LR.",
+					);
+				}
+
+				const narrowSource = mobileDirection
+					? node.value.replace(FLOWCHART_HEADER_PATTERN, `$1${mobileDirection}`)
+					: node.value;
+
+				const isResponsive = narrowSource !== node.value;
+				const wideSvg = renderDiagram(node.value, prefix);
+				let diagramMarkup = `<div class="mermaid-diagram">${wideSvg}</div>`;
+
+				if (isResponsive) {
+					const narrowSvg = renderDiagram(narrowSource, `${prefix}-narrow`);
+
+					diagramMarkup = `<div class="mermaid-diagram prose-diagram-wide">${wideSvg}</div><div class="mermaid-diagram prose-diagram-narrow">${narrowSvg}</div>`;
+				}
+
+				const figureClasses = isResponsive
+					? "not-prose prose-diagram prose-diagram-responsive"
+					: "not-prose prose-diagram";
+
+				const hintMarkup = isResponsive
+					? ""
+					: '<p class="prose-diagram-hint" aria-hidden="true" data-pagefind-ignore="all">左右滑动查看完整图示；键盘聚焦后可用方向键。</p>';
+
+				const html = `<figure class="${figureClasses}">${hintMarkup}<div class="prose-diagram-viewport" tabindex="0" role="img" aria-label="${escapeHtml(title)}" aria-describedby="${captionId}" data-pagefind-ignore="all">${diagramMarkup}</div><figcaption id="${captionId}">${escapeHtml(description)}</figcaption></figure>`;
+
+				return {
+					type: "html",
+					value: html,
+				};
 			},
 		};
 	};

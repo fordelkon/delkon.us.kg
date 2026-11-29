@@ -70,6 +70,10 @@
 
 .receipt-section-title {
 	@apply font-serif text-lg leading-snug font-semibold text-printer-ink lining-nums;
+	font-feature-settings:
+		"halt" 1,
+		"chws" 1;
+	letter-spacing: 0.012em;
 }
 
 .receipt-section-header {
@@ -100,10 +104,18 @@
 /* Index and utility-page titles share a scale; article mastheads remain larger. */
 .receipt-title {
 	@apply font-serif text-2xl leading-tight font-bold text-balance lining-nums sm:text-3xl;
+	font-feature-settings:
+		"halt" 1,
+		"chws" 1;
+	letter-spacing: 0.012em;
 }
 
 .receipt-reading-title {
 	@apply font-serif text-3xl leading-tight font-bold text-balance lining-nums sm:text-4xl;
+	font-feature-settings:
+		"halt" 1,
+		"chws" 1;
+	letter-spacing: 0.012em;
 }
 
 /* Small mono chip label: font, size, tracking, and case in one class.
@@ -133,7 +145,7 @@
 }
 
 .post-disclosure-link {
-	@apply rounded-xs font-mono text-xs leading-relaxed text-printer-ink-light transition-colors hover:text-printer-ink hover:underline focus-visible:text-printer-ink focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-printer-ink aria-[current=true]:text-printer-ink motion-reduce:transition-none;
+	@apply rounded-xs font-mono text-xs leading-relaxed text-printer-ink-light transition-colors hover:text-printer-ink hover:underline focus-visible:text-printer-ink focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-printer-ink aria-current:text-printer-ink motion-reduce:transition-none;
 }
 
 /* Receipt link: thin ink underline that thickens on hover, for standalone

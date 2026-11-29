@@ -305,7 +305,7 @@
 }
 @container explainer (width < 22.5rem) {
 	.explainer-diagram {
-		/* Keep short SVG labels legible as the 360-unit drawing shrinks. */
-		font-size: 17px;
+		/* Keep CJK SVG labels legible without crowding node borders on 390px viewports. */
+		font-size: 15px;
 	}
 }

@@ -2,7 +2,7 @@
 import type { CollectionEntry } from "astro:content";
 import type { HTMLTag, Polymorphic } from "astro/types";
 import FormattedDate from "@/components/FormattedDate.astro";
-import { entryUrl, seriesUrl } from "@/data/routes";
+import { entryUrl } from "@/data/routes";
 import { getSeriesContext } from "@/data/series";
 
 type Props<Tag extends HTMLTag> = Polymorphic<{ as: Tag }> & {
@@ -13,40 +13,38 @@ type Props<Tag extends HTMLTag> = Polymorphic<{ as: Tag }> & {
 
 const { as: Tag = "div", post, withDesc = false, showSeries = false } = Astro.props;
 const series = showSeries ? await getSeriesContext(post) : undefined;
+const seriesPrefix = series?.group.title.replace(/系列$/u, "");
+
+const showSeriesLabel = Boolean(
+	series && (!seriesPrefix || !post.data.title.startsWith(seriesPrefix)),
+);
 ---
 
-<div>
-	<a
-		class="receipt-row receipt-row-link receipt-compact-row"
-		href={entryUrl(post)}
+<a
+	class="receipt-row receipt-row-link receipt-compact-row"
+	href={entryUrl(post)}
+>
+	<Tag
+		class:list={[
+			"font-serif text-base leading-snug text-pretty sm:col-start-1 sm:row-start-1",
+			withDesc ? "font-semibold sm:text-lg" : "sm:text-[1.0625rem]",
+		]}
 	>
-		<Tag
-			class:list={[
-				"font-serif text-base leading-snug sm:col-start-1 sm:row-start-1 sm:text-lg",
-				withDesc && "font-semibold",
-			]}
-		>
-			{post.data.draft && <span class="font-mono text-xs text-printer-accent">(Draft) </span>}
-			{post.data.title}
-		</Tag>
-		<FormattedDate
-			class="receipt-meta sm:col-start-2 sm:row-start-1"
-			date={post.data.publishDate}
-		/>
-		{withDesc && (
-			<p class="mt-1 line-clamp-2 font-serif text-sm leading-relaxed text-printer-ink-light sm:col-span-full">
-				{post.data.description}
-			</p>
+		{post.data.draft && <span class="font-mono text-xs text-printer-accent">(Draft) </span>}
+		{post.data.title}
+	</Tag>
+	<span class="receipt-meta flex items-baseline gap-x-2 sm:col-start-2 sm:row-start-1 sm:justify-self-end">
+		{showSeriesLabel && series && (
+			<>
+				<span class="max-w-36 truncate text-[0.6875rem] text-printer-ink-light/75">{series.group.title}</span>
+				<span aria-hidden="true" class="text-printer-ink-light/35">·</span>
+			</>
 		)}
-	</a>
-	{series && (
-		<div class="pb-(--receipt-row-padding)">
-			<a
-				class="receipt-section-link gap-1.5"
-				href={seriesUrl(series.group.id)}
-			>
-				<span aria-hidden="true">↳</span> {series.group.title}
-			</a>
-		</div>
+		<FormattedDate date={post.data.publishDate} />
+	</span>
+	{withDesc && (
+		<p class="mt-1 line-clamp-2 font-serif text-sm leading-relaxed text-printer-ink-light sm:col-span-full">
+			{post.data.description}
+		</p>
 	)}
-</div>
+</a>

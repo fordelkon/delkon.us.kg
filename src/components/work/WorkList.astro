@@ -16,27 +16,36 @@ const { records } = Astro.props;
 		return (
 			<li>
 				<a
-					class="receipt-row-link -mx-2 grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-3 rounded-xs px-2 py-3"
+					class="receipt-row-link group -mx-2 grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-3.5 rounded-xs px-2 py-3"
 					href={href}
 					{...(isExternal ? { target: "_blank", rel: "noreferrer" } : {})}
 				>
-					<Image
-						alt=""
-						class="size-8 object-contain"
-						height="32"
-						densities={[1, 2]}
-						format="webp"
-						loading="lazy"
-						src={icon}
-						width="32"
-					/>
+					<span class="flex size-9 shrink-0 items-center justify-center rounded-xs bg-printer-ink/3 p-1 ring-1 ring-(--receipt-rule-subtle)">
+						<Image
+							alt=""
+							class="size-7 object-contain"
+							height="28"
+							densities={[1, 2]}
+							format="webp"
+							loading="lazy"
+							src={icon}
+							width="28"
+						/>
+					</span>
 					<div>
 						<h3 class="font-mono text-[0.9375rem] leading-snug font-semibold">{name}</h3>
 						<p class="mt-1 font-serif text-sm leading-relaxed text-pretty text-printer-ink-light">
 							{summary}
 						</p>
 					</div>
-					{isExternal && <span aria-hidden="true" class="text-sm text-printer-ink-light">↗</span>}
+					{isExternal && (
+						<span
+							aria-hidden="true"
+							class="text-sm text-printer-ink-light transition-[transform,color] duration-150 motion-safe:group-hover:translate-x-0.5 motion-safe:group-hover:-translate-y-0.5 group-hover:text-printer-link motion-reduce:transition-none"
+						>
+							↗
+						</span>
+					)}
 				</a>
 			</li>
 		);

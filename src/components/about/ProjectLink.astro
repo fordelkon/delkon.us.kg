@@ -12,7 +12,7 @@ const isExternal = href.startsWith("http");
 <a
 	href={href}
 	class:list={[
-		"printer-link rounded-xs focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-printer-link",
+		"printer-link group rounded-xs focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-printer-link",
 		icon && "whitespace-nowrap",
 	]}
 	{...(isExternal ? { target: "_blank", rel: "noreferrer" } : {})}
@@ -20,7 +20,7 @@ const isExternal = href.startsWith("http");
 	{icon && (
 		<img
 			alt=""
-			class="mr-[0.25em] inline-block size-[0.92em] align-[-0.1em] object-contain"
+			class="mr-[0.25em] inline-block size-[0.92em] align-[-0.1em] object-contain opacity-80 contrast-[1.08] grayscale-[0.75] transition-[filter,opacity] duration-150 group-hover:opacity-100 group-hover:contrast-100 group-hover:grayscale-0 group-focus-visible:opacity-100 group-focus-visible:contrast-100 group-focus-visible:grayscale-0 motion-reduce:transition-none"
 			height="14"
 			src={icon}
 			width="14"

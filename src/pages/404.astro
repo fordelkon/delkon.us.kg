@@ -11,7 +11,7 @@ const meta = {
 	<section class="not-found" aria-labelledby="not-found-title">
 		<div class="ascii-not-found" aria-hidden="true" />
 		<p class="print-label-wide text-printer-ink-light">
-			404
+			ERR_404 · PAPER NOT FOUND
 		</p>
 		<h1 id="not-found-title" class="receipt-title mt-3">
 			这一页没有从打印机里出来
@@ -19,9 +19,17 @@ const meta = {
 		<p class="mt-4 font-serif text-sm leading-relaxed text-printer-ink/80">
 			请检查网址，或从文章目录继续浏览。
 		</p>
-		<div class="mt-5 flex flex-wrap justify-center gap-x-6 gap-y-2">
-			<a class="receipt-section-link" href="/">返回首页</a>
-			<a class="receipt-section-link" href="/series/">浏览文章目录 →</a>
+		<div class="mt-6 flex flex-wrap items-center justify-center gap-x-5 gap-y-3">
+			<a
+				class="receipt-row-link inline-flex min-h-10 items-center rounded-xs border border-(--receipt-rule) px-4 font-mono text-xs text-printer-ink transition-colors hover:border-printer-accent/50 pointer-coarse:min-h-11"
+				href="/"
+			>
+				返回首页
+			</a>
+			<a class="receipt-section-link group gap-1 pointer-coarse:min-h-11" href="/series/">
+				浏览文章目录
+				<span aria-hidden="true" class="transition-transform duration-150 motion-safe:group-hover:translate-x-0.5 motion-reduce:transition-none">→</span>
+			</a>
 		</div>
 	</section>
 </PageLayout>

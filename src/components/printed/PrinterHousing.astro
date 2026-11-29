@@ -3,6 +3,12 @@ import siteIconUrl from "@/icons/icon.svg?url";
 import { siteConfig } from "@/site.config";
 import BrandOrbit from "./BrandOrbit.astro";
 import HousingStickers from "./HousingStickers.astro";
+
+interface Props {
+	showReadingProgress: boolean;
+}
+
+const { showReadingProgress } = Astro.props;
 ---
 
 <!-- Sticky print head: the housing stays pinned to the viewport while the
@@ -11,32 +17,32 @@ import HousingStickers from "./HousingStickers.astro";
      sits at a lower z-index (see Base.astro) to slide under this housing. -->
 <header
 	class:list={[
-		"group printer-header-border relative rounded-t-[2rem] rounded-b-sm bg-printer-body",
+		"group printer-header-border relative rounded-t-4xl rounded-b-sm bg-printer-body",
 	]}
 	data-sticker-housing
 	id="main-header"
 >
-	<div class="relative px-3.5 pt-3.5 pb-2.5 sm:px-(--receipt-content-inset) sm:pt-4 sm:pb-3.5">
+	<div class="relative px-3.5 pt-2.5 pb-2 sm:px-(--receipt-content-inset) sm:pt-4 sm:pb-3.5">
 		<!-- Brand plate -->
-		<div class="relative mb-3 flex items-start justify-between sm:mb-3.5">
-			<brand-signature class="flex items-center gap-4" data-sticker-obstacle>
+		<div class="relative mb-2 flex items-center justify-between sm:mb-3.5 sm:items-start">
+			<brand-signature class="flex items-center gap-3 sm:gap-4" data-sticker-obstacle>
 				<div class="brand-avatar relative">
 					{siteConfig.showLogo && <BrandOrbit />}
 					<a
 						aria-current={Astro.url.pathname === "/" ? "page" : false}
 						aria-label={siteConfig.title}
-						class="relative z-10 block h-8 w-8 overflow-hidden rounded-full bg-printer-paper shadow-sm ring-1 ring-black/10 dark:ring-white/15"
+						class="relative z-10 block h-7 w-7 overflow-hidden rounded-full bg-printer-paper shadow-sm ring-1 ring-black/10 sm:h-8 sm:w-8 dark:ring-white/15"
 						href="/"
 					>
 						<img alt="" class="h-full w-full object-cover" decoding="sync" src={siteIconUrl} />
 					</a>
 				</div>
 				<div>
-					<div class="brand-title font-mono text-sm font-bold tracking-[0.25em] text-printer-ink uppercase">
+					<div class="brand-title font-mono text-[0.8125rem] font-bold tracking-[0.22em] text-printer-ink uppercase sm:text-sm sm:tracking-[0.25em]">
 						<span data-brand-text>{siteConfig.title}</span>
 						<canvas aria-hidden="true" data-brand-ink></canvas>
 					</div>
-					<div class="mt-0.5 print-label text-printer-ink-light">
+					<div class="mt-0.5 hidden print-label text-printer-ink-light sm:block">
 						{siteConfig.description}
 					</div>
 				</div>
@@ -68,16 +74,17 @@ import HousingStickers from "./HousingStickers.astro";
 		></div>
 		<div
 			aria-hidden="true"
-			class="absolute inset-y-0 left-0 w-8 bg-gradient-to-r from-black/5 to-transparent"
+			class="absolute inset-y-0 left-0 w-8 bg-linear-to-r from-black/5 to-transparent"
 		></div>
 		<div
 			aria-hidden="true"
-			class="absolute inset-y-0 right-0 w-8 bg-gradient-to-l from-black/5 to-transparent"
+			class="absolute inset-y-0 right-0 w-8 bg-linear-to-l from-black/5 to-transparent"
 		></div>
 		<div
 			aria-hidden="true"
-			class="absolute inset-x-[calc(var(--paper-inset)-2px)] bottom-2 h-[5px] rounded-[1px] bg-black/65 shadow-[inset_0_1px_3px_rgba(0,0,0,0.85)] dark:bg-black/75"
+			class="printer-feed-slit absolute inset-x-[calc(var(--paper-inset)-2px)] bottom-2 rounded-[1px] bg-black/65 shadow-[inset_0_1px_3px_rgba(0,0,0,0.85)] dark:bg-black/75"
 		></div>
+		{showReadingProgress && <div aria-hidden="true" class="printer-feed-progress"></div>}
 	</div>
 </header>
 
@@ -102,9 +109,23 @@ import HousingStickers from "./HousingStickers.astro";
 				}
 
 				try {
+					if (sessionStorage.getItem("brand-animated") === "1") return;
+				} catch {
+					// Ignore storage restrictions and fall through to single playback.
+				}
+
+				try {
 					const { animateBrand } = await import("./brand-motion");
 
-					if (!lifetime.signal.aborted && motion.matches && !stop) stop = animateBrand(this);
+					if (!lifetime.signal.aborted && motion.matches && !stop) {
+						try {
+							sessionStorage.setItem("brand-animated", "1");
+						} catch {
+							// Storage unavailable.
+						}
+
+						stop = animateBrand(this);
+					}
 				} catch {
 					// Static brand markup does not depend on the optional effect.
 				}
@@ -146,14 +167,26 @@ import HousingStickers from "./HousingStickers.astro";
 	}
 
 	.brand-avatar {
-		flex: 0 0 2rem;
-		width: 2rem;
-		height: 2rem;
+		flex: 0 0 1.75rem;
+		width: 1.75rem;
+		height: 1.75rem;
+	}
+
+	@media (min-width: 40rem) {
+		.brand-avatar {
+			flex: 0 0 2rem;
+			width: 2rem;
+			height: 2rem;
+		}
 	}
 
 	.brand-avatar a:focus-visible {
 		outline: 2px solid var(--color-printer-link);
 		outline-offset: 3px;
+	}
+
+	.printer-feed-slit {
+		height: 5px;
 	}
 
 	/* Cut the paper opening out of the housing while retaining its outer

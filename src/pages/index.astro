@@ -7,6 +7,7 @@ import { getPublishedNotes, getPublishedPosts } from "@/data/entries";
 import { getNoteSummary } from "@/data/note-summary";
 import { getPinnedPosts } from "@/data/post";
 import { entryUrl } from "@/data/routes";
+import { getSeriesContext } from "@/data/series";
 import { works } from "@/data/works";
 import PageLayout from "@/layouts/Base.astro";
 
@@ -16,6 +17,8 @@ const publishedPosts = await getPublishedPosts();
 const featuredPost = publishedPosts.find(
 	(post) => post.id === "networking/layered-architecture-packet-journey",
 );
+
+const featuredSeries = featuredPost ? await getSeriesContext(featuredPost) : undefined;
 
 const pinnedPosts = getPinnedPosts(publishedPosts).filter((post) => post !== featuredPost);
 
@@ -49,6 +52,22 @@ const meta = { title: "Home" };
 			</header>
 			<article class="receipt-group-rule">
 				<a class="receipt-row receipt-row-link gap-2 pt-4" href={entryUrl(featuredPost)}>
+					<div class="flex flex-wrap items-center gap-x-2 print-label text-printer-ink-light tabular-nums">
+						{featuredSeries && (
+							<>
+								<span class="inline-flex items-center gap-1.5 text-printer-link">
+									<span aria-hidden="true" class="inline-block size-1.5 shrink-0 rounded-full bg-printer-accent" />
+									<span>
+										{featuredSeries.group.title}
+										{featuredSeries.group.sections.length === 0 &&
+											` · ${String(featuredSeries.index + 1).padStart(2, "0")} / ${String(featuredSeries.group.entries.length).padStart(2, "0")}`}
+									</span>
+								</span>
+								<span aria-hidden="true" class="text-printer-ink-light/40">·</span>
+							</>
+						)}
+						<FormattedDate date={featuredPost.data.publishDate} />
+					</div>
 					<h3 class="font-serif text-xl leading-snug font-semibold wrap-anywhere sm:text-2xl">
 						{featuredPost.data.title}
 					</h3>
@@ -92,12 +111,13 @@ const meta = { title: "Home" };
 							class="receipt-row receipt-row-link -mx-2 rounded-xs px-2 py-3.5 sm:grid sm:grid-cols-[minmax(0,1fr)_auto] sm:items-baseline sm:gap-x-4"
 							href={entryUrl(note)}
 						>
-							<h3 class="font-serif text-base font-semibold leading-snug">
+							<h3 class="font-serif text-base font-medium leading-snug sm:text-lg">
 								{note.data.title}
 							</h3>
 							<FormattedDate
 								class="receipt-meta sm:justify-self-end"
 								date={note.data.publishDate}
+								dateTimeOptions={{ year: undefined }}
 							/>
 							{text && (
 								<p class="mt-1 line-clamp-2 font-serif text-sm leading-relaxed text-printer-ink-light sm:col-span-full">

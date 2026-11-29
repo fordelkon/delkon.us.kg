@@ -4,12 +4,17 @@ import Search from "@/components/Search.astro";
 import ThemeToggle from "@/components/ThemeToggle.astro";
 import { menuLinks } from "@/site.config";
 
+interface Props {
+	showReadingProgress: boolean;
+}
+
+const { showReadingProgress } = Astro.props;
 const { pathname } = Astro.url;
 const sectionPath = /^\/(posts|tags)\//.test(pathname) ? "/series/" : `/${pathname.split("/")[1]}/`;
 ---
 
-<PrinterHousing>
-	<div class="relative mt-2 flex flex-wrap items-center gap-x-1 gap-y-1 sm:gap-x-2">
+<PrinterHousing showReadingProgress={showReadingProgress}>
+	<div class="relative mt-1.5 flex flex-wrap items-center gap-x-1 gap-y-1 sm:mt-2 sm:gap-x-2">
 		<nav
 			aria-label="Main"
 			class="flex flex-auto flex-wrap items-center gap-1"

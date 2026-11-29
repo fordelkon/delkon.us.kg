@@ -38,7 +38,10 @@ const meta = {
 
 <PageLayout meta={meta}>
 	<header class="mb-(--receipt-page-heading-gap) flex items-baseline justify-between gap-3">
-		<h1 class="receipt-title">便签</h1>
+		<div class="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+			<h1 class="receipt-title">便签</h1>
+			<span class="receipt-meta">共 {page.total} 则</span>
+		</div>
 		<a class="receipt-section-link min-h-11 gap-1" href="/notes/rss.xml" target="_blank">
 			<Icon aria-hidden="true" class="h-4 w-4" focusable="false" name="mdi:rss" />
 			便签 RSS

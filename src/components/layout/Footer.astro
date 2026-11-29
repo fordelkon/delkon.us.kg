@@ -1,7 +1,6 @@
 ---
-import { menuLinks, siteConfig } from "@/site.config";
+import { siteConfig } from "@/site.config";
 
-const isHome = Astro.url.pathname === "/";
 const year = new Date().getFullYear();
 const printDate = new Date().toISOString().slice(0, 10);
 ---
@@ -13,18 +12,21 @@ const printDate = new Date().toISOString().slice(0, 10);
 		<span>
 			&copy; {siteConfig.author}&nbsp;{year}
 		</span>
-		{!isHome && (
-			<nav aria-label="Footer" class="order-last flex w-full flex-wrap items-center gap-x-4 gap-y-1 sm:order-none sm:w-auto">
-				{menuLinks.map((link) => (
-					<a
-						class="transition-colors hover:text-printer-link focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-printer-accent"
-						href={link.path}
-					>
-						{link.title}
-					</a>
-				))}
-			</nav>
-		)}
+		<nav aria-label="页脚" class="flex items-center gap-x-3.5">
+			<a
+				class="receipt-section-link rounded-xs focus-visible:outline-offset-2 pointer-coarse:min-h-11"
+				href="/rss.xml"
+			>
+				文章 RSS
+			</a>
+			<span aria-hidden="true" class="text-printer-ink-light/40">·</span>
+			<a
+				class="receipt-section-link gap-1 rounded-xs focus-visible:outline-offset-2 pointer-coarse:min-h-11"
+				href="#top"
+			>
+				<span aria-hidden="true">↑</span> 回到顶部
+			</a>
+		</nav>
 		<span>出票 <time datetime={printDate}>{printDate}</time></span>
 	</div>
 </footer>

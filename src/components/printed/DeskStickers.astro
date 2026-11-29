@@ -181,6 +181,18 @@ const stickers = [
 			inset: 0;
 			background: var(--sticker-image) center / contain no-repeat;
 			filter: drop-shadow(0 2px 2px rgb(0 0 0 / 27%));
+			transition: filter 200ms ease-out;
+		}
+
+		:global(html[data-theme="dark"]) .desk-sticker::before {
+			filter: brightness(0.78) contrast(0.95) saturate(0.84) drop-shadow(0 3px 5px rgb(0 0 0 / 50%));
+		}
+
+		@media (hover: hover) {
+			:global(html[data-theme="dark"]) .desk-sticker:hover::before,
+			:global(html[data-theme="dark"]) .desk-sticker[data-grab]::before {
+				filter: brightness(0.95) contrast(0.98) saturate(0.95) drop-shadow(0 4px 7px rgb(0 0 0 / 58%));
+			}
 		}
 
 		@supports (background-image: image-set(url("") 1x)) {

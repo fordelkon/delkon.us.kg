@@ -32,21 +32,27 @@ const context = await getSeriesContext(entry);
 				{context.prev && (
 					<a
 						rel="prev"
-						class="receipt-row-link group rounded-xs border border-dashed border-(--receipt-rule) px-3 py-2.5"
+						class="receipt-row-link group rounded-xs border border-dashed border-(--receipt-rule) px-3.5 py-3 transition-colors hover:border-printer-accent/45"
 						href={entryUrl(context.prev)}
 					>
-						<span class="mb-1 block font-mono text-xs text-printer-ink-light">← 上一篇</span>
-						<span class="printer-link block font-medium text-printer-ink group-hover:text-printer-link">{context.prev.data.title}</span>
+						<span class="mb-1 inline-flex items-center gap-1 font-mono text-xs text-printer-ink-light">
+							<span aria-hidden="true" class="transition-transform duration-150 motion-safe:group-hover:-translate-x-0.5 motion-reduce:transition-none">←</span>
+							上一篇
+						</span>
+						<span class="block font-medium leading-snug text-pretty text-printer-ink transition-colors group-hover:text-printer-link">{context.prev.data.title}</span>
 					</a>
 				)}
 				{context.next && (
 					<a
 						rel="next"
-						class="receipt-row-link group rounded-xs border border-dashed border-(--receipt-rule) px-3 py-2.5 sm:col-start-2 sm:text-right"
+						class="receipt-row-link group rounded-xs border border-dashed border-(--receipt-rule) px-3.5 py-3 transition-colors hover:border-printer-accent/45 sm:col-start-2 sm:text-right"
 						href={entryUrl(context.next)}
 					>
-						<span class="mb-1 block font-mono text-xs text-printer-ink-light">下一篇 →</span>
-						<span class="printer-link block font-medium text-printer-ink group-hover:text-printer-link">{context.next.data.title}</span>
+						<span class="mb-1 inline-flex items-center gap-1 font-mono text-xs text-printer-ink-light sm:justify-end">
+							下一篇
+							<span aria-hidden="true" class="transition-transform duration-150 motion-safe:group-hover:translate-x-0.5 motion-reduce:transition-none">→</span>
+						</span>
+						<span class="block font-medium leading-snug text-pretty text-printer-ink transition-colors group-hover:text-printer-link">{context.next.data.title}</span>
 					</a>
 				)}
 			</div>

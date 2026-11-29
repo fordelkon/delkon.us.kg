@@ -123,8 +123,12 @@
 		   theme switch through the accent token's own transition. The dark
 		   alphas are higher because a light tint over dark paper needs more
 		   coverage to stay visible (20% there reads as nearly nothing). */
-		--prose-highlight: color-mix(in oklab, var(--color-printer-accent) 20%, transparent);
-		--prose-highlight-heading: color-mix(in oklab, var(--color-printer-accent) 24%, transparent);
+		--prose-highlight: color-mix(
+			in oklab,
+			var(--color-printer-accent) 14%,
+			var(--color-printer-ink) 4%
+		);
+		--prose-highlight-heading: color-mix(in oklab, var(--color-printer-accent) 20%, transparent);
 
 		&[data-theme="dark"] {
 			--printer-desk: #111312;
@@ -146,8 +150,8 @@
 			/* no upstream dark counterpart; keeps muted text legible on dark */
 			--color-printer-ink-light: #a7a69b;
 
-			--prose-highlight: color-mix(in oklab, var(--color-printer-accent) 27%, transparent);
-			--prose-highlight-heading: color-mix(in oklab, var(--color-printer-accent) 32%, transparent);
+			--prose-highlight: color-mix(in oklab, var(--color-printer-accent) 21%, transparent);
+			--prose-highlight-heading: color-mix(in oklab, var(--color-printer-accent) 26%, transparent);
 
 			/* warm-tinted dark admonition inks */
 			--color-admonition-note: oklch(75% 0.05 250);

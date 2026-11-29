@@ -24,8 +24,19 @@ const tags = await getTagDirectory();
 				<ul class="receipt-group-rule grid gap-x-8 sm:grid-cols-2" role="list">
 					{members.map((tag) => (
 						<li class="border-b border-dotted border-(--receipt-rule-subtle) last:border-b-0 sm:[&:nth-last-child(2):nth-child(odd)]:border-b-0">
-							<a class="receipt-row-link -mx-2 flex min-h-11 items-baseline justify-between gap-3 rounded-xs px-2 py-2.5" href={tagUrl(tag.id)}>
-								<span class="min-w-0 font-mono text-sm wrap-break-word"><span aria-hidden="true" class="me-0.5 text-printer-ink-light/70">#</span>{tag.title}</span>
+							<a class="receipt-row-link group -mx-2 flex min-h-11 items-baseline gap-2 rounded-xs px-2 py-2.5" href={tagUrl(tag.id)}>
+								<span
+									class:list={[
+										"min-w-0 font-mono text-sm wrap-break-word",
+										tag.count >= 10 && "font-medium",
+									]}
+								>
+									<span aria-hidden="true" class="me-0.5 text-printer-ink-light/70">#</span>{tag.title}
+								</span>
+								<span
+									aria-hidden="true"
+									class="relative top-[-0.18em] flex-1 border-b border-dotted border-(--receipt-rule-subtle) transition-colors group-hover:border-printer-accent/40"
+								/>
 								<span class="receipt-meta shrink-0">{tag.count} 篇</span>
 							</a>
 						</li>

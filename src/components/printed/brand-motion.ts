@@ -1,7 +1,7 @@
 // One visible-time clock keeps the Thinking Five orbit and title in phase.
-const HOLD_DURATION = 1600;
-const DISSOLVE_DURATION = 2600;
-const SETTLE_DURATION = 600;
+const HOLD_DURATION = 900;
+const DISSOLVE_DURATION = 1600;
+const SETTLE_DURATION = 500;
 const PLAYBACK_DURATION = HOLD_DURATION + DISSOLVE_DURATION + SETTLE_DURATION;
 const FRAME_INTERVAL = 1000 / 30;
 
