@@ -68,14 +68,13 @@ import "@/styles/blocks/search.css";
 		const pageY = window.scrollY;
 		const pageUrl = location.href;
 
-		if (touch) {
-			button.blur();
-		} else {
-			button.focus({ preventScroll: true });
-		}
+		button.focus({ preventScroll: true });
 
-		// showModal() focuses the first control, then Pagefind focuses the input next frame.
-		const input = touch ? dialog.querySelector<HTMLElement>("pagefind-input") : null;
+		const header = touch ? dialog.querySelector<HTMLElement>(".pf-modal-header") : null;
+		const input = header?.querySelector<HTMLElement>("pagefind-input");
+
+		// Give showModal() a non-editable first target; Pagefind also focuses the input next frame.
+		if (header) header.tabIndex = -1;
 
 		if (input) input.inert = true;
 		containSearchTouch(dialog);
@@ -92,6 +91,7 @@ import "@/styles/blocks/search.css";
 		button.setAttribute("aria-controls", dialog.id);
 		button.setAttribute("aria-expanded", "true");
 		dialog.addEventListener("close", () => {
+			header?.removeAttribute("tabindex");
 			button.setAttribute("aria-expanded", "false");
 
 			// Safari can shift the document when the user taps the input to raise the keyboard.

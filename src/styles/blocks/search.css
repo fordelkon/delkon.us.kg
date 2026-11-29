@@ -62,7 +62,7 @@ html[data-theme="dark"] {
 }
 
 dialog.pf-modal {
-	border: 1px dashed var(--receipt-rule);
+	border: 1px solid var(--receipt-rule);
 	border-radius: 2px;
 	box-shadow: var(--paper-shadow);
 	background-color: var(--color-printer-paper);
@@ -75,7 +75,17 @@ html[data-theme="dark"] dialog.pf-modal {
 }
 
 dialog.pf-modal .pf-modal-header {
-	border-bottom: 1px dashed var(--receipt-rule);
+	padding: 6px 12px;
+	border-bottom: 0;
+}
+
+dialog.pf-modal .pf-modal-header[tabindex="-1"]:focus {
+	outline: none;
+}
+
+dialog.pf-modal .pf-input {
+	height: 44px;
+	font-size: 1rem;
 }
 
 dialog.pf-modal .pf-modal-footer {
@@ -87,6 +97,12 @@ dialog.pf-modal::backdrop {
 }
 
 .pf-modal-body {
+	border-top: 1px dashed var(--receipt-rule);
+
+	&:has(.pf-summary:empty):has(.pf-results:empty) {
+		display: none;
+	}
+
 	.pf-result-card:has([data-pf-selected]),
 	.pf-heading-chip:has([data-pf-selected]) {
 		border-color: var(--color-printer-accent);

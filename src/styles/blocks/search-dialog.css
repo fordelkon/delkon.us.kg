@@ -24,6 +24,8 @@ body:has(> pagefind-modal > dialog:modal) {
 
 	pagefind-modal .pf-modal-close {
 		display: flex;
+		width: 44px;
+		height: 44px;
 	}
 
 	pagefind-modal .pf-modal-footer {
