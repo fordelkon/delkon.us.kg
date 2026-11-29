@@ -36,4 +36,16 @@ const meta = {
 		justify-content: center;
 		text-align: center;
 	}
+
+	@media (max-width: 639px) {
+		.not-found {
+			min-block-size: auto;
+		}
+
+		.ascii-not-found {
+			inline-size: min(100%, 15rem);
+			block-size: clamp(5rem, 14svh, 8rem);
+			margin-block-end: 1rem;
+		}
+	}
 </style>

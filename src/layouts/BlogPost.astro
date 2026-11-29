@@ -64,18 +64,18 @@ const stylesheets = contentStyles(contentFrontmatter, {
 		<div
 			id="blog-hero"
 			class:list={[
-				"mb-7 border-b border-dashed border-(--receipt-rule)",
-				toc.length ? "pb-3 xl:pb-6" : "pb-6",
+				"mb-7 border-dashed border-(--receipt-rule)",
+				toc.length ? "xl:border-b xl:pb-6" : "border-b pb-6",
 			]}
 		>
 			<Masthead content={post} readingTime={readingTime} series={series} />
 			{!!toc.length && (
-				<div class="mt-5 border-t border-dashed border-(--receipt-rule) pt-2 xl:hidden [&_summary]:py-2.5 [&_summary]:text-xs" data-pagefind-ignore>
+				<div class="mt-5 border-y border-dashed border-(--receipt-rule) xl:hidden [&_details[open]]:pb-3 [&_summary]:min-h-11 [&_summary]:py-3 [&_summary]:text-xs [&_summary]:font-medium [&_summary]:text-printer-ink" data-pagefind-ignore>
 					<TOC items={toc} inline />
 				</div>
 			)}
 		</div>
-		<div class="prose prose-sm min-w-0 max-w-none font-serif sm:prose-base [&_table]:block [&_table]:max-w-full [&_table]:overflow-x-auto">
+		<div class="prose prose-sm receipt-reading-copy min-w-0 max-w-none font-serif sm:prose-base [&_table]:block [&_table]:max-w-full [&_table]:overflow-x-auto">
 			{inlineParts && <Fragment set:html={inlineParts[0]} />}
 			{sceneId && scene && <Explainer scene={scene} sceneId={sceneId} />}
 			{inlineParts ? <Fragment set:html={inlineParts[1]} /> : <slot />}

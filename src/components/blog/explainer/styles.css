@@ -114,7 +114,7 @@
 	box-shadow: 0 0 0 1px var(--color-printer-accent);
 }
 .explainer-slider input[type="range"]:focus-visible {
-	outline: 2px solid var(--color-printer-accent);
+	outline: 2px solid var(--color-printer-link);
 	outline-offset: 2px;
 	border-radius: 2px;
 }
@@ -156,7 +156,7 @@
 	cursor: default;
 }
 .explainer-controls button:focus-visible {
-	outline: 2px solid var(--color-printer-accent);
+	outline: 2px solid var(--color-printer-link);
 	outline-offset: -2px;
 }
 @media (hover: hover) and (pointer: fine) {
@@ -202,7 +202,7 @@
 	fill: currentColor;
 }
 .explainer-node.is-active {
-	color: var(--color-printer-accent);
+	color: var(--color-printer-link);
 }
 .explainer-node.is-active rect {
 	stroke: var(--color-printer-accent);
@@ -260,7 +260,7 @@
 	color: var(--color-printer-ink);
 }
 .step-explainer-transcript summary:focus-visible {
-	outline: 2px solid var(--color-printer-accent);
+	outline: 2px solid var(--color-printer-link);
 	outline-offset: 2px;
 }
 .step-explainer-transcript ol {

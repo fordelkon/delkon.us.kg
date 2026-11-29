@@ -41,7 +41,7 @@ const noteTimeOptions: Intl.DateTimeFormatOptions = {
 
 {isLinkedRow ? (
 	<a
-		class="receipt-row receipt-row-link rounded-xs sm:grid sm:grid-cols-[minmax(0,1fr)_auto] sm:items-baseline sm:gap-x-4"
+		class="receipt-row receipt-row-link receipt-compact-row"
 		href={entryUrl(note)}
 	>
 		<Tag class="font-serif text-base leading-snug sm:col-start-1 sm:row-start-1 sm:text-lg">
@@ -63,7 +63,7 @@ const noteTimeOptions: Intl.DateTimeFormatOptions = {
 				/>
 				{note.data.tags.length > 0 && <TagLinks tags={note.data.tags} />}
 			</div>
-			<Tag class="font-serif text-lg leading-snug font-semibold text-balance">
+			<Tag class="font-serif text-lg leading-snug font-semibold wrap-anywhere">
 				<a
 					class="printer-link rounded-xs hover:text-printer-link focus-visible:outline-2 focus-visible:outline-printer-link"
 					href={entryUrl(note)}
@@ -73,7 +73,7 @@ const noteTimeOptions: Intl.DateTimeFormatOptions = {
 			</Tag>
 		</header>
 		{InlineContent ? (
-			<div class="prose prose-sm mt-3 max-w-none font-serif [&_table]:block [&_table]:overflow-x-auto">
+			<div class="prose prose-sm receipt-reading-copy mt-3 max-w-none font-serif [&_table]:block [&_table]:overflow-x-auto">
 				<InlineContent />
 			</div>
 		) : summary && (
@@ -114,7 +114,7 @@ const noteTimeOptions: Intl.DateTimeFormatOptions = {
 			)}
 		</header>
 		{!compact && (
-			<div class="prose prose-sm mt-6 max-w-none font-serif sm:prose-base [&_table]:block [&_table]:overflow-x-auto">
+			<div class="prose prose-sm receipt-reading-copy mt-6 max-w-none font-serif sm:prose-base [&_table]:block [&_table]:overflow-x-auto">
 				<slot />
 			</div>
 		)}

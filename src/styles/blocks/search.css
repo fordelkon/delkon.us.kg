@@ -1,31 +1,11 @@
 :root {
-	--pf-text: var(--color-printer-ink);
-	--pf-text-secondary: var(--color-printer-ink-light);
-	--pf-text-muted: var(--color-printer-ink-light);
-	--pf-background: var(--color-printer-paper);
-	--pf-border: var(--receipt-rule);
-	--pf-border-focus: var(--color-printer-accent);
-	--pf-hover: color-mix(in oklab, var(--color-printer-ink) 5%, transparent);
-	--pf-skeleton: color-mix(in oklab, var(--color-printer-ink) 4%, transparent);
-	--pf-skeleton-shine: color-mix(in oklab, var(--color-printer-ink) 9%, transparent);
-	--pf-mark: var(--color-printer-ink);
-	--pf-outline-focus: var(--color-printer-accent);
-	--pf-outline-offset: 2px;
-	--pf-border-radius: 2px;
-	--pf-modal-backdrop: rgb(0 0 0 / 55%);
-	--pf-font: var(--font-mono);
-	--pf-icon-search: url("data:image/svg+xml,%3Csvg fill='none' height='16' width='16' stroke='currentColor' stroke-linecap='round' stroke-linejoin='round' stroke-width='1.5' viewBox='0 0 24 24' xmlns='http://www.w3.org/2000/svg' %3E%3Cpath d='M0 0h24v24H0z' stroke='none'%3E%3C/path%3E%3Cpath d='M3 10a7 7 0 1 0 14 0 7 7 0 1 0-14 0M21 21l-6-6'%3E%3C/path%3E%3C/svg%3E");
-}
-
-html[data-theme="dark"] {
-	--pf-modal-backdrop: rgb(0 0 0 / 70%);
+	--pf-icon-search: url("data:image/svg+xml,%3Csvg fill='none' height='16' width='16' stroke='currentColor' stroke-linecap='round' stroke-linejoin='round' stroke-width='1.5' viewBox='0 0 24 24' xmlns='http://www.w3.org/2000/svg'%3E%3Cpath d='M0 0h24v24H0z' stroke='none'%3E%3C/path%3E%3Cpath d='M3 10a7 7 0 1 0 14 0 7 7 0 0 0-14 0M21 21l-6-6'%3E%3C/path%3E%3C/svg%3E");
 }
 
 .pf-trigger-btn {
 	width: 2.25rem;
 	height: 2.25rem;
 	padding: 0;
-	accent-color: var(--color-printer-accent);
 	color: var(--color-printer-ink);
 
 	&[aria-busy="true"] {
@@ -40,14 +20,13 @@ html[data-theme="dark"] {
 
 	&:hover {
 		@media (hover: hover) {
-			--pf-text-muted: var(--color-printer-link);
 			color: var(--color-printer-link);
 			border-color: color-mix(in oklab, var(--color-printer-ink) 10%, transparent);
 		}
 	}
 
 	&:focus-visible {
-		outline: 2px solid var(--color-printer-accent);
+		outline: 2px solid var(--color-printer-link);
 		outline-offset: 2px;
 	}
 
@@ -58,108 +37,5 @@ html[data-theme="dark"] {
 		background: currentColor;
 		mask-image: var(--pf-icon-search);
 		mask-size: 100%;
-	}
-}
-
-dialog.pf-modal {
-	border: 1px solid var(--receipt-rule);
-	border-radius: 2px;
-	box-shadow: var(--paper-shadow);
-	background-color: var(--color-printer-paper);
-	background-image: radial-gradient(circle, rgba(0, 0, 0, 0.04) 0.6px, transparent 0.6px);
-	background-size: 5px 5px;
-}
-
-html[data-theme="dark"] dialog.pf-modal {
-	background-image: radial-gradient(circle, rgba(255, 255, 255, 0.03) 0.6px, transparent 0.6px);
-}
-
-dialog.pf-modal .pf-modal-header {
-	padding: 6px 12px;
-	border-bottom: 0;
-}
-
-dialog.pf-modal .pf-modal-header[tabindex="-1"]:focus {
-	outline: none;
-}
-
-dialog.pf-modal .pf-input {
-	height: 44px;
-	font-size: 1rem;
-}
-
-dialog.pf-modal .pf-modal-footer {
-	border-top: 1px dashed var(--receipt-rule);
-}
-
-dialog.pf-modal::backdrop {
-	backdrop-filter: blur(8px);
-}
-
-.pf-modal-body {
-	border-top: 1px dashed var(--receipt-rule);
-
-	&:has(.pf-summary:empty):has(.pf-results:empty) {
-		display: none;
-	}
-
-	.pf-result-card:has([data-pf-selected]),
-	.pf-heading-chip:has([data-pf-selected]) {
-		border-color: var(--color-printer-accent);
-		background: var(--pf-hover);
-	}
-
-	.pf-result-link,
-	.pf-heading-link,
-	.pf-result-excerpt,
-	.pf-heading-excerpt {
-		font-family: var(--font-serif);
-	}
-
-	.pf-result-link,
-	.pf-heading-link {
-		background-size: 100% 6px;
-		background-position: bottom;
-		background-repeat: repeat-x;
-		background-image: linear-gradient(
-			transparent,
-			transparent 5px,
-			color-mix(in oklab, var(--color-printer-ink) 35%, transparent) 5px,
-			color-mix(in oklab, var(--color-printer-ink) 35%, transparent)
-		);
-
-		&:hover {
-			color: var(--color-printer-link);
-			text-decoration: none;
-			background-image: linear-gradient(
-				transparent,
-				transparent 4px,
-				var(--color-printer-accent) 4px,
-				var(--color-printer-accent)
-			);
-		}
-	}
-
-	.pf-heading-link {
-		align-self: flex-start;
-	}
-
-	.pf-result-excerpt,
-	.pf-heading-excerpt {
-		line-height: 1.7;
-
-		mark {
-			--pf-mark: var(--color-printer-ink);
-			background: var(--prose-highlight);
-			border-radius: 0.125em;
-			padding-inline: 0.1em;
-			font-weight: var(--font-weight-semibold);
-		}
-	}
-}
-
-.pf-keyboard-hints {
-	kbd {
-		color: var(--color-printer-ink);
 	}
 }

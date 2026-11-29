@@ -10,9 +10,17 @@ function orbitRenderer(root: HTMLElement) {
 	const group = orbit?.querySelector("g");
 	const path = orbit?.querySelector("path");
 	const trail = orbit?.querySelector("[data-orbit-particles]");
-	const particles = [...(orbit?.querySelectorAll("circle") ?? [])];
 
 	if (!group || !path || !trail) return;
+
+	const particles = Array.from({ length: 62 }, () => {
+		const particle = document.createElementNS("http://www.w3.org/2000/svg", "circle");
+		particle.setAttribute("fill", "currentColor");
+
+		return particle;
+	});
+
+	trail.replaceChildren(...particles);
 
 	const initialPath = path.getAttribute("d") ?? "";
 
@@ -180,7 +188,7 @@ function titleRenderer(root: HTMLElement) {
 	};
 }
 
-export function animateBrand(root: HTMLElement) {
+export function animateBrand(root: HTMLElement): () => void {
 	const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
 
 	let artwork:
@@ -253,6 +261,7 @@ export function animateBrand(root: HTMLElement) {
 		cancelAnimationFrame(frame);
 		reducedMotion.removeEventListener("change", sync);
 		document.removeEventListener("visibilitychange", sync);
+		artwork?.orbit?.reset();
 		artwork?.title?.finish();
 	};
 }

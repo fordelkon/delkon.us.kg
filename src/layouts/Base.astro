@@ -42,11 +42,9 @@ const hasGutter = Astro.slots.has("gutter");
 		<SkipLink />
 		<!-- Desk and housing chrome stay here; the paper mechanics (sheet,
 		     perforations, feed animation, paperFed script) live in
-		     PaperViewport.astro. The desk's responsive px-2 / sm:px-3 is the
-		     desk margin — the paper's responsive inset is the --paper-inset
-		     token (see printer-housing.css), consumed by PaperViewport's
-		     margin and Header's feed slit. -->
-		<div class="page-grid flex min-h-screen flex-col items-center px-2 py-4 sm:px-3 sm:py-8">
+		     PaperViewport.astro. The desk and paper use separate fluid insets.
+		     PaperViewport's margin shares --paper-inset with the feed slit. -->
+		<div class="page-grid flex min-h-screen flex-col items-center px-(--desk-inline-inset) py-3 sm:py-8">
 			<div class="relative w-full max-w-3xl">
 				<!-- Keep the housing above the sheet as it retracts into the slot. -->
 				<div class="printer-sticky sticky z-30">

@@ -13,7 +13,8 @@
    components layer: no other rule competes for these property names, so
    the layer placement has no cascade effect. */
 :root {
-	--paper-inset: 8px;
+	--desk-inline-inset: clamp(0.5rem, calc(2vw - 0.25rem), 0.75rem);
+	--paper-inset: clamp(0.5rem, calc(20vw - 7rem), 2.5rem);
 	/* Short receipts keep a visible sheet without stretching sparse archives
 	   to most of the viewport. svh stays steady as mobile browser chrome moves. */
 	--paper-min-height: 50svh;
@@ -41,14 +42,15 @@ html[data-theme="dark"] {
 		drop-shadow(0 1px 3px rgba(0, 0, 0, 0.35));
 }
 
-@media (min-width: 640px) {
-	:root {
-		--paper-inset: 40px;
-	}
+.paper-sheet {
+	box-shadow: var(--paper-shadow-soft);
 }
 
-.paper-sheet {
-	filter: var(--paper-drop-shadow);
+@media (min-width: 48rem) {
+	.paper-sheet {
+		box-shadow: none;
+		filter: var(--paper-drop-shadow);
+	}
 }
 
 /* Industrial workbench grid background with a soft top glow. Used both as
@@ -190,7 +192,7 @@ html[data-theme="dark"] .printer-header-border {
 .printer-btn:focus-visible,
 .printer-keycap:focus-visible,
 .printer-utility-bay .pf-trigger-btn:focus-visible {
-	outline: 2px solid var(--color-printer-accent);
+	outline: 2px solid var(--color-printer-link);
 	outline-offset: 2px;
 }
 html[data-theme="dark"] .printer-btn,

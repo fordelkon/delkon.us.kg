@@ -17,10 +17,7 @@ const series = showSeries ? await getSeriesContext(post) : undefined;
 
 <div>
 	<a
-		class:list={[
-			"receipt-row receipt-row-link rounded-xs py-(--receipt-row-padding)",
-			"sm:grid sm:grid-cols-[minmax(0,1fr)_auto] sm:items-baseline sm:gap-x-4",
-		]}
+		class="receipt-row receipt-row-link receipt-compact-row"
 		href={entryUrl(post)}
 	>
 		<Tag

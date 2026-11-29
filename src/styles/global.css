@@ -109,9 +109,14 @@
 		}
 	}
 
-	/* Clear the sticky print-head housing when jumping to anchors. */
+	/* Leave room for the utility row when the sticky housing wraps. */
 	:target {
-		scroll-margin-block: calc(9.5rem + 4ex);
+		scroll-margin-block-start: calc(9.5rem + 4ex);
+	}
+	@media (max-width: 22rem) {
+		:target {
+			scroll-margin-block-start: calc(12.5rem + 4ex);
+		}
 	}
 
 	/* Astro image responsive styles, modified from -> https://docs.astro.build/en/guides/images/#responsive-image-styles */
@@ -163,6 +168,12 @@
 	mobile-button svg {
 		transition: none;
 	}
+}
+
+/* Override the prose presets' body size without changing their heading scale. */
+.receipt-reading-copy {
+	font-size: var(--receipt-reading-size);
+	line-break: strict;
 }
 
 @utility prose {

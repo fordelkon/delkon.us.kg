@@ -82,18 +82,46 @@ import HousingStickers from "./HousingStickers.astro";
 </header>
 
 <script>
-	import { animateBrand } from "./brand-motion";
-
 	class BrandSignature extends HTMLElement {
-		private cleanup?: () => void;
+		private cleanup: (() => void) | undefined;
 
-		connectedCallback() {
+		connectedCallback(): void {
 			this.cleanup?.();
-			this.cleanup = animateBrand(this);
+
+			// On narrow screens the printed wordmark stays still and needs no canvas code.
+			const motion = matchMedia("(min-width: 48rem) and (prefers-reduced-motion: no-preference)");
+			const lifetime = new AbortController();
+			let stop: (() => void) | undefined;
+
+			const sync = async (): Promise<void> => {
+				if (!motion.matches) {
+					stop?.();
+					stop = undefined;
+
+					return;
+				}
+
+				try {
+					const { animateBrand } = await import("./brand-motion");
+
+					if (!lifetime.signal.aborted && motion.matches && !stop) stop = animateBrand(this);
+				} catch {
+					// Static brand markup does not depend on the optional effect.
+				}
+			};
+
+			motion.addEventListener("change", sync, { signal: lifetime.signal });
+			this.cleanup = () => {
+				lifetime.abort();
+				stop?.();
+			};
+
+			void sync();
 		}
 
-		disconnectedCallback() {
+		disconnectedCallback(): void {
 			this.cleanup?.();
+			this.cleanup = undefined;
 		}
 	}
 
@@ -124,7 +152,7 @@ import HousingStickers from "./HousingStickers.astro";
 	}
 
 	.brand-avatar a:focus-visible {
-		outline: 2px solid var(--color-printer-accent);
+		outline: 2px solid var(--color-printer-link);
 		outline-offset: 3px;
 	}
 
