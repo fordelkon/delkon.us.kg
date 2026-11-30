@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 80" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round">
+  <style>
+    :root { color: #292824; --paper: #faf8f1; --muted: #5e5b54; --accent: #ff6b35; }
+    @media (prefers-color-scheme: dark) { :root { color: #e6e2d8; --paper: #302e29; --muted: #a7a69b; --accent: #efa479; } }
+    .paper { fill: var(--paper); } .accent { fill: var(--accent); } .muted { stroke: var(--muted); }
+  </style>
+  <view id="stage-1" viewBox="0 96 44 16"/>
+  <view id="stage-2" viewBox="0 120 44 16"/>
+  <view id="stage-3" viewBox="0 144 44 16"/>
+  <g stroke-width="1.8"><path class="muted" stroke-dasharray="2 3" d="M6 30h13m90 22h13"/>
+    <path class="paper" d="M18 16h40l8 8v29H18z"/><path d="M58 16v8h8m-39 4 4 4-4 4m10 0h12"/>
+    <path class="paper" d="M59 37h42l8 8v20H59z"/><path d="M101 37v8h8m-40 13h13m-13-6h7"/>
+    <path class="accent" d="M43 47h16v-4l11 8-11 8v-4H43z"/></g>
+  <g transform="translate(0 96)" stroke-width="1.2"><path class="muted" d="M5 8h34"/><rect x="1" y="4" width="8" height="8" rx="1" class="accent"/><rect x="18" y="4" width="8" height="8" rx="1" class="paper"/><rect x="35" y="4" width="8" height="8" rx="1" class="paper"/></g>
+  <g transform="translate(0 120)" stroke-width="1.2"><path class="muted" d="M5 8h34"/><rect x="1" y="4" width="8" height="8" rx="1" class="paper"/><rect x="18" y="4" width="8" height="8" rx="1" class="accent"/><rect x="35" y="4" width="8" height="8" rx="1" class="paper"/></g>
+  <g transform="translate(0 144)" stroke-width="1.2"><path class="muted" d="M5 8h34"/><rect x="1" y="4" width="8" height="8" rx="1" class="paper"/><rect x="18" y="4" width="8" height="8" rx="1" class="paper"/><rect x="35" y="4" width="8" height="8" rx="1" class="accent"/></g>
+</svg>

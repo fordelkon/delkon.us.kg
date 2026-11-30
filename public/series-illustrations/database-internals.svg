@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 80" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round">
+  <style>
+    :root { color: #292824; --paper: #faf8f1; --muted: #5e5b54; --accent: #ff6b35; }
+    @media (prefers-color-scheme: dark) { :root { color: #e6e2d8; --paper: #302e29; --muted: #a7a69b; --accent: #efa479; } }
+    .paper { fill: var(--paper); } .accent { fill: var(--accent); } .muted { stroke: var(--muted); }
+  </style>
+  <view id="stage-1" viewBox="0 96 44 16"/>
+  <view id="stage-2" viewBox="0 120 44 16"/>
+  <view id="stage-3" viewBox="0 144 44 16"/>
+  <view id="stage-4" viewBox="0 168 44 16"/>
+  <view id="stage-5" viewBox="0 192 44 16"/>
+  <g stroke-width="1.8"><path class="paper" d="m17 48 52-23 40 14-51 25z"/><path class="paper" d="m17 40 52-23 40 14-51 25z"/>
+    <path class="paper" d="m17 32 52-23 40 14-51 25z"/>
+    <path class="muted" d="m32 31 31-14m-24 17 11-5m-5 7 10-4m7-8 10-5m-4 8 10-5"/>
+    <path class="accent" d="m66 32 14-6 10 3-14 7z"/><path d="m92 47 10-5m-13 14 13-6"/></g>
+  <g transform="translate(0 96)" stroke-width="1.2"><path class="muted" d="M5 8h34"/><path class="accent" d="m2 7 3-2 3 2v4l-3 2-3-2z"/><path class="paper" d="m10.5 7 3-2 3 2v4l-3 2-3-2z"/><path class="paper" d="m19 7 3-2 3 2v4l-3 2-3-2z"/><path class="paper" d="m27.5 7 3-2 3 2v4l-3 2-3-2z"/><path class="paper" d="m36 7 3-2 3 2v4l-3 2-3-2z"/></g>
+  <g transform="translate(0 120)" stroke-width="1.2"><path class="muted" d="M5 8h34"/><path class="paper" d="m2 7 3-2 3 2v4l-3 2-3-2z"/><path class="accent" d="m10.5 7 3-2 3 2v4l-3 2-3-2z"/><path class="paper" d="m19 7 3-2 3 2v4l-3 2-3-2z"/><path class="paper" d="m27.5 7 3-2 3 2v4l-3 2-3-2z"/><path class="paper" d="m36 7 3-2 3 2v4l-3 2-3-2z"/></g>
+  <g transform="translate(0 144)" stroke-width="1.2"><path class="muted" d="M5 8h34"/><path class="paper" d="m2 7 3-2 3 2v4l-3 2-3-2z"/><path class="paper" d="m10.5 7 3-2 3 2v4l-3 2-3-2z"/><path class="accent" d="m19 7 3-2 3 2v4l-3 2-3-2z"/><path class="paper" d="m27.5 7 3-2 3 2v4l-3 2-3-2z"/><path class="paper" d="m36 7 3-2 3 2v4l-3 2-3-2z"/></g>
+  <g transform="translate(0 168)" stroke-width="1.2"><path class="muted" d="M5 8h34"/><path class="paper" d="m2 7 3-2 3 2v4l-3 2-3-2z"/><path class="paper" d="m10.5 7 3-2 3 2v4l-3 2-3-2z"/><path class="paper" d="m19 7 3-2 3 2v4l-3 2-3-2z"/><path class="accent" d="m27.5 7 3-2 3 2v4l-3 2-3-2z"/><path class="paper" d="m36 7 3-2 3 2v4l-3 2-3-2z"/></g>
+  <g transform="translate(0 192)" stroke-width="1.2"><path class="muted" d="M5 8h34"/><path class="paper" d="m2 7 3-2 3 2v4l-3 2-3-2z"/><path class="paper" d="m10.5 7 3-2 3 2v4l-3 2-3-2z"/><path class="paper" d="m19 7 3-2 3 2v4l-3 2-3-2z"/><path class="paper" d="m27.5 7 3-2 3 2v4l-3 2-3-2z"/><path class="accent" d="m36 7 3-2 3 2v4l-3 2-3-2z"/></g>
+</svg>

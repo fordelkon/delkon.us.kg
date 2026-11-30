@@ -617,6 +617,7 @@ ret
 
 ## 延伸阅读
 
+- [算法题解与思考](/series/algorithm/)按专题收录了树和图遍历、回溯、分治与动态规划题解，可以沿这些专题练习识别递归帧里需要保留和恢复的状态。
 - [Compiler Explorer（Godbolt）](https://gcc.godbolt.org)——在线交互式对比不同优化级别（`-O0`/`-O1`/`-O2`）与 `[[clang::musttail]]` 在 AArch64 与 x86-64 下将递归、尾递归及返回值构造编译出的真实汇编差异。
 - [Algorithms, 4th Edition: Directed Graphs](https://algs4.cs.princeton.edu/42digraph/)——Robert Sedgewick 与 Kevin Wayne 对有向图可达性、三色环检测与逆后序拓扑排序的系统教材与代码实现。
 

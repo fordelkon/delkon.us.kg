@@ -48,7 +48,17 @@ hello
 
 ### HTTP 缓存与 Cookie
 
-`Cache-Control: max-age=60` 允许响应在满足其他条件时保持 60 秒新鲜；`no-cache` 要求复用前验证，并不等于禁止存储；`no-store` 才要求缓存不要存储。过期响应若有 `ETag`，客户端可以发送 `If-None-Match`，服务端在条件满足时返回 `304`，复用已有正文。这种条件请求仍然会产生网络交互，应与完全命中本地缓存区分[^cache]。
+HTTP 缓存先选择与请求匹配的已存响应，再判断它能否直接复用。假设服务器按 `Accept-Language` 返回中文或英文，并在响应中发送 `Vary: Accept-Language`。缓存收到英文请求时，即使已经存有新鲜的中文响应，也需要选择符合请求头的版本。同一个 URL 可以对应多个缓存条目[^cache]。
+
+对于选中的响应，`Cache-Control: max-age=60` 给出 60 秒的新鲜期，缓存依据响应的当前年龄判断是否过期。`no-cache` 允许缓存存储，但每次复用前都要验证。`no-store` 要求缓存不存储该响应。下表假设缓存已有匹配版本，且执行的是条件 `GET`[^cache]。
+
+| 情况 | 发往源站的请求 | 返回给使用者的正文 |
+| --- | --- | --- |
+| 响应仍新鲜，策略允许复用 | 无 | 已存正文 |
+| 响应需验证，`ETag` 仍匹配 | 带 `If-None-Match` 的 `GET`，源站返回 `304` | 已存正文，缓存按规则更新响应字段 |
+| 响应需验证，表示已变更 | 带 `If-None-Match` 的 `GET`，源站处理请求并返回新表示，例如 `200` | 新响应的正文 |
+
+`304` 省下的是响应正文传输，验证仍经过网络。服务内部的对象缓存可以避开一次数据库查询，其命中条件由应用定义。分析延迟时，先定位复用发生在客户端、共享代理还是服务内部。
 
 Cookie 则是 HTTP 层的状态管理：服务端用 `Set-Cookie` 设置，客户端按适用条件在后续请求中发送 `Cookie`，不依赖是否复用了同一条 TCP/TLS 连接。TLS 保护传输，但不能代替 Cookie 的作用域和访问控制；`Secure` 限制安全通道发送，`HttpOnly` 限制脚本读取，都不意味着服务端或 TLS 终止端看不到它[^cookie]。此外，浏览器的**跨域资源共享**（Cross-Origin Resource Sharing，CORS）由浏览器依据响应头限制网页脚本读取跨域响应，旨在约束浏览器同源沙箱，而非链路加密或服务端对非浏览器客户端（如 `curl`）的访问认证。
 
@@ -318,7 +328,7 @@ HTTP 的语义与消息传输版本分别演进；HTTP/1.1 允许流水线但要
 
 [^curl]: 〔工具文档〕[curl 手册：location、http2、head、noproxy](https://curl.se/docs/manpage.html)——重定向跟随、协议协商、HEAD 与显式代理排除选项。
 
-[^cache]: 〔RFC〕[RFC 9111 §4.2、§4.3、§5.2](https://www.rfc-editor.org/rfc/rfc9111.html#section-4.2)——新鲜度、重新验证与 no-cache / no-store 等指令；条件请求语义见 [RFC 9110 §13](https://www.rfc-editor.org/rfc/rfc9110.html#section-13)。
+[^cache]: 〔RFC〕[RFC 9111 §4.1](https://www.rfc-editor.org/rfc/rfc9111.html#section-4.1)规定 `Vary` 匹配，[§4.2–§4.3](https://www.rfc-editor.org/rfc/rfc9111.html#section-4.2)定义新鲜度、验证及 `304` 后的字段更新，[§5.2](https://www.rfc-editor.org/rfc/rfc9111.html#section-5.2)定义缓存指令。[RFC 9110 §13.1.2](https://www.rfc-editor.org/rfc/rfc9110.html#section-13.1.2)定义 `If-None-Match` 的条件请求语义。
 
 [^cookie]: 〔RFC〕[RFC 6265 §4.1、§4.2、§5.4](https://www.rfc-editor.org/rfc/rfc6265.html#section-4.1)——Set-Cookie、Cookie 的作用域和发送条件，以及 Secure、HttpOnly 属性。
 

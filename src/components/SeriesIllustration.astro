@@ -6,7 +6,16 @@ interface Props {
 }
 
 const { series, step, class: className } = Astro.props;
-const illustrated = ["algorithm", "networking", "concurrency"].includes(series);
+
+const illustrated = [
+	"algorithm",
+	"networking",
+	"concurrency",
+	"api-engineering",
+	"database-internals",
+	"caching-systems",
+].includes(series);
+
 const fragment = step === undefined ? "" : `#stage-${step + 1}`;
 ---
 

@@ -194,9 +194,13 @@ int first_tcp_endpoint(const char *host, const char *service,
 
 应用需要按协议判断消息是否收齐。累积读取固定长度字段时，短读继续补齐，提前遇到 EOF 则表示字段不完整。通过 `fcntl` 为套接字开启 `O_NONBLOCK` 进入非阻塞模式后，遇到 `EAGAIN` / `EWOULDBLOCK` 不能空转忙等，而应借助 `poll`、`epoll`（Linux）或 `kqueue`（macOS/BSD）等 I/O 多路复用等待可读或可写事件就绪。
 
+使用 `EPOLLET` 时，在下一次等待通知前，应处理当前能够推进的读写，直到读到 EOF、写完待发数据、遇到终止错误或得到 `EAGAIN` / `EWOULDBLOCK`。如果每轮有处理预算，预算用完时需要自行安排后续处理，避免等一个可能不会到来的新边沿[^epoll]。异步运行时如何处理这个结果，见[就绪通知与完成通知](/posts/concurrency/async-concurrency-task-lifecycle/#io-就绪与完成通知)。
+
 向对端已关闭或复位（`RST`）的 TCP Socket 继续写入时，内核默认发送 `SIGPIPE` 信号终止进程。除了进程级 `signal(SIGPIPE, SIG_IGN)` 把错误转为返回 `-1` 且 `errno == EPIPE`，工程上更细粒度的隔离方式包括：Linux 在单次调用传 `send(..., MSG_NOSIGNAL)`，macOS/BSD 对套接字设置 `setsockopt(..., SOL_SOCKET, SO_NOSIGPIPE, ...)`[^send-man]。
 
 **背压**（backpressure）会沿缓冲传导：对端应用不读，接收窗口可能变为零；本端发送缓冲随后可能耗尽，阻塞写入会等待，非阻塞写入则可能短写或返回 `EAGAIN` / `EWOULDBLOCK`。TCP 必须支持**零窗口探测**（Zero-Window Probing）：即使窗口为零，发送端仍可用一个新字节（若有）或重传来探测，接收端用 ACK 报告当前窗口。这样，即使窗口重新开放的通知丢失，发送方也能发现窗口再次可用[^zero-window]。
+
+TCP 以字节和窗口为单位传递这种压力。进程内的[有界任务通道](/posts/concurrency/message-passing-workers-backpressure/#背压与队列容量)则以消息为单位限制入队。两种情况下，都可以沿生产者、缓冲、消费者的顺序检查压力从哪里传来。
 
 ### 运行一次半关闭：发送结束后继续接收
 
@@ -431,6 +435,8 @@ Linux 可用 `ss -tan state time-wait`。程序中的客户端先关闭写方向
 [^tcb]: 〔RFC〕[RFC 9293 §3.3.1](https://www.rfc-editor.org/rfc/rfc9293.html#section-3.3.1)——TCB 概念及关键连接变量；[§3.10.1](https://www.rfc-editor.org/rfc/rfc9293.html#section-3.10.1)另述处理 `OPEN` 时如何创建和初始化 TCB。
 
 [^zero-window]: 〔RFC〕[RFC 9293 §3.8.6.1](https://www.rfc-editor.org/rfc/rfc9293.html#section-3.8.6.1)——对零窗口的探测，以及接收方确认和通告窗口的行为。
+
+[^epoll]: 〔Linux 手册〕[`epoll(7)`](https://man7.org/linux/man-pages/man7/epoll.7.html)说明边沿触发下的非阻塞 I/O、在收到 `EAGAIN` 后等待下一次事件的做法，以及通过就绪列表避免单个描述符耗尽处理预算。
 
 [^2]: 〔RFC〕[RFC 768: User Datagram Protocol](https://www.rfc-editor.org/rfc/rfc768.html)——UDP 头部与不保证交付、重复保护或顺序的服务。
 
