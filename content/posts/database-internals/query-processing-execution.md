@@ -50,7 +50,9 @@ SQL 描述结果集合（[关系代数语义](/posts/database-internals/relation
 - **阶段 0**（生成初始有序段）：每次读 $B$ 页进内存排好序写出，产出 $\lceil N / B \rceil$ 个初始段（若采用**替换选择**堆排序流式吐出，随机输入可把平均段长拉到约 $2B$ 页）。
 - **阶段 1…k**（多路归并）：留 1 页输出缓冲、$B - 1$ 页各读一路，每趟将段数缩减 $B - 1$ 倍，总趟数及总 I/O（假设最后结果也写回磁盘，每趟完整读写 $N$ 页）为：
 
-$$\text{Passes} = 1 + \left\lceil \log_{B-1}\left(\left\lceil \frac{N}{B} \right\rceil\right) \right\rceil, \qquad \text{I/O Cost} = 2N \cdot \text{Passes}$$
+$$
+\text{Passes} = 1 + \left\lceil \log_{B-1}\left(\left\lceil \frac{N}{B} \right\rceil\right) \right\rceil, \qquad \text{I/O Cost} = 2N \cdot \text{Passes}
+$$
 
 例：表占 $N = 10{,}000$ 页（约 80 MiB），哪怕内存仅 $B = 101$ 页（约 800 KiB），阶段 0 产出 100 段，阶段 1 用 100 路输入直接一趟合完——共 2 趟即 $40{,}000$ 页 I/O[^processing]。
 
@@ -135,7 +137,9 @@ PostgreSQL 用无量纲代价常量把页读与 CPU 累加进同一标尺[^plann
 
 真正击溃优化器的是单列统计下的**独立性假设**[^row-estimates]：
 
-$$\widehat{P}(\text{tenant\_id}=7 \land \text{status}=\text{'pending'}) = 0.01 \times 0.01 = 0.0001 \implies \hat{c} = 10$$
+$$
+\widehat{P}(\text{tenant\_id}=7 \land \text{status}=\text{'pending'}) = 0.01 \times 0.01 = 0.0001 \implies \hat{c} = 10
+$$
 
 实际有 1,000 行同时满足两个条件。若上层用估出的 10 行为内侧索引探测计价，嵌套循环可能显得过于便宜；这种误差会继续传向后续连接[^error-prop]。PostgreSQL 10 引入多列函数依赖和去重统计，12 起可用多列 MCV 记录高频组合。应对照同一个扫描节点改前、改后的估计行数和实际行数。PostgreSQL 18 尚不使用扩展统计估计跨表连接谓词的选择率[^create-statistics][^pg12-mcv]。
 

@@ -45,7 +45,9 @@ tags: ["database", "python", "cpp"]
 - 100% 满页上限：$\lfloor 8152 / 20 \rfloor = 407$ 路分支。
 - 扇出估算：假设随机插入后的内部页平均使用 69.3% 的槽位，则有效扇出 $F \approx 407 \times 0.693 \approx 282$。这个填充率是本例的输入假设；实际值随分裂策略、键分布和装载方式变化。Yao 对随机插入的 2–3 树作过专门分析[^yao]。
 
-$$\text{3 层可寻址叶页} \approx F^2 \approx 79{,}524 \text{ 页}\ (\approx 621.3\text{ MiB}), \quad \text{4 层} \approx F^3 \approx 2.24 \times 10^7 \text{ 页}\ (\approx 171.1\text{ GiB})$$
+$$
+\text{3 层可寻址叶页} \approx F^2 \approx 79{,}524 \text{ 页}\ (\approx 621.3\text{ MiB}), \quad \text{4 层} \approx F^3 \approx 2.24 \times 10^7 \text{ 页}\ (\approx 171.1\text{ GiB})
+$$
 
 相反，**批量加载**（bulk loading）对已排序数据自底向上建树（PostgreSQL 默认 `fillfactor = 90`），无需中途分裂即可把页填到 90% 以上，体积明显小于先建索引再乱序插入[^btree]。
 
@@ -126,11 +128,15 @@ RocksDB `BlockBasedTable` 文件按固定职责切块[^block-format]：
 
 读缺失键时，**布隆过滤器**（Bloom filter）用 $m$ 比特数组与 $k$ 个均匀独立哈希快速否决不可能包含该键的 SSTable[^bloom]。插入 $n$ 个不同键后某位仍为 $0$ 的概率约 $e^{-kn/m}$，缺失键触发假阳性的概率近似为：
 
-$$\varepsilon \approx \left(1 - e^{-kn/m}\right)^k$$
+$$
+\varepsilon \approx \left(1 - e^{-kn/m}\right)^k
+$$
 
 令 $e^{-kn/m} = 1/2$ 取最值，得最优哈希次数 $k^* = \frac{m}{n}\ln 2 \approx 0.693\frac{m}{n}$；由此反解给定误判率 $\varepsilon$ 所需的**每键比特数**：
 
-$$\frac{m}{n} \approx \frac{\ln(1/\varepsilon)}{(\ln 2)^2} \approx 1.44 \log_2\left(\frac{1}{\varepsilon}\right)$$
+$$
+\frac{m}{n} \approx \frac{\ln(1/\varepsilon)}{(\ln 2)^2} \approx 1.44 \log_2\left(\frac{1}{\varepsilon}\right)
+$$
 
 在典型配置 $m/n = 10$ bits/key、$k = 7$ 时，$\varepsilon \approx 0.819\%$（每百万键仅约 1.25 MB 内存即可拦截逾 99% 无效探测）[^bloom]。由于擦除比特会误伤共享比特的其他合法键，经典布隆过滤器不支持删除；好在 SSTable 不可变，且墓碑键同样须加入过滤器以防跳过删除标记让旧值复活。针对前缀查询与内存瓶颈，RocksDB 还支持**前缀布隆过滤器**（Prefix Bloom，支持 `Seek(prefix)` 裁剪）、**分区过滤块**，以及通过线性方程求解在同等误判率下省约 **25%–30%** 空间的 **Ribbon Filter**（约 7 bits/key 逼近 10-bit Bloom 精度）[^bloom][^ribbon]。
 
@@ -173,7 +179,7 @@ flowchart TB
 | 大小分层（Size-Tiered） | $O(L)$ | $O(T \cdot L)$ 段 / 约 $O(1 + \varepsilon T L)$ | $O(T \cdot L)$ 路归并 | 稳态可达 $2\times$；全量合并峰值新旧共存须留足 $\ge 2\times$ 空间 |
 | 页式 B+ 树 | 冷叶改写呈页级放大 | 树高 $O(\log_F N)$ | 定位后单叶链顺序扫 | 前述 69.3% 填充假设下约 $1/0.693 \approx 1.44\times$，无全库双份峰值 |
 
-Leveled 每下推一层要重抄约 $T$ 份下层数据（WA 较高），换来同层不重叠、极紧致空间和最少归并段；Size-Tiered 只在同量级段攒齐时合一次（WA 仅 $O(L)$），却需容忍更多查表段与临时空间翻倍。两者与 B+ 树并非割裂，**$B^\varepsilon$-树**在每个内部节点分配 $B^{1-\varepsilon}$ 空间作消息缓冲：$\varepsilon=1$ 即即时原地更新的 B+ 树，$\varepsilon \to 0$ 则演变为延迟批处理下推的 LSM 树[^bepsilon]。
+Leveled 每下推一层要重抄约 $T$ 份下层数据（WA 较高），换来同层不重叠、极紧致空间和最少归并段；Size-Tiered 等同量级的段攒齐后才合并，写放大为 $O(L)$。代价是读取时可能要查更多段，全量合并时还要为新旧两份数据预留空间。两者与 B+ 树并非割裂，**$B^\varepsilon$-树**在每个内部节点分配 $B^{1-\varepsilon}$ 空间作消息缓冲：$\varepsilon=1$ 即即时原地更新的 B+ 树，$\varepsilon \to 0$ 则演变为延迟批处理下推的 LSM 树[^bepsilon]。
 
 ## 实验：PG 覆盖索引、RocksDB 合并与 Python 放大模拟
 
