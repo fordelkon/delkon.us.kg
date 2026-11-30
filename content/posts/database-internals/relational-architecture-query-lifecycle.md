@@ -46,7 +46,7 @@ $$
 
 数据库靠**键**（key）与**参照完整性**（referential integrity）把唯一性和跨表归属下沉到引擎内部：
 
-- **超键**（superkey）是能唯一标识元组的属性集；**候选键**（candidate key）是不含多余属性的极小超键。设计者从中选定**主键**（primary key），其余候选键以 `UNIQUE` 维护[^algebra][^pg-constraints]。
+- **超键**（superkey）是能唯一标识元组的属性集；**候选键**（candidate key）是不含多余属性的极小超键。设计者从中选定**主键**（primary key），其余候选键应同时保证唯一且非空，例如声明 `UNIQUE NOT NULL`[^algebra][^pg-constraints]。
 - `PRIMARY KEY` 等价于 `UNIQUE` 加 `NOT NULL`。单独声明 `UNIQUE` 时，标准 SQL 与 PostgreSQL 默认把 `NULL` 视作互不相等，允许出现多个 `NULL`；PostgreSQL 15 起可写 `UNIQUE NULLS NOT DISTINCT` 将多个空值视为冲突[^pg-constraints]。
 - **外键**（foreign key）要求子表非空引用列值必须在父表候选键中存在；删改父表键时的联动规则由参照动作裁决[^pg-constraints][^sqlite-fk]：
 
@@ -56,7 +56,7 @@ $$
 | `NO ACTION` | 默认动作；检查时刻仍存在悬空引用则拒绝 | PostgreSQL 声明 `DEFERRABLE` 后可推迟到 `COMMIT` 校验[^pg-constraints] |
 | `CASCADE` | 自动级联删除子行或同步改写子表外键值 | 删除主记录可能静默抹除大批历史关联行 |
 | `SET NULL` | 将子表外键列置为 `NULL` | 要求子表外键列允许为空 |
-| `SET DEFAULT` | 将子表外键列重置为列默认值 | 默认值必须在父表中存在对应行，否则仍报错[^pg-constraints] |
+| `SET DEFAULT` | 将子表外键列重置为列默认值 | 非空的单列默认值仍须匹配父行；在默认的 MATCH SIMPLE 下，可空外键取 NULL 时无需匹配[^pg-constraints] |
 
 ### 物理数据独立性与逻辑数据独立性
 
@@ -119,7 +119,7 @@ SQL 语法把 `SELECT` 写在最前，而逻辑求值却从数据源层层推进
 
 ### 三值逻辑与 NULL 陷阱
 
-`NULL` 表示“未知或缺失”，使布尔判断扩展为**三值逻辑**（three-valued logic，3VL）：`TRUE`、`FALSE` 与 `UNKNOWN`[^pg-logical]。任何普通比较（`=`、`<>`、`<`、`IN`）只要涉及 `NULL` 一律得到 `UNKNOWN`（包括 `NULL = NULL`），测试空值必须使用 `IS NULL` 或空值安全比较 `IS NOT DISTINCT FROM`（SQLite 中写 `IS` / `IS NOT`）[^pg-logical][^sqlite-null]：
+`NULL` 表示未知或缺失。普通标量比较（如 `=`、`<>`、`<`）有一侧为 `NULL` 时得到 `UNKNOWN`。测试空值使用 `IS NULL`，空值安全的相等比较使用 `IS NOT DISTINCT FROM`。成员测试 `IN` 相当于对多个等值比较取 OR：`1 IN (1,NULL)` 为真，`2 IN (1,NULL)` 为未知，`2 IN (1,3)` 为假。`NOT IN` 对这三个结果分别取反，得到假、未知、真[^pg-subquery][^sqlite-null]。
 
 | $A$ | $B$ | $A \text{ AND } B$ | $A \text{ OR } B$ | $\text{NOT } A$ |
 | --- | --- | --- | --- | --- |
@@ -153,14 +153,14 @@ ORDER BY c.id;
 
 - **`ON` 与 `WHERE` 错位**：把 `o.status = 'pending'` 留在 `ON` 中时，客户 8 和 9（`NULL = 'pending'` 为 `UNKNOWN`）在右表无匹配仍被保留补空，返回 `(7, 2, 2)`、`(8, 0, 1)`、`(9, 0, 1)`。若将该条件移到 `WHERE`，第 3 步过滤会把补空行全部丢弃，外连接退化成内连接[^pg-select]。
 - **`COUNT(o.id)` 与 `COUNT(*)` 分歧**：`COUNT(*)` 计入补空行（客户 8、9 各得 `1`），`COUNT(o.id)` 只数非空值（各得 `0`）[^pg-select]。
-- **`NOT IN (NULL)` 静默归零**：若争议单表含 `(1, 8)` 和 `(2, NULL)`，`WHERE c.id NOT IN (SELECT customer_id FROM disputed_orders)` 等价于 `c.id <> 8 AND c.id <> NULL`，后者恒为 `UNKNOWN` 致使全查询返回空集；改用 `NOT EXISTS` 才能安全还原差集[^pg-subquery]。
+- **`NOT IN (NULL)` 静默归零**：若争议单表含 `(1, 8)` 和 `(2, NULL)`，`WHERE c.id NOT IN (SELECT customer_id FROM disputed_orders)` 等价于 `c.id <> 8 AND c.id <> NULL`，客户 8 的合取为假，其他客户的合取为未知，因此没有客户通过 WHERE；改用 `NOT EXISTS` 才能安全还原差集[^pg-subquery]。
 
 ### EXISTS、IN 与 JOIN 的语义边界
 
 | 写法 | 代数对应 | 1:N 关联时的行数行为 | 子查询含 `NULL` 时 |
 | --- | --- | --- | --- |
 | `INNER JOIN` | $R \bowtie S$ | **乘法放大**：左行匹配 $k$ 条右行即输出 $k$ 行 | 两侧 `NULL` 不匹配，直接丢弃 |
-| `IN` / `NOT IN` | 半连接 / 反半连接 | **不放大行数**：命中即保留左行 1 次 | `IN` 忽略 `NULL`；`NOT IN` 遇任一 `NULL` 恒返回空集[^pg-subquery] |
+| `IN` / `NOT IN` | 半连接 / 反半连接 | **不放大行数**：命中即保留左行 1 次 | 匹配非空值时 IN 为真；无匹配且至少有一项比较为未知时，IN 与 NOT IN 都为未知[^pg-subquery] |
 | `EXISTS` / `NOT EXISTS` | 半连接 / 反半连接 | **不放大行数**：首条命中即可短路 | `FALSE` 或 `UNKNOWN` 均视作不成立，`NOT EXISTS` 安全[^pg-subquery] |
 
 ## 视图、约束与访问权限边界
@@ -457,7 +457,7 @@ Python 3.11 之前的版本会回退输出 `IntegrityError`。以 SQLite 3.54.0 
 
 - 关系模型隔离逻辑语义与物理访问路径：底层索引和存储演化不改写逻辑结果，而视图维持逻辑独立性受限于自动可更新条件。
 - SQL 默认采用多重集语义且不承诺隐式顺序：去重靠 `DISTINCT` 或去重集合算子，确定顺序靠带打破并列键的 `ORDER BY`。
-- SQL 逻辑求值顺序（`FROM -> ON -> WHERE -> GROUP BY -> HAVING -> 窗口 -> SELECT -> DISTINCT -> ORDER BY -> LIMIT`）与三值逻辑解释多数语义陷阱：`WHERE`/`ON` 丢弃 `UNKNOWN` 而 `CHECK` 放行 `UNKNOWN`，`NOT IN` 遇 `NULL` 恒为空集。
+- SQL 逻辑求值顺序（`FROM -> ON -> WHERE -> GROUP BY -> HAVING -> 窗口 -> SELECT -> DISTINCT -> ORDER BY -> LIMIT`）与三值逻辑解释多数语义陷阱：`WHERE`/`ON` 丢弃 `UNKNOWN` 而 `CHECK` 放行 `UNKNOWN`，右侧含 NULL 时，作为单独 WHERE 条件的标量 NOT IN 无法筛出任何行。
 - 声明式约束、最小权限 RBAC/视图与参数化分别守住库内不变式、对象授权与输入语法边界，进程模型与按算子计量的 `work_mem` 决定并发内存上限。
 
 下一篇[《数据库内核（二）：ER 建模、函数依赖与规范化》](/posts/database-internals/relational-modeling-normalization/)回到设计起点：如何从业务规则抽取 ER 模型、通过属性闭包求解候选键，并在无损连接与依赖保持之间做出可验证的拆表取舍？
@@ -482,15 +482,15 @@ Python 3.11 之前的版本会回退输出 `IntegrityError`。以 SQLite 3.54.0 
 
 [^pg-logical]: [PostgreSQL 18: Logical Operators](https://www.postgresql.org/docs/18/functions-logical.html)——给出 `AND`、`OR`、`NOT` 在 `TRUE`/`FALSE`/`UNKNOWN` 下的三值逻辑真值表。
 
-[^sqlite-null]: [SQLite: NULL Handling](https://www.sqlite.org/nullhandling.html)——对照标准 SQL 阐述 `NULL` 在比较运算、`DISTINCT`、`GROUP BY` 和集合运算中的等价判定。
+[^sqlite-null]: [SQLite: NULL Handling](https://sqlite.org/nulls.html)——说明 DISTINCT 与 UNION 的去重行为。普通比较和 IN 的三值逻辑见 [SQLite 表达式](https://www.sqlite.org/lang_expr.html#the_in_and_not_in_operators)，分组键中 NULL 的处理见 [SELECT 的聚合规则](https://www.sqlite.org/lang_select.html#resultset)。
 
-[^pg-subquery]: [PostgreSQL 18: Subquery Expressions](https://www.postgresql.org/docs/18/functions-subquery.html)——定义 `EXISTS`/`NOT EXISTS` 与 `IN`/`NOT IN` 的语义及右端含 `NULL` 时 `NOT IN` 返回 `UNKNOWN` 的行为。
+[^pg-subquery]: [PostgreSQL 18: Subquery Expressions](https://www.postgresql.org/docs/18/functions-subquery.html)——定义 `EXISTS`/`NOT EXISTS` 与 `IN`/`NOT IN` 的语义及右端含 NULL 时，匹配与无匹配两种情况下的不同结果。
 
 [^pg-view]: [PostgreSQL 18: CREATE VIEW](https://www.postgresql.org/docs/18/sql-createview.html)——规定视图展开、自动可更新条件、`WITH CHECK OPTION`（`LOCAL`/`CASCADED`）及 `security_invoker` 属性（重写机制另见 [Views and the Rule System](https://www.postgresql.org/docs/18/rules-views.html)）。
 
 [^sqlite-view]: [SQLite: CREATE VIEW](https://www.sqlite.org/lang_createview.html)——说明 SQLite 原生视图只读，需通过 `INSTEAD OF` 触发器实现可更新逻辑。
 
-[^pg-rbac]: [PostgreSQL 18: Privileges](https://www.postgresql.org/docs/18/ddl-priv.html)——定义对象权限模型，配合 [Database Roles](https://www.postgresql.org/docs/18/ddl-roles.html) 与 [Schemas](https://www.postgresql.org/docs/18/ddl-schemas.html) 说明角色继承、模式 `USAGE` 及 PostgreSQL 15 起默认收回 `PUBLIC` 建表权的边界。
+[^pg-rbac]: [PostgreSQL 18: Privileges](https://www.postgresql.org/docs/18/ddl-priv.html)——定义对象权限模型，配合 [Database Roles](https://www.postgresql.org/docs/18/user-manag.html) 与 [Schemas](https://www.postgresql.org/docs/18/ddl-schemas.html) 说明角色继承、模式 `USAGE` 及 PostgreSQL 15 起默认收回 `PUBLIC` 建表权的边界。
 
 [^pg-prepare]: [PostgreSQL 18: PREPARE](https://www.postgresql.org/docs/18/sql-prepare.html)——说明预处理语句将 SQL 编译与参数绑定解耦；协议层 `Parse`/`Bind`/`Execute` 流程见 [Extended Query Message Flow](https://www.postgresql.org/docs/18/protocol-flow.html)。
 

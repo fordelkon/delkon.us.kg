@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import type { APIContext, InferGetStaticPropsType } from "astro";
 import satori, { type SatoriOptions } from "satori";
 import sharp from "sharp";
@@ -22,6 +23,13 @@ const ogOptions: SatoriOptions = {
 			style: "normal",
 			weight: 700,
 		},
+		{
+			// Build-time fallback for Chinese titles; the reader never downloads this font.
+			data: readFileSync("src/assets/zcool-xiaowei.woff"),
+			name: "ZCOOL XiaoWei",
+			style: "normal",
+			weight: 400,
+		},
 	],
 	height: 630,
 	width: 1200,
@@ -38,7 +46,6 @@ export async function GET(context: APIContext<Props>) {
 	if (!pngBuffer) {
 		console.info(`Generating new OG image for: ${title}`);
 
-		// Format in explicit English ASCII because Satori renders with Latin-only Roboto Mono.
 		const postDate = new Intl.DateTimeFormat("en-GB", {
 			day: "numeric",
 			month: "long",

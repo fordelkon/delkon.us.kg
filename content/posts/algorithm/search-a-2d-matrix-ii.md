@@ -83,6 +83,6 @@ public:
 
 每步利用单调边界成批排除不可能候选的思维，与[《盛最多水的容器：短板内移与候选排除》](/posts/algorithm/container-with-most-water/)完全一致；若矩阵进一步满足全局行主序升序，则应回到[《搜索二维矩阵：行主序映射与一维二分》](/posts/algorithm/search-a-2d-matrix/)获取对数级 $O(\log(m \cdot n))$ 查找。
 
-[^bird-saddleback]: [Richard Bird (2006): _Improving Saddleback Search: A Lesson in Algorithm Design_](https://www.cs.ox.ac.uk/publications/publication2391-abstract.html)（*Mathematics of Program Construction*, LNCS 4014）——系统分析行列有序矩阵上的鞍点搜索（saddleback search）不变式与 $O(m + n)$ 复杂度界。
+[^bird-saddleback]: [Richard Bird (2006): _Improving Saddleback Search: A Lesson in Algorithm Design_](https://www.cs.ox.ac.uk/publications/publication2664-abstract.html)（*Mathematics of Program Construction*, LNCS 4014）——系统分析行列有序矩阵上的鞍点搜索（saddleback search）不变式与 $O(m + n)$ 复杂度界。
 
 [^cpp-vector]: [cppreference：`std::vector`](https://en.cppreference.com/w/cpp/container/vector.html)——连续存储容器，通过 `operator[]` 提供常数时间随机访问。

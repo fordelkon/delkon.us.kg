@@ -95,7 +95,7 @@ public:
 
 当目标从“排除重复字符求**最长**子串”切换为“必须覆盖目标串 `t` 全部频次求**最短**子串”时，左右指针的扩张与收缩职责恰好对调，见[《最小覆盖子串：计数判断覆盖与双指针收缩》](/posts/algorithm/minimum-window-substring/)。
 
-[^py-dict]: [Python 文档：Mapping Types — `dict`](https://docs.python.org/3/library/stdtypes.html#mapping-types-dict)——哈希映射支持均摊 $O(1)$ 键查找与写入，且不限定字符集为 ASCII。
+[^py-dict]: [Python 文档：Mapping Types — `dict`](https://docs.python.org/3/library/stdtypes.html#typesmapping)——哈希映射支持均摊 $O(1)$ 键查找与写入，且不限定字符集为 ASCII。
 
 [^cpp-array]: [cppreference：`std::array`](https://en.cppreference.com/w/cpp/container/array.html)——编译期定长数组，按字符编码直接寻址实现 $O(1)$ 查表。
 

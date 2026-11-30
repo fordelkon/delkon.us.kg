@@ -506,7 +506,7 @@ Rust/C++ 则允许程序显式使用弱内存序。一个便于使用的充分�
 
 [^15]: [C++ 标准草案：thread members](https://eel.is/c++draft/thread.thread.member)——被等待线程完成与对应成功 join 返回之间的同步。
 
-[^16]: [Go 内存模型：Synchronization](https://go.dev/ref/mem#sync)——goroutine 退出本身不提供同步、通道发送到对应接收完成的同步，以及 Once 初始化完成到调用返回的顺序。
+[^16]: [Go 内存模型：Synchronization](https://go.dev/ref/mem#synchronization)——goroutine 退出本身不提供同步、通道发送到对应接收完成的同步，以及 Once 初始化完成到调用返回的顺序。
 
 [^17]: [C++ 标准草案：barrier](https://eel.is/c++draft/thread.barrier.class)——阶段完成步骤的结束 strongly happens-before 由该步骤解除阻塞的调用返回；此保证不排列阶段内部访问。
 

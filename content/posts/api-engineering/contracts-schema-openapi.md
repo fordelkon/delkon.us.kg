@@ -27,7 +27,7 @@ flowchart TB
 
 如果先写这份文档再实现服务，就是**契约先行**（contract-first）：客户端可以先根据 `412` 设计冲突提示。反过来，从处理函数和注解生成文档，是**代码先行**（code-first）：可在 CI 重新生成并审查差异。两种做法都要说明哪份是源文件；两种做法也都不能仅凭「文档已生成」证明服务真的会保留先提交的改动。
 
-下面摘出 OpenAPI 3.1 文档中最有用的两处，不是一份可独立部署的描述文件。第一处是 `paths` 下备注资源的写操作：接受 JSON，需要 `If-Match`，返回 `204` 就没有响应体。旧标签得到 `412`，错误正文沿用前一篇的 `application/problem+json`[^problem]。
+下面摘出 OpenAPI 3.1 文档中最有用的两处，不是一份可独立部署的描述文件。第一处是 `paths` 下备注资源的写操作：接受 JSON，需要 `If-Match`，返回 `204` 就没有响应体。旧标签得到 `412`，错误正文沿用前一篇的 `application/problem+json`。本接口承诺错误包含 `type`、`title` 和值为 412 的 `status`；这些必填项由服务自己约定。下面只列成功与标签过期两种响应[^problem]。
 
 ```yaml
 put:
@@ -43,7 +43,17 @@ put:
         schema: { $ref: '#/components/schemas/Note' }
   responses:
     '204': { description: Note replaced }
-    '412': { description: The supplied tag is stale }
+    '412':
+      description: The supplied tag is stale
+      content:
+        application/problem+json:
+          schema:
+            type: object
+            required: [type, title, status]
+            properties:
+              type: { type: string, format: uri-reference }
+              title: { type: string }
+              status: { type: integer, const: 412 }
 ```
 
 第二处是上面引用的 `components.schemas.Note`。注意 `required` 里只有一个字段名。

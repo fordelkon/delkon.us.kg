@@ -33,7 +33,12 @@ tags: ["api", "database"]
 下面是句柄查找之后的判断，只比较本例允许的参数。`now` 是服务端的时钟；实际收到不存在、过期或不匹配的句柄，统一返回 `400` 并提示重新开始查询。客户端可以把页大小从 2 改到 1，因为它不属于这里的查询身份。
 
 ```python
-identity = ("shop-A", "reader-7", "state=paid", "-created_at,-id")
+def query_identity(shop, reader, state, order, fields):
+    # Field projection is a set; sort order is a sequence.
+    return shop, reader, state, order, tuple(sorted(set(fields)))
+
+args = ("shop-A", "reader-7", "state=paid", "-created_at,-id")
+identity = query_identity(*args, ["id", "total_cents"])
 saved = {"identity": identity, "edge": (20, 3), "expires": 120}
 
 def resume(query, now):
@@ -42,8 +47,12 @@ def resume(query, now):
     return 200, saved["edge"]
 
 assert resume(identity, 119) == (200, (20, 3))
-assert resume((*identity[:2], "state=shipped", identity[3]), 119)[0] == 400
-assert resume((*identity[:3], "+created_at,+id"), 119)[0] == 400
+assert resume(query_identity(*args, ["total_cents", "id"]), 119) == (200, (20, 3))
+assert resume(query_identity(*args, ["id"]), 119)[0] == 400
+assert resume(query_identity(args[0], args[1], "state=shipped", args[3],
+                             ["id", "total_cents"]), 119)[0] == 400
+assert resume(query_identity(*args[:3], "+created_at,+id",
+                             ["id", "total_cents"]), 119)[0] == 400
 assert resume(identity, 120)[0] == 400
 ```
 

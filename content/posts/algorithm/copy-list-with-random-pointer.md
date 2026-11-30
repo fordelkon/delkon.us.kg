@@ -106,7 +106,7 @@ public:
 
 [^python-hash]: [Python 文档：`object.__hash__`](https://docs.python.org/3/reference/datamodel.html#object.__hash__)——说明用户自定义类默认提供基于对象身份的相等性与哈希实现；若仅重写 `__eq__` 而未定义 `__hash__`，实例将变为不可哈希。
 
-[^python-dict]: [Python 文档：字典映射类型](https://docs.python.org/3/library/stdtypes.html#mapping-types-dict)——说明 `d[key]` 在键缺失时抛出 `KeyError`，而 `get(key)` 默认返回 `None`。
+[^python-dict]: [Python 文档：字典映射类型](https://docs.python.org/3/library/stdtypes.html#typesmapping)——说明 `d[key]` 在键缺失时抛出 `KeyError`，而 `get(key)` 默认返回 `None`。
 
 [^cpp-new]: [C++ 工作草案：单对象分配函数](https://eel.is/c++draft/new.delete.single)——说明默认分配函数在内存分配失败时抛出 `std::bad_alloc` 异常。
 

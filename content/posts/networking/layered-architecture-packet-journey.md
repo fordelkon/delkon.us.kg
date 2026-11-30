@@ -45,7 +45,8 @@ tags: ["networking"]
 | --- | --- | --- |
 | 应用层 | 消息（Message），例如 HTTP 请求或 DNS 查询 | HTTP 方法、路径、Host、状态码；DNS 事务 ID |
 | TLS（使用时） | 记录（Record） | 记录类型与长度，受保护的载荷 |
-| 传输层 | **报文段**（Segment，TCP）或**数据报**（Datagram，UDP） | 源端口、目的端口、序号、确认号、校验和 |
+| 传输层 · TCP | **报文段**（Segment） | 源端口、目的端口、序号、确认号、标志位、校验和 |
+| 传输层 · UDP | **数据报**（Datagram） | 源端口、目的端口、长度、校验和（[RFC 768](https://www.rfc-editor.org/rfc/rfc768.html)） |
 | 网络层 | **IP 数据报**（Packet / Datagram） | 源 IP、目的 IP、协议号（IPv4 `Protocol` / IPv6 `Next Header`）、**生存时间**（Time to Live，TTL）/ **跳数限制**（Hop Limit） |
 | 链路层 | **帧**（Frame） | 源 MAC、目的 MAC、**以太网类型**（EtherType）、**帧校验序列**（Frame Check Sequence，FCS） |
 

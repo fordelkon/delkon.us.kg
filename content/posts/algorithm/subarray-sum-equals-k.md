@@ -91,7 +91,7 @@ public:
 
 [《路径总和 III：树上前缀和与回溯状态恢复》](/posts/algorithm/path-sum-iii/)也用前缀差统计路径，但表中频次的生命周期不同：数组扫描保留全部历史前缀，每个历史位置都可以成为后续子数组的起点；树上只能保留当前 DFS 路径的活跃祖先前缀，离开子树时必须回退当前前缀的频次，避免把另一分支的节点误当成祖先。
 
-[^python-dict]: [Python 文档：字典映射类型](https://docs.python.org/3/library/stdtypes.html#mapping-types-dict)——说明 `get(key, default)` 在键缺失时返回指定的默认值。
+[^python-dict]: [Python 文档：字典映射类型](https://docs.python.org/3/library/stdtypes.html#typesmapping)——说明 `get(key, default)` 在键缺失时返回指定的默认值。
 
 [^python-dict-complexity]: [Python Wiki：TimeComplexity](https://wiki.python.org/moin/TimeComplexity)——汇总当前 CPython 的复杂度：字典查找平均常数时间，写入还需平摊扩容成本，极端冲突时单次操作可达线性时间；这不是 Python 语言规范的跨实现保证。
 

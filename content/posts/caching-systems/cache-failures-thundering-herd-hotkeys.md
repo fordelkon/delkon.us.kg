@@ -75,8 +75,10 @@ async def trial(merge):
     assert first.cancelled() and price == 79 and not flights
     return calls, price
 
-for merge in (False, True):
-    print(merge, asyncio.run(trial(merge)))
+for merge, expected_calls in ((False, 2), (True, 1)):
+    result = asyncio.run(trial(merge))
+    assert result == (expected_calls, 79)
+    print(merge, result)
 ```
 
 本地运行分别得到 `False (2, 79)`、`True (1, 79)`。断言检查的不只是调用次数：第一位确实取消，第二位确实拿到价格。这里假设有等待者时源站可以及时响应；真实 I/O 也必须服从加载期限。若所有人都离开，可以按预算决定继续预热还是取消；不能因为给等待者设了期限，就让失去所有等待者的任务永久占住连接。更多边界见[调用方取消与任务收束](/posts/concurrency/async-concurrency-task-lifecycle/)。

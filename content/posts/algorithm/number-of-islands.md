@@ -37,7 +37,7 @@ from collections import deque
 class Solution:
     def numIslands(self, grid: list[list[str]]) -> int:
         # Time complexity: O(m * n)
-        # Space complexity: O(min(m, n)) auxiliary space for BFS queue
+        # Space complexity: O(m * n) worst-case auxiliary space for BFS queue
         rows, cols = len(grid), len(grid[0])
         islands = 0
 
@@ -75,7 +75,7 @@ class Solution {
 public:
     int numIslands(std::vector<std::vector<char>>& grid) const {
         // Time complexity: O(m * n)
-        // Space complexity: O(min(m, n)) auxiliary space for BFS queue
+        // Space complexity: O(m * n) worst-case auxiliary space for BFS queue
         const int rows = static_cast<int>(grid.size());
         const int cols = static_cast<int>(grid[0].size());
         constexpr std::array<std::pair<int, int>, 4> kDirs = {
@@ -122,11 +122,11 @@ public:
 
 每个单元格在外层双重循环中被检查一次，且每块陆地至多入队一次、检查 4 个邻居一次，因此总时间复杂度为 $O(m \cdot n)$。
 
-在空间上，原地淹没省去了 $O(m \cdot n)$ 的独立访问矩阵，峰值辅助空间取决于队列中同时驻留的前沿节点数。在全为 `'1'` 的矩形网格上，BFS 波前沿对角线推进，单层前沿宽度至多为 $\min(m, n) + 1$，因此迭代 BFS 的峰值辅助空间为 $O(\min(m, n))$——这比递归或显式栈 DFS 最坏 $O(m \cdot n)$ 的路径深度空间更省内存。
+原地淹没省去了独立的访问矩阵。队列保存当前距离层尚未处理的格子和已经发现的下一层格子；每格至多入队一次，因此一般网格的峰值辅助空间上界为 $O(mn)$。全陆地矩形从左上角出发时，等距层沿对角线排列，宽度为 $O(\min(m,n))$。水域会改变最短路径：在方阵中布置水平、垂直交替且长度逐级减半的等长分叉通道，同一距离层可以聚集与网格面积同阶的叶子。因而全陆地的界不能推广到任意岛形。
 
 | 方案 | 时间复杂度 | 辅助空间（原地修改） | 栈溢出风险 | 适用场景 |
 | :--- | :--------- | :------------------- | :--------- | :------- |
-| 迭代 BFS（本文） | $O(m \cdot n)$ | $O(\min(m, n))$ | 无 | 静态网格连通块计数，内存最稳健 |
+| 迭代 BFS（本文） | $O(m \cdot n)$ | 最坏 $O(m \cdot n)$ | 无 | 静态网格连通块计数，队列开销取决于前沿宽度 |
 | 递归 DFS | $O(m \cdot n)$ | $O(m \cdot n)$ | 大网格蛇形路径可能爆栈 | 小规模网格或代码追求极简 |
 | 并查集（Union-Find） | $O(m \cdot n \cdot \alpha(m \cdot n))$ | $O(m \cdot n)$ | 无 | 需要支持动态加陆地查询（如 LeetCode 305） |
 

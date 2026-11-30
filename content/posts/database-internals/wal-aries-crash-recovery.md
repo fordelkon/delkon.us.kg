@@ -57,7 +57,7 @@ flowchart TB
 
 并发提交若各自独占 `fsync`，随机磁盘延迟会压垮吞吐。内核在共享内存开辟循环 **WAL 缓冲环**（`wal_buffers`），允许多个后端先拷入日志，再由刷新领导者以单次 `fsync`/`fdatasync` 将缓冲环尾端前的多个并发提交一并落盘——即**组提交**（Group Commit，可用 `commit_delay` 与 `commit_siblings` 微调批量窗口）[^2][^7]。
 
-工程上必须分清三个持久化边界[^7][^8]：第一，`synchronous_commit = off` 只是不等日志刷盘就提早答复，会丢失近期少数提交但**绝不破坏 WAL 先写顺序**；而 `fsync = off` 会放弃刷盘序，断电直接损坏数据页[^7][^8]。第二，`fdatasync` 跳过非必要文件元数据通常比 `fsync` 更快，`O_DIRECT` 可绕过 OS 页缓存。第三，若底层磁盘或 RAID 卡启用了无断电保护电容（BBU）的易失性写回缓存，向操作系统谎报“已落盘”，真断电照样撕裂提交，应以 `pg_test_fsync` 核查真实同步路径[^8]。
+工程上必须分清三个持久化边界[^7][^8]：第一，`synchronous_commit = off` 只是不等日志刷盘就提早答复，会丢失近期少数提交但**绝不破坏 WAL 先写顺序**；而 `fsync = off` 会放弃刷盘序，系统故障或断电可能造成不可恢复的数据损坏[^7][^8]。第二，`fdatasync` 跳过非必要文件元数据通常比 `fsync` 更快，`O_DIRECT` 可绕过 OS 页缓存。第三，若底层磁盘或 RAID 卡启用了无断电保护电容（BBU）的易失性写回缓存，向操作系统谎报“已落盘”，已确认的写入仍可能在断电时丢失。核对控制器缓存策略、设备断电保护和厂商耐久性保证，必要时在可销毁环境做断电恢复演练。[pg_test_fsync](https://www.postgresql.org/docs/18/pgtestfsync.html) 比较几种同步方法的耗时，不能检测设备是否虚报已落盘[^8]。
 
 ## 模糊检查点与页撕裂防护
 
@@ -252,7 +252,9 @@ pg_ctl -D "$lab/restored" -m fast -w stop
 PostgreSQL 18.6 实测中，`pg_verifybackup` 报告 `backup successfully verified`，日志确认停在 `orders_checked`，查询返回 `acknowledged` 与 `before-mistake`。读者还可对保留目录里的 WAL 段执行 `pg_waldump` 观察具体的资源管理器操作与检查点后首个修改携带的全页写（FPI）统计（确认两个实例均已停止后再清理 `$lab`）[^20]：
 
 ```bash frame="code"
-pg_waldump -p "$lab/restored/pg_wal" --stats=record
+seg=$(find "$lab/archive" -type f -name '00000001????????????????' | sort | tail -n 1)
+[ -n "$seg" ] || { echo "No archived WAL segment found" >&2; exit 1; }
+pg_waldump -p "$lab/archive" --stats=record "${seg##*/}"
 ```
 
 ### 实验三：Python ARIES 三阶段恢复与撤销中崩溃模拟

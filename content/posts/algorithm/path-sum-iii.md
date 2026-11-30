@@ -129,7 +129,7 @@ public:
 
 [^py-arguments]: [Python 文档：定义函数](https://docs.python.org/3/tutorial/controlflow.html#defining-functions)——说明实参以对象引用的值传递，形参绑定于被调用函数的局部符号表；这与复制整个对象不同。
 
-[^py-dict]: [Python 文档：映射类型 `dict`](https://docs.python.org/3/library/stdtypes.html#mapping-types-dict)——说明 `get(key, default)` 在缺失时返回默认值，以及 `del d[key]` 的删除语义。
+[^py-dict]: [Python 文档：映射类型 `dict`](https://docs.python.org/3/library/stdtypes.html#typesmapping)——说明 `get(key, default)` 在缺失时返回默认值，以及 `del d[key]` 的删除语义。
 
 [^py-complexity]: [Python Wiki：TimeComplexity](https://wiki.python.org/moin/TimeComplexity)——说明 Python `dict` 查找与写入操作的平均时间复杂度为 $O(1)$。
 

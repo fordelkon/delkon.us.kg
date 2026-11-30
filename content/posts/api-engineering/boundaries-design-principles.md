@@ -17,10 +17,10 @@ tags: ["api", "networking", "go"]
 
 ```mermaid mobile-direction="TB" title="订单表怎样映射成一个资源" description="客户端只提交币种、商品和数量；服务端取价并把订单和明细映射为公开视图。内部主键与状态编码不进入响应。"
 flowchart LR
- input["创建请求<br/>currency, sku, quantity"] --> service["订单服务<br/>校验数量、查价、换算状态"]
- orders[("orders<br/>internal_id, status_code")] --> service
- items[("order_items<br/>order_internal_id, unit_price_cents")] --> service
- service --> view["订单表述<br/>id, status, total_cents, items"]
+ input["创建请求<br/>currency, sku<br/>quantity"] --> service["订单服务<br/>校验数量、查价、换算状态"]
+ orders[("orders<br/>internal_id<br/>status_code")] --> service
+ items[("order_items<br/>order_internal_id<br/>unit_price_cents")] --> service
+ service --> view["订单表述<br/>id, status<br/>total_cents, items"]
  class service actor
  class orders,items resource
  class view result

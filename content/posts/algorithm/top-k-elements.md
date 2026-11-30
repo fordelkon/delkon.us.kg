@@ -32,11 +32,11 @@ Hot 100 中有两道经典的 Top-K 问题：
 
 引入荷兰国旗式**三路划分**（3-way partition，即把区间分成 `< pivot`、`== pivot`、`> pivot` 三段，与[《颜色分类：荷兰国旗三路划分》](/posts/algorithm/sort-colors/)同构）就能彻底免疫重复元素退化：如果 `target` 恰好落在中间的 `== pivot` 区间内，直接返回 `pivot`，否则只向左侧或右侧递归。
 
-## 路径三：频次桶排序（LC 347 确定性线性时间）
+## 路径三：频次桶与哈希计数（LC 347）
 
 在 LC 347 中，先用哈希表统计每个元素的出现次数 $f_x$。由于任何元素的出现次数必然满足 $1 \le f_x \le n$，频次的值域天然被限制在 $[1, n]$ 之间！
 
-建立长度为 $n + 1$ 的桶数组 `buckets`，把频次为 $f$ 的元素放进 `buckets[f]`，最后从下标 `n` 倒序向下收集，凑够 $k$ 个元素即止。整个过程无需任何比较排序或堆调整，时间与空间均为确定性的 $O(n)$。
+建立长度为 $n+1$ 的桶数组，把频次为 $f$ 的元素放入 `buckets[f]`，从高频向下收集前 $k$ 项。建桶和扫描总共用 $O(n)$ 时间；此前的 `Counter(nums)` 依赖字典查找，两阶段合计在平均散列条件下耗时 $O(n)$，辅助空间为 $O(n)$。若按大小为 $U$ 的整数值域直接寻址计数，可得到确定性的 $O(n+U)$ 时间和空间。
 
 ## Python：三路快速选择（LC 215）与频次桶（LC 347）
 
@@ -76,7 +76,7 @@ class Solution:
         return -1
 
     def topKFrequent(self, nums: list[int], k: int) -> list[int]:
-        # LeetCode 347 — Deterministic O(n) time, O(n) auxiliary space (bucket sort by frequency)
+        # LeetCode 347 — O(n) time under average-case hashing, O(n) auxiliary space (bucket sort by frequency)
         counts = Counter(nums)
         buckets: list[list[int]] = [[] for _ in range(len(nums) + 1)]
         for val, freq in counts.items():
@@ -118,7 +118,7 @@ public:
         return min_heap.top();
     }
 
-    // LeetCode 347 — Time: O(n + m log k), Auxiliary space: O(m + k), where m is unique count
+    // LeetCode 347 — Average-hash time: O(n + m log(k + 1)); O(n + k) space including reserved buckets
     std::vector<int> topKFrequent(const std::vector<int>& nums, int k) const {
         std::unordered_map<int, int> counts;
         counts.reserve(nums.size());
@@ -152,9 +152,9 @@ public:
 
 | 方法 | 时间复杂度 | 辅助空间 | 抗重复元素退化 | 是否支持在线数据流 |
 | :--- | :--------- | :------- | :------------- | :----------------- |
-| 容量为 $k$ 的小顶堆 | $O(n \log k)$ | $O(k)$（LC 347 另加 $O(m)$ 计数） | 完全免疫 | 是 |
+| 容量为 $k$ 的小顶堆 | LC 215 为 $O(n\log(k+1))$；LC 347 平均为 $O(n+m\log(k+1))$ | LC 215 为 $O(k)$；本文 LC 347 按输入长度预留哈希桶，为 $O(n+k)$ | 重复值不影响堆高 | LC 215 可在线维护；LC 347 先计数 |
 | 三路快速选择（迭代） | 期望 $O(n)$ | $O(1)$（原地重排输入） | 三路划分免疫 | 否（需全量内存随机访问） |
-| 频次桶排序（LC 347） | 确定性 $O(n)$ | $O(n)$ | 完全免疫 | 否（需先统计全部频次） |
+| 频次桶排序（LC 347） | 平均散列条件下 $O(n)$ | $O(n)$ | 完全免疫 | 否（需先统计全部频次） |
 
 当在线流式需求从“保留最大的 $k$ 个元素”升级为“随时查询整个数据流的中位数（动态 $k = n / 2$）”时，单个小顶堆不再够用，需要大顶堆与小顶堆对顶协作，见[《数据流的中位数：用对顶堆维护左右两半》](/posts/algorithm/find-median-from-data-stream/)。
 

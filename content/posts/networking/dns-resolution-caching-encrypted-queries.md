@@ -172,7 +172,7 @@ DNS 返回多个地址后，怎样选连接是下一阶段的问题。**Happy Ey
 
 ### DNSSEC 验证数据，不隐藏查询
 
-普通 DNS 报文没有内建的传输保密。递归解析器在接受 UDP 应答前要核对地址、端口、事务 ID 和问题段等字段；事务 ID 相同不代表应答有效[^response-match]。**域名系统安全扩展**（DNS Security Extensions，DNSSEC）增加数据来源认证、完整性保护和经过认证的不存在证明，使验证者能够沿信任链检查签名；它不加密名字或答案[^dnssec]。其中，否定存在证明可使用明文相邻区间记录 `NSEC` 或加盐哈希后的 `NSEC3`（RFC 5155）；前者按字典序串起相邻域名，容易被批量枚举出整个区域中的全部域名，而 `NSEC3` 通过哈希遮盖原始名字、缓解区域遍历，仍能密码学地证明请求的名字不存在[^nsec3]。
+普通 DNS 报文没有内建的传输保密。递归解析器在接受 UDP 应答前要核对地址、端口、事务 ID 和问题段等字段；事务 ID 相同不代表应答有效[^response-match]。**域名系统安全扩展**（DNS Security Extensions，DNSSEC）增加数据来源认证、完整性保护和经过认证的不存在证明，使验证者能够沿信任链检查签名；它不加密名字或答案[^dnssec]。其中，否定存在证明可使用明文相邻区间记录 `NSEC` 或对域名做哈希的 `NSEC3`（RFC 5155）；前者按字典序串起相邻域名，容易被批量枚举出整个区域中的全部域名，而 `NSEC3` 通过哈希遮盖原始名字、缓解区域遍历，仍能提供经过认证的否定应答。若区域确需使用 NSEC3，RFC 9276 要求额外迭代次数设为 0，并建议使用空盐；字典中的候选名字仍可被离线猜测[^nsec3]。
 
 客户端若把验证交给递归解析器，还需要信任该解析器及与它之间的通信。`dig +dnssec` 只是置位 `DO`（DNSSEC OK）以请求相关 DNSSEC 数据，本身不等于完成独立验证；`AD`（Authentic Data）是解析器对数据验证结果的声明，不能信任来自未经保护通道的任意一个 `AD` 标志[^dnssec-tools]。
 
@@ -304,7 +304,7 @@ DNS 的输出是带类型、状态与缓存条件的记录，不只是一个 IP�
 
 [^mdns]: 〔RFC〕[RFC 6762 §3](https://www.rfc-editor.org/rfc/rfc6762.html#section-3)——`.local` 域名的链路局部作用域与多播地址、端口（`224.0.0.251` / `ff02::fb` UDP `5353`）。
 
-[^nsec3]: 〔RFC〕[RFC 5155 §1、§3](https://www.rfc-editor.org/rfc/rfc5155.html#section-1)——NSEC3 以加盐哈希实现经过认证的不存在证明，降低区域遍历暴露全部域名的风险。
+[^nsec3]: 〔RFC〕[RFC 5155 §1、§3](https://www.rfc-editor.org/rfc/rfc5155.html#section-1)说明 NSEC3 的否定证明与参数格式。[RFC 9276 §3.1](https://www.rfc-editor.org/rfc/rfc9276.html#section-3.1) 给出发布区域时的迭代次数和盐值建议。
 
 [^ddr]: 〔RFC〕[RFC 9462 §3](https://www.rfc-editor.org/rfc/rfc9462.html#section-3)——DDR 通过 `SVCB` 记录从现有解析器发现对应的加密 DNS 配置。
 

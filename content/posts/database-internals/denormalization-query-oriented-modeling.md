@@ -15,7 +15,7 @@ tags: ["database", "python"]
 
 在[《数据库内核（二）：关系建模与规范化》](/posts/database-internals/relational-modeling-normalization/#从第一范式到第四范式)中，规范化表围绕[业务实体与函数依赖](/posts/database-internals/relational-modeling-normalization/#从业务规则建立-er-模型)设计，目标是消除插入、更新与删除异常——每条交易事实只在一个地方写一次。写模型解决的是**维护一致性**，却不一定契合报表高频查询的访问粒度：运营看板要的是 `(tenant, day)` 一行，而不是上万条明细。
 
-**读模型**（read model）就是专为特定高频读法预塑的数据形状。它可以只是同一个 PostgreSQL 实例里的另一张汇总表或物化视图，不必一上来就拆分物理数据库或微服务。落地前必须先把口径写到能逐分核对的程度：订单以创建日还是付款日入账、总额是否扣除退款、不同币种能否直接相加（本文固定单一币种、以整数分存储、每笔订单具有不可变入账日）。
+**读模型**（read model）就是专为特定高频读法预塑的数据形状。它可以只是同一个 PostgreSQL 实例里的另一张汇总表或物化视图，不必一上来就拆分物理数据库或微服务。落地前必须先把口径写到能逐分核对的程度：订单以创建日还是付款日入账、总额是否扣除退款、不同币种能否直接相加（本文固定单一币种、以整数分存储、每笔订单的租户和入账日固定）。
 
 设计表结构时，还要划清两类常被混淆的列：
 
@@ -71,7 +71,7 @@ flowchart TB
 | 多表 `JOIN` 投影 | 受连接扇出比例放大 | 基表修改 1 行若匹配对表 $m$ 行，增量流会放大出 $m$ 条变更集 |
 
 :::warning[为什么 DELETE 场景会让 MIN/MAX 增量维护失效]
-对 `SUM` 来说，删掉一笔 100 分的订单只需把汇总减 100；对 `MAX` 来说，如果删掉的恰好是目前最大值 `9900`，增量维护引擎手里没有保存全部历史候选值，要么回退扫描原组全量行（或查原表有序索引），要么额外维护一套等价明细的辅助结构[^pgivm]。
+对 `SUM` 来说，删掉一笔 100 分的订单时把汇总减 100，同时把分桶内的存活订单数减一。最后一笔被删除时，该桶从分组结果中消失；仍有零金额订单的桶必须保留；对 `MAX` 来说，如果删掉的恰好是目前最大值 `9900`，增量维护引擎手里没有保存全部历史候选值，要么回退扫描原组全量行（或查原表有序索引），要么额外维护一套等价明细的辅助结构[^pgivm]。
 :::
 
 在 PostgreSQL 生态中，`pg_ivm` 扩展通过触发器实现同步即时增量维护（`CREATE INCREMENTAL MATERIALIZED VIEW`）：源事务提交的瞬间视图同步更新完毕，彻底消除了读延迟[^pgivm]。但工程权衡非常犀利：**同步 IVM 把原来读路径的计算代价转移到了写事务路径的锁竞争上**——如果多个并发线程同时往 `tenant=1` 插入订单，它们全都要在同一个 OLTP 事务里抢同一行汇总记录的排他行锁，写吞吐会急剧串行化。
@@ -80,7 +80,7 @@ flowchart TB
 
 面对「头部大租户每秒数千笔写入、看板又要汇总当天总额」的冲突，无论是同步汇总还是单个汇总行异步投影，单行排他锁都会成为写入瓶颈。工程解法是**写热点分桶**（write-hotspot sharded summary buckets）：把主键从 `(tenant, day)` 拆成 `(tenant, day, bucket)`，其中 `bucket = order_id % K`（例如 $K = 16$ 或 $64$）。
 
-写入或投影更正时只锁并更新对应 `bucket` 的那一行，行锁争用立刻降为原来的 $1/K$；运营看板查询 `(tenant=1, day='2027-01-01')` 时，只需对这 $K$ 行预聚合桶做一次微型求和：
+写入或投影更正时只锁并更新对应 `bucket` 的那一行。只有在各桶独立且均匀选取时，两次写落到同桶的概率才是 $1/K$；实际等待还取决于锁持有时间和流量偏斜；运营看板查询 `(tenant=1, day='2027-01-01')` 时，只需对这 $K$ 行预聚合桶做一次微型求和：
 
 ```sql
 SELECT sum(total) AS daily_total
@@ -88,7 +88,7 @@ FROM daily_buckets
 WHERE tenant = 1 AND day = DATE '2027-01-01';
 ```
 
-扫描行数从几万行明细降到了固定的 $K$ 行，同时完全绕开了单汇总行的写入排队。
+扫描行数从几万行明细降到了固定的 $K$ 行，不同桶上的写可以并行，同桶写仍要排队。
 
 ## JSONB、半结构化文档与物理写放大
 
@@ -155,7 +155,7 @@ flowchart TB
 1. **严格基于已持久化水位做幂等去重**：复制槽崩溃重启或网络确认超时会重发已投递过的变更。投影器在目标事务中用 `SELECT ... FOR UPDATE`（或条件 `UPSERT`）读取该订单最近一次处理过的 `saved_version`：收到重复到达的 `version = 2` 或迟到乱序的 `version = 1` 时，因 `event.version <= saved_version` 直接跳过，决不重复累加金额。
 2. **全量状态优于裸增量事件**：假设事件携带有「当前最新金额 `350` 分、版本 `2`」，投影器即可在同一事务里用保存的旧值 `200` 算出差额 `+150` 安全累加到分桶；若事件只携带「`delta = +150`」却缺少因果顺序保证，跳过中间版本就会永久算错，丢掉其中一笔就只能从源头重建。
 3. **删除必须保留墓碑版本（tombstone）**：若订单 `10001` 在版本 `3` 被删除，投影器绝不能直接物理 `DELETE FROM receipt_proj WHERE id = 10001` 了事——否则紧接着若有一条延迟或重放的旧版本 `version = 2` 到达，投影器一看表里查无此行，就会错误把它当作新插入重新「复活」一笔死订单。正确做法是在 `receipt_proj` 中保留 `(id=10001, cents=0, version=3, deleted=1)` 的墓碑记录（至少保留超过最大消息重放与乱序窗口之后再按计划清理）。
-4. **目标更新与消费位点原子提交**：处理完一批事件后，必须先把投影结果与版本水位提交到目标数据库，再去向消息中间件或复制槽确认消费位点（`ack`），避免「位点先确认、投影未落盘即崩溃」导致丢消息[^cdc]。
+4. **投影先提交，源位点后确认**：投影数据和每个实体的版本水位在同一个目标库事务中提交，之后再向消息中间件或复制槽确认源位点。两步之间崩溃会造成重放，因此更新必须幂等；先确认位点再落盘则可能丢事件。若消费进度也存进目标库，可把它和投影置于同一事务，但外部确认仍是单独一步[^cdc]。
 
 ## 对账基准、新鲜度与恢复路径
 
@@ -304,7 +304,8 @@ print("reconciled groups:", db.execute("SELECT count(*) FROM stored").fetchone()
 BUCKETS = 4
 db.execute(
     "CREATE TABLE daily_buckets("
-    "tenant INT, day INT, bucket INT, total INT, PRIMARY KEY(tenant, day, bucket))"
+    "tenant INT, day INT, bucket INT, total INT, live_count INT NOT NULL CHECK(live_count >= 0), "
+    "PRIMARY KEY(tenant, day, bucket))"
 )
 db.execute(
     "CREATE TABLE receipt_proj("
@@ -315,7 +316,7 @@ db.execute(
 )
 db.execute(
     "INSERT INTO daily_buckets "
-    "SELECT tenant, day, id % ?, sum(cents) FROM receipt GROUP BY tenant, day, id % ?",
+    "SELECT tenant, day, id % ?, sum(cents), count(*) FROM receipt GROUP BY tenant, day, id % ?",
     (BUCKETS, BUCKETS),
 )
 db.commit()
@@ -331,7 +332,8 @@ def apply_cdc_event(ev: dict) -> str:
         if row is not None and ver <= row[3]:
             return f"SKIP id={eid} v={ver} <= saved_v={row[3]} (deleted={row[4]})"
 
-        old_cents = 0 if (row is None or row[4] == 1) else row[2]
+        was_live = row is not None and not row[4]
+        old_cents = row[2] if was_live else 0
         tenant = ev["tenant"] if row is None else row[0]
         day = ev["day"] if row is None else row[1]
         bucket = eid % BUCKETS
@@ -354,11 +356,25 @@ def apply_cdc_event(ev: dict) -> str:
         else:
             raise ValueError(f"Unknown op: {op}")
 
-        db.execute(
-            "INSERT INTO daily_buckets VALUES (?,?,?,?) "
-            "ON CONFLICT(tenant, day, bucket) DO UPDATE SET total = total + excluded.total",
-            (tenant, day, bucket, delta),
-        )
+        group = (tenant, day, bucket)
+        if was_live:
+            changed = db.execute(
+                "UPDATE daily_buckets SET total=total+?, live_count=live_count-? "
+                "WHERE tenant=? AND day=? AND bucket=?",
+                (delta, int(op == "DELETE"), *group),
+            )
+            if changed.rowcount != 1:
+                raise RuntimeError("Missing summary bucket for a live order")
+            if op == "DELETE":
+                db.execute("DELETE FROM daily_buckets WHERE tenant=? AND day=? AND bucket=? "
+                           "AND live_count=0", group)
+        elif op == "UPSERT":
+            db.execute(
+                "INSERT INTO daily_buckets VALUES (?,?,?,?,1) "
+                "ON CONFLICT(tenant, day, bucket) DO UPDATE "
+                "SET total=total+excluded.total, live_count=live_count+1",
+                (*group, delta),
+            )
         return f"APPLIED {op} id={eid} v={ver} delta={delta:+d}"
 
 
@@ -382,16 +398,42 @@ for ev in events:
     print("cdc:", apply_cdc_event(ev))
 
 # Two-way reconciliation between truth view and sharded summary buckets
-mismatches = db.execute("""
-    WITH bucket_sum AS (
-        SELECT tenant, day, sum(total) AS total FROM daily_buckets GROUP BY tenant, day
-    )
-    SELECT count(*) FROM (
-        SELECT tenant, day, total FROM truth EXCEPT SELECT tenant, day, total FROM bucket_sum
-        UNION ALL
-        SELECT tenant, day, total FROM bucket_sum EXCEPT SELECT tenant, day, total FROM truth
-    )
-""").fetchone()[0]
+def mismatch_count():
+    return db.execute("""
+        WITH bucket_sum AS (
+            SELECT tenant, day, sum(total) AS total FROM daily_buckets GROUP BY tenant, day
+        ), missing AS (
+            SELECT * FROM truth EXCEPT SELECT * FROM bucket_sum
+        ), extra AS (
+            SELECT * FROM bucket_sum EXCEPT SELECT * FROM truth
+        )
+        SELECT (SELECT count(*) FROM missing) + (SELECT count(*) FROM extra)
+    """).fetchone()[0]
+
+
+# A zero-valued live order produces a group; removing its last member removes the group.
+zero = {"id": 10003, "tenant": 9, "day": 3, "cents": 0, "version": 1, "op": "UPSERT"}
+db.execute("INSERT INTO receipt VALUES (10003,9,3,0)")
+apply_cdc_event(zero)
+assert db.execute("SELECT total,live_count FROM daily_buckets WHERE tenant=9").fetchone() == (0, 1)
+assert mismatch_count() == 0
+db.execute("DELETE FROM receipt WHERE id=10003")
+apply_cdc_event({**zero, "version": 2, "op": "DELETE"})
+assert db.execute("SELECT count(*) FROM daily_buckets WHERE tenant=9").fetchone()[0] == 0
+
+# Check both directions independently. A changed total contributes one row on each side.
+for mutation, expected in [
+    ("DELETE FROM daily_buckets WHERE tenant=2 AND day=2", 1),
+    ("INSERT INTO daily_buckets VALUES (9,3,0,0,1)", 1),
+    ("UPDATE daily_buckets SET total=total+1 WHERE tenant=2 AND day=2 AND bucket=0", 2),
+]:
+    db.execute("SAVEPOINT probe")
+    db.execute(mutation)
+    assert mismatch_count() == expected
+    db.execute("ROLLBACK TO probe")
+    db.execute("RELEASE probe")
+
+mismatches = mismatch_count()
 assert mismatches == 0
 t1_d1 = db.execute(
     "SELECT sum(total) FROM daily_buckets WHERE tenant=1 AND day=1"

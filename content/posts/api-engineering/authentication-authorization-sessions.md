@@ -48,7 +48,7 @@ sequenceDiagram
 
 ID 令牌的受众是工作台客户端。工作台用配置的签发方、可信密钥、预期受众、时间条件和本次 `nonce` 验证登录结果，必要时检查 `azp`。访问令牌的受众则是订单 API；它可以是不透明句柄，也可以采用约定的 JWT 格式。订单 API 若接收 JWT，应固定允许的算法，从受信签发方取得验证密钥，并检查受众、有效期与令牌用途；不能因为签名在数学上成立，就把工作台的 ID 令牌也当作订单访问凭证[^oidc][^jwt]。
 
-浏览器的 Cookie 只保存会话标识。后端在登录或权限提升后换一个新标识，限制空闲时间和绝对生存期；登出时使服务端记录失效，而不是只让浏览器把 Cookie 删掉。[`Secure`、`HttpOnly` 和 `SameSite`](/posts/networking/http-evolution-tls-handshake-https/#http-缓存与-cookie) 分别限制 Cookie 的发送通道、脚本读取和跨站发送。写请求仍要考虑 CSRF；这些浏览器侧的保护都不代替服务端的权限判断[^session]。
+浏览器的 Cookie 只保存会话标识。后端在登录或权限提升后换一个新标识，限制空闲时间和绝对生存期；登出时使服务端记录失效，而不是只让浏览器把 Cookie 删掉。[`Secure`、`HttpOnly`](/posts/networking/http-evolution-tls-handshake-https/#http-缓存与-cookie) 分别限制 Cookie 的发送通道和脚本读取。[`SameSite`](https://cheatsheetseries.owasp.org/cheatsheets/Session_Management_Cheat_Sheet.html#samesite-attribute) 控制哪些跨站请求可以携带会话 Cookie。写请求仍要考虑 CSRF；这些浏览器侧的保护都不代替服务端的权限判断[^session]。
 
 三种失效也有不同时间：关闭工作台会话不自动撤回一枚已签发的访问令牌；短有效期限制它还能用多久，需要立即撤销时还需撤销状态检查或内省等机制。刷新令牌留在客户端后端，轮换时作废旧值并检测重复使用；签名密钥轮换则要给仍在有效期内的正常令牌留出验证窗口。不要用一条「用户已退出」日志证明三种状态都已失效[^bcp][^revoke]。
 

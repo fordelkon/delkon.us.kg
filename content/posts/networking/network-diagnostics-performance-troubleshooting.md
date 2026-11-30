@@ -68,7 +68,7 @@ $$
 \text{TCP 载荷吞吐率} \lesssim \min\left(B, \frac{8W}{\text{RTT}}\right)
 $$
 
-除了窗口与往返时间，**随机丢包也会显著压缩高时延链路上的单流吞吐**。按经典的 Mathis 稳态模型直觉，对于以丢包作为拥塞信号的传统算法（如 Reno、CUBIC），吞吐随单包丢包率 $p$ 近似按 $\text{Throughput} \propto \frac{\text{MSS}}{\text{RTT}\sqrt{p}}$ 衰减——在 150 ms RTT 路径上，哪怕千分之几的丢包也会把 `cwnd` 频繁打折，使单连接远达不到物理带宽；而 BBR 等基于瓶颈带宽与最小 RTT 估算的算法对少量随机丢包没那么敏感，但持续丢包或队列溢出仍会引发重传与性能回落。
+除了窗口与往返时间，**随机丢包也会显著压缩高时延链路上的单流吞吐**。Mathis 稳态模型假设发送端持续有数据可发、接收窗口充足，丢包主要靠快速重传恢复，极少发生超时。在这些条件下，Reno 式拥塞避免的吞吐随丢包率 $p$ 近似按 $\text{Throughput} \propto \frac{\text{MSS}}{\text{RTT}\sqrt{p}}$ 衰减。CUBIC 在 Reno-friendly 区表现接近 Reno，在立方增长区则有不同的丢包响应。RFC 9438 表 1 中，固定 RTT 为 100 ms，丢包率从 $10^{-5}$ 降到 $10^{-6}$，Reno 的平均窗口从 379 段增至 1200 段（约 3.17 倍），CUBIC 在 $C=0.4$ 时从 1054 段增至 5926 段（约 5.62 倍）。评估一条实际连接前，要先确定使用的拥塞控制算法与恢复条件[^loss-model]。
 
 这是分析窗口约束的近似模型，忽略了头部开销、发送节奏和应用供数不足等因素，并非任意瞬间的测速预测。假设 RTT 为 150 ms，有效窗口约为 64 KiB，则窗口项约为：
 
@@ -354,6 +354,8 @@ sudo tcpdump -i lo0 -nn -s 0 -w networking-lab.pcap 'tcp and host 127.0.0.1'
 
 [^bufferbloat]: 〔研究资料〕[ACM Queue: Bufferbloat: Dark Buffers in the Internet](https://queue.acm.org/detail.cfm?id=2071893)——瓶颈链路过大缓冲区导致排队延迟激增与抖动恶化的成因分析。
 
+[^loss-model]: Mathis 等人的[稳态 TCP 拥塞避免模型](https://doi.org/10.1145/263932.264023)给出模型假设与平方根关系；[RFC 9438 §5.1 表 1](https://www.rfc-editor.org/rfc/rfc9438.html#section-5.1)对照 Reno 与 CUBIC 的平均窗口。
+
 [^throughput]: 〔RFC〕[RFC 6349 §3.2](https://www.rfc-editor.org/rfc/rfc6349.html#section-3.2)说明基准 RTT 和瓶颈带宽的估计；[§3.3.1](https://www.rfc-editor.org/rfc/rfc6349.html#section-3.3.1)给出 BDP 与 TCP 接收窗口限制吞吐的计算示例。
 
 [^tcp-windows]: 〔RFC〕[RFC 5681 §2–§3.1](https://www.rfc-editor.org/rfc/rfc5681.html#section-2)——发送端拥塞窗口、接收端通告窗口和未确认在途量的定义，以及两个窗口如何共同约束发送。
@@ -380,7 +382,7 @@ sudo tcpdump -i lo0 -nn -s 0 -w networking-lab.pcap 'tcp and host 127.0.0.1'
 
 [^windows]: 〔平台文档〕Microsoft Learn：接口及缓存 [ipconfig](https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/ipconfig)，路由表 [route](https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/route_ws2008)与 [Get-NetRoute](https://learn.microsoft.com/en-us/powershell/module/nettcpip/get-netroute)，特定目标选路 [Find-NetRoute](https://learn.microsoft.com/en-us/powershell/module/nettcpip/find-netroute)，接口 DNS 配置 [Get-DnsClientServerAddress](https://learn.microsoft.com/en-us/powershell/module/dnsclient/get-dnsclientserveraddress)，DNS 查询 [Resolve-DnsName](https://learn.microsoft.com/en-us/powershell/module/dnsclient/resolve-dnsname)，TCP 连接 [Get-NetTCPConnection](https://learn.microsoft.com/en-us/powershell/module/nettcpip/get-nettcpconnection)，邻居表 [Get-NetNeighbor](https://learn.microsoft.com/en-us/powershell/module/nettcpip/get-netneighbor)。
 
-[^capture]: 〔工具文档〕[Wireshark User's Guide: Capturing Live Network Data](https://www.wireshark.org/docs/wsug_html_chunked/ChapterCapture.html)与[Npcap: Loopback Packet Capture](https://npcap.com/guide/npcap-users-guide.html#npcap-feature-loopback)——接口选择、捕获权限和 Windows 回环支持。
+[^capture]: 〔工具文档〕[Wireshark User's Guide: Capturing Live Network Data](https://www.wireshark.org/docs/wsug_html_chunked/ChapterCapture.html)与[Npcap: Loopback Packet Capture](https://npcap.com/guide/npcap-devguide.html#npcap-feature-loopback)——接口选择、捕获权限和 Windows 回环支持。
 
 [^wireshark-filter]: 〔工具文档〕[Wireshark User's Guide: Filtering Packets While Viewing](https://www.wireshark.org/docs/wsug_html_chunked/ChWorkDisplayFilterSection.html)——显示过滤与捕获过滤的区别；[Follow Protocol Streams](https://www.wireshark.org/docs/wsug_html_chunked/ChAdvFollowStreamSection.html)说明流重组视图。
 

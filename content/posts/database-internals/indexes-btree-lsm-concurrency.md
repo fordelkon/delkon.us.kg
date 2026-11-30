@@ -43,9 +43,9 @@ tags: ["database", "python", "cpp"]
 在 PostgreSQL 18 的 8 KiB（8192 B）`nbtree` 页里扣除 24 B `PageHeaderData` 和页尾 16 B `BTPageOpaqueData`，净可用 8152 B[^nbtree]。设键为 8 B `BIGINT`：内部导航项含 8 B `IndexTupleData` 头 + 8 B 键 + 4 B 行指针共 20 B。
 
 - 100% 满页上限：$\lfloor 8152 / 20 \rfloor = 407$ 路分支。
-- 随机插入稳态利用率：Yao 证明随机分裂下页利用率收敛于 $\ln 2 \approx 69.3\%$[^yao]，对应有效扇出 $F \approx 407 \times 0.693 \approx 282$：
+- 扇出估算：假设随机插入后的内部页平均使用 69.3% 的槽位，则有效扇出 $F \approx 407 \times 0.693 \approx 282$。这个填充率是本例的输入假设；实际值随分裂策略、键分布和装载方式变化。Yao 对随机插入的 2–3 树作过专门分析[^yao]。
 
-$$\text{3 层可寻址叶页} \approx F^2 \approx 79{,}524 \text{ 页}\ (\approx 636\text{ MiB}), \quad \text{4 层} \approx F^3 \approx 2.24 \times 10^7 \text{ 页}\ (\approx 179\text{ GiB})$$
+$$\text{3 层可寻址叶页} \approx F^2 \approx 79{,}524 \text{ 页}\ (\approx 621.3\text{ MiB}), \quad \text{4 层} \approx F^3 \approx 2.24 \times 10^7 \text{ 页}\ (\approx 171.1\text{ GiB})$$
 
 相反，**批量加载**（bulk loading）对已排序数据自底向上建树（PostgreSQL 默认 `fillfactor = 90`），无需中途分裂即可把页填到 90% 以上，体积明显小于先建索引再乱序插入[^btree]。
 
@@ -171,7 +171,7 @@ flowchart TB
 | --- | --- | --- | --- | --- |
 | 分层合并（Leveled） | $O(T \cdot L)$ | $O(L + \lvert\text{L0}\rvert)$ / 约 $O(1 + \varepsilon L)$ | $O(L + \lvert\text{L0}\rvert)$ 路归并 | 稳态 $1 + 1/T \approx 1.11\times$（$T=10$）；局部合并额外开销小 |
 | 大小分层（Size-Tiered） | $O(L)$ | $O(T \cdot L)$ 段 / 约 $O(1 + \varepsilon T L)$ | $O(T \cdot L)$ 路归并 | 稳态可达 $2\times$；全量合并峰值新旧共存须留足 $\ge 2\times$ 空间 |
-| 页式 B+ 树 | 冷叶改写呈页级放大 | 树高 $O(\log_F N)$ | 定位后单叶链顺序扫 | 稳态约 $1/\ln 2 \approx 1.44\times$，无全库双份峰值 |
+| 页式 B+ 树 | 冷叶改写呈页级放大 | 树高 $O(\log_F N)$ | 定位后单叶链顺序扫 | 前述 69.3% 填充假设下约 $1/0.693 \approx 1.44\times$，无全库双份峰值 |
 
 Leveled 每下推一层要重抄约 $T$ 份下层数据（WA 较高），换来同层不重叠、极紧致空间和最少归并段；Size-Tiered 只在同量级段攒齐时合一次（WA 仅 $O(L)$），却需容忍更多查表段与临时空间翻倍。两者与 B+ 树并非割裂，**$B^\varepsilon$-树**在每个内部节点分配 $B^{1-\varepsilon}$ 空间作消息缓冲：$\varepsilon=1$ 即即时原地更新的 B+ 树，$\varepsilon \to 0$ 则演变为延迟批处理下推的 LSM 树[^bepsilon]。
 
@@ -629,11 +629,11 @@ B+Tree (16p buf)  | WA=9.12x | splits=51 | peak_SA=1.42x
 [^btree]: [PostgreSQL 18, B-Tree Indexes](https://www.postgresql.org/docs/18/btree.html)——说明多路平衡树组织与默认 `fillfactor=90`。
 [^hot]: [PostgreSQL 18, HOT README](https://github.com/postgres/postgres/blob/REL_18_STABLE/src/backend/access/heap/README.HOT)——解释 HOT 更新避免索引重写及跨页更新仍须更新全部索引的条件。
 [^nbtree]: [PostgreSQL 18, nbtree README](https://github.com/postgres/postgres/blob/REL_18_STABLE/src/backend/access/nbtree/README)——详述 B-link 高键与右链、两阶段分裂、扫描游标固定右链、后缀截断、去重与延迟页删除协议。
-[^yao]: Andrew C. Yao, [On Random 2-3 Trees (Acta Informatica, 1978)](https://doi.org/10.1007/BF00260929)——给出随机插入分裂收敛至 $\ln 2 \approx 69\%$ 页填充率的经典分析。
+[^yao]: Andrew C. Yao, [On Random 2-3 Trees (Acta Informatica, 1978)](https://doi.org/10.1007/BF00289075)——分析随机插入的 2–3 树，各类节点的比例取决于树模型。
 [^multi]: [PostgreSQL 18, Multicolumn Indexes](https://www.postgresql.org/docs/18/indexes-multicolumn.html)——说明前导列、范围截断与 PostgreSQL 18 跳跃扫描条件。
 [^cover]: [PostgreSQL 18, Index-Only Scans and Covering Indexes](https://www.postgresql.org/docs/18/indexes-index-only-scans.html)——定义 `INCLUDE` 载荷列与 `Visibility Map` `all-visible` 位对 `Heap Fetches` 的决定作用。
 [^buffers]: [PostgreSQL 18, Buffer Manager README](https://github.com/postgres/postgres/blob/REL_18_STABLE/src/backend/storage/buffer/README)——区分 `pin` 与页内容闩锁的持有期及并发保护边界。
-[^crab]: [CMU 15-445, Index Concurrency Control (Fall 2025)](https://15445.courses.cs.cmu.edu/fall2025/notes/09-indexconcurrency.pdf)——定义闩锁与事务锁区别、安全节点规则及悲观/乐观闩锁耦合。
+[^crab]: [CMU 15-445, Index Concurrency Control (Fall 2025)](https://15445.courses.cs.cmu.edu/fall2025/notes/10-indexconcurrency.pdf)——定义闩锁与事务锁区别、安全节点规则及悲观/乐观闩锁耦合。
 [^blink]: Philip L. Lehman, S. Bing Yao, [Efficient Locking for Concurrent Operations on B-Trees (TODS 1981)](https://doi.org/10.1145/319628.319663)——提出引入 high key 与右链的 B-link 并发树算法。
 [^lsm-paper]: Patrick O'Neil et al., [The Log-Structured Merge-Tree (Acta Informatica 1996)](https://doi.org/10.1007/s002360050048)——确立内存树与滚动合并顺序刷盘的 LSM 模型。
 [^overview]: [RocksDB Overview](https://github.com/facebook/rocksdb/wiki/RocksDB-Overview)——说明写入进入 WAL 与 SkipList MemTable、`InternalKey` 降序版本号、`MANIFEST` 发布与读路径。
@@ -644,7 +644,7 @@ B+Tree (16p buf)  | WA=9.12x | splits=51 | peak_SA=1.42x
 [^ribbon]: [RocksDB Ribbon Filter](https://rocksdb.org/blog/2021/12/29/ribbon-filter.html) 与 [Tuning Guide](https://github.com/facebook/rocksdb/wiki/RocksDB-Tuning-Guide)——说明 Ribbon Filter 约 25%–30% 空间节省及默认 `write_buffer_size = 64MB`、`max_bytes_for_level_base = 256MB`。
 [^compact]: [RocksDB Compaction](https://github.com/facebook/rocksdb/wiki/Compaction) 与 [Universal Compaction](https://github.com/facebook/rocksdb/wiki/Universal-Compaction)——对比 Leveled 与 Universal/Size-Tiered 的重叠管理、重写成本与空间峰值。
 [^stalls]: [RocksDB, Write Stalls](https://github.com/facebook/rocksdb/wiki/Write-Stalls)——列出 L0 文件数、MemTable 与待合并字节触发写停顿的条件。
-[^rum]: Manos Athanassoulis et al., [Designing Access Methods: The RUM Conjecture (EDBT 2016)](https://stratos.seas.harvard.edu/files/stratos/files/rum.pdf)——形式化刻画读写空间三者的设计权衡下界。
+[^rum]: Manos Athanassoulis et al., [Designing Access Methods: The RUM Conjecture (EDBT 2016)](https://stratos.seas.harvard.edu/files/stratos/files/rum.pdf)——讨论具体访问方法的开销，并提出读、更新、空间三者无法同时最优的 RUM 猜想。
 [^bepsilon]: Gerth Stølting Brodal, Rolf Fagerberg, [Lower Bounds for External Memory Dictionaries (SODA 2003)](https://dl.acm.org/doi/10.5555/644108.644201)——证明外部字典读写下界并提出连接 B+ 树与 LSM 谱系的 $B^\varepsilon$-树。
 [^explain]: [PostgreSQL 18, Using EXPLAIN](https://www.postgresql.org/docs/18/using-explain.html)——解释计划节点、`Rows Removed by Filter`、`Heap Fetches`、`BUFFERS` 与 `WAL bytes`。
 [^inspect-bt]: [PostgreSQL 18, pageinspect (`bt_metap`, `bt_page_stats`)](https://www.postgresql.org/docs/18/pageinspect.html#PAGEINSPECT-B-TREE-FUNCS)——提供检查 B-tree 元页树高、`btpo_next` 右链和死项的标准 SQL 函数。

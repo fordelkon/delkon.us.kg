@@ -31,8 +31,8 @@ tags: ["algorithm", "stack", "python", "cpp"]
 ```python
 class Solution:
     def decodeString(self, s: str) -> str:
-        # Time complexity: O(L_out), where L_out is the decoded string length
-        # Space complexity: O(L_out) auxiliary space for stacked prefix fragments
+        # Time complexity: O(n + W), where W counts character work across materialized strings
+        # Space complexity: O(d + L_out) auxiliary space for frames and decoded fragments
         stack: list[tuple[list[str], int]] = []
         curr: list[str] = []
         num = 0
@@ -70,8 +70,8 @@ C++ 的 `std::string` 是可变连续缓冲区[^cpp-string]，可以在遇到 `'
 class Solution {
 public:
     std::string decodeString(std::string_view s) const {
-        // Time complexity: O(L_out), where L_out is the decoded string length
-        // Space complexity: O(L_out) auxiliary space
+        // Time complexity: O(n + W), including copies caused by buffer growth
+        // Space complexity: O(d + L_out) auxiliary space for frames and buffers
         std::vector<std::pair<std::string, int>> stack;
         std::string curr;
         int num = 0;
@@ -105,12 +105,12 @@ public:
 
 ## 复杂度分析与递归下降对比
 
-设输入长度为 $n$，解码后的最终输出长度为 $L_{\text{out}}$。
+设输入长度为 $n$，输出长度为 $L$，最大嵌套深度为 $d$。每个字符只需解析一次，但同一段解码结果可以在多个括号层中反复复制。
 
-- **时间复杂度**：扫描输入字符串耗时 $O(n)$；每次 `']'` 处把当前子串按倍率展开，嵌套展开生成的字符都会成为最终输出的一部分（题目保证 $k \ge 1$，不存在 `0[...]` 丢弃大量中间工作的情况），总写入字符数与 $L_{\text{out}}$ 同阶，时间复杂度为 $O(n + L_{\text{out}})$。
-- **辅助空间复杂度**：栈中各层暂存的已解码前缀片段总字符数不超过 $L_{\text{out}}$，辅助空间为 $O(L_{\text{out}})$。
+- **时间复杂度**：把各层拼接、重复、扩容复制及最后合并所处理的字符总量记作 $W$，总时间为 $O(n+W)$。例如把 `a1[` 重复 $d$ 次，接 `z` 和 $d$ 个 `]`。输入长 $4d+1$、输出长 $d+1$，逐层合并却要处理长度从 1 递增到 $d$ 的后缀，累计 $\Theta(d^2)$。只按最终输出长度计费会漏掉这些中间结果。
+- **辅助空间复杂度**：暂存的各层前缀对应输出中的不同片段；在合并时，旧片段和新缓冲区可能短暂同时存在。字符存储为 $O(L)$，另有 $O(d)$ 个栈帧，峰值为 $O(L+d)$。反复嵌套 `1[...]` 可以在输出只有一个字符时建立多个栈帧。
 
-本题也可以用**递归下降解析**（recursive descent）实现：维护共享扫描下标 `idx`，每遇到 `'['` 就递归调用自身解析到配对的 `']'` 并返回内层子串。递归下降与本文显式栈时间、空间复杂度完全相同；区别在于显式栈把挂起的上下文保存在堆内存中，即使嵌套深度极大也不会耗尽线程调用栈。
+递归下降也可用共享下标解析配对括号。如果返回时逐层物化子串，仍有相同的重复复制问题；若先记录结构再统一生成输出，则需按新实现重新分析。显式栈把嵌套状态放在容器中，递归实现的可用深度还受运行时调用栈限制。
 
 [^python-str]: [Python 文档：Text Sequence Type — `str`](https://docs.python.org/3/library/stdtypes.html#text-sequence-type-str)——用列表暂存片段并在闭合处调用 `str.join`，避免逐字符拼接不可变字符串带来的二次拷贝。
 

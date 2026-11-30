@@ -149,13 +149,13 @@ $$
 
 即便到了 BCNF，仍然存在另一类冗余。假设 `buyer_contact(buyer_id, phone, delivery_address)` 记录买家电话与收货地址：买家 `7` 有 2 个电话和 3 个互不绑定的常用地址，表里被迫存满 $2 \times 3 = 6$ 行笛卡尔积。由于 `buyer_id` 既不决定唯一电话也不决定唯一地址，整张表没有非平凡函数依赖，**天然满足 BCNF**，却在增删任一电话时牵连所有地址行[^fagin]。
 
-这种由两个独立多值属性交叉产生的膨胀称为**多值依赖**（multivalued dependency，MVD），记作 $X \twoheadrightarrow Y$：若两行 $t_1, t_2$ 拥有相同的 $X$ 值，则将它们的 $Y$ 分量互换构造的交叉行 $t_3, t_4$ 也必属于合法实例[^fagin][^design]：
+这种由两个独立多值属性交叉产生的膨胀称为**多值依赖**（multivalued dependency，MVD），记作 $X \twoheadrightarrow Y$：令 $Z=R\setminus(X\cup Y)$。若两行 $t_1, t_2$ 拥有相同的 $X$ 值，则将它们的 $Y$ 分量互换构造的交叉行 $t_3, t_4$ 也必属于合法实例[^fagin][^design]：
 
 $$
 t_3[X] = t_4[X] = t_1[X],\quad t_3[Y] = t_1[Y],\; t_3[Z] = t_2[Z],\quad t_4[Y] = t_2[Y],\; t_4[Z] = t_1[Z]
 $$
 
-**第四范式**（4NF）要求每条非平凡多值依赖 $X \twoheadrightarrow Y$（$Y \neq \emptyset$ 且 $X \cup Y \neq R$）的决定项 $X$ 必须是超键[^fagin]。按 `buyer_id ->> phone` 将上表拆为 `buyer_phone(buyer_id, phone)` 与 `buyer_address(buyer_id, delivery_address)`，存储量立即从乘积 $m \times k$ 降回和 $m + k$。
+**第四范式**（4NF）要求每条非平凡多值依赖 $X \twoheadrightarrow Y$（$Y \nsubseteq X$ 且 $X \cup Y \neq R$）的决定项 $X$ 必须是超键[^fagin]。按 `buyer_id ->> phone` 将上表拆为 `buyer_phone(buyer_id, phone)` 与 `buyer_address(buyer_id, delivery_address)`，存储量立即从乘积 $m \times k$ 降回和 $m + k$。
 
 | 范式级别 | 形式化准入条件 | 仍可能残留的冗余来源 |
 | --- | --- | --- |

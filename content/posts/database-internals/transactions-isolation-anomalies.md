@@ -81,7 +81,7 @@ flowchart LR
 PostgreSQL 18 的 `READ COMMITTED` 为每条语句起点截取新快照（并可见本事务先前修改），所以两条 `SELECT` 之间他人提交会使后一条读到新状态[^4]。当 `UPDATE`、`DELETE` 或 `SELECT ... FOR UPDATE` 遇到目标行刚被并发未提交事务改写时，会等待对方结束；若对方**提交**，PostgreSQL 触发 **`EvalPlanQual` 重算机制**（EPQ）——沿版本链取得最新已提交版本并重算 `WHERE` 与连接谓词[^4][^8]：新版本仍满足条件则按最新字段值执行 `SET`，不再满足则跳过该行。
 
 :::note[不要把 READ COMMITTED 的 EPQ 当成通用隔离保证]
-`UPDATE stock SET qty = qty - 1 WHERE sku = 1 AND qty > 0` 靠 EPQ 可避免单行扣减丢失，但 EPQ 仅重新校验命中锁定的那一路行流，不会因他人新提交而重跑子查询、聚合函数或全表扫描游标。涉及跨行计算或子查询校验的写入应使用 `REPEATABLE READ` 配合显式锁或 `SERIALIZABLE`[^4][^8]。
+`UPDATE stock SET qty = qty - 1 WHERE sku = 1 AND qty > 0` 靠 EPQ 可避免单行扣减丢失，但 EPQ 仅重新校验命中锁定的那一路行流，不会因他人新提交而重跑子查询、聚合函数或全表扫描游标。涉及跨行计算的事务可使用 SERIALIZABLE 并重试；在 REPEATABLE READ 下，若依赖显式冲突，应实际更新共同的保护行并重试并发更新失败的事务[^4][^8]。
 :::
 
 `REPEATABLE READ` 在第一条查询或修改语句（而非 `BEGIN`）固定事务快照，普通查询不发生幻读；若尝试修改或锁定已被并发事务在快照后提交改写的行，内核直接抛出 `ERROR: could not serialize access due to concurrent update`（SQLSTATE `40001`）[^4]。`SERIALIZABLE` 报错 `40001` 时，应用必须回滚并从 `BEGIN` 重试整笔业务[^4][^9]。
@@ -209,7 +209,7 @@ INSERT INTO stock VALUES (1, 10), (2, 1);
 /* A */ SELECT qty FROM stock WHERE sku = 1;
 ```
 
-PostgreSQL 18.6 实测两次查询均得 `10`，最终库存停在 `9`——EPQ 虽重检了 `A` 提交后的行（`qty=9 > 0`），但常量 `9` 覆盖了前次扣减。重置 `qty = 10` 后仅把两处赋值改成 `SET qty = qty - 1` 重跑，EPQ 读取提交后的 `9` 重新减一，最终结果为 `8`[^4][^8]。
+PostgreSQL 18.6 的这组步骤中，两次 SELECT 都得到 `10`。B 的 UPDATE 在 A 提交后才开始，语句快照已能读到 `9`。写入旧读数算出的常量使库存停在 `9`；重置库存、改用 `SET qty = qty - 1` 重跑，库存为 `8`。这个交错没有发生更新等待。要单独观察 EPQ，可让 A 把库存从 1 扣到 0，暂缓提交；此时 B 对同一行执行带 `WHERE qty > 0` 的扣减并等待。A 提交后，B 重检新版本，不再满足条件，更新 0 行[^4][^8]。
 
 第二组增开监控会话 `C`（自动提交），用 `lock_orders` 实测等待边、`40P01` 死锁与按序加锁[^16][^18]：
 

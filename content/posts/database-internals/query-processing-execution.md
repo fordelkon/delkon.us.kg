@@ -56,7 +56,7 @@ $$\text{Passes} = 1 + \left\lceil \log_{B-1}\left(\left\lceil \frac{N}{B} \right
 
 ### 排序聚合与哈希聚合的溢写边界
 
-分组聚合 `GROUP BY tenant_id` 有两条路[^processing][^explain]：**排序聚合**（GroupAggregate）吃进有序流，内存永远只留当前组状态，分组基数再大也不爆内存；**哈希聚合**（HashAggregate）直接用哈希表原地累加，无需前置排序且极快，但一旦分组键过多撑破 `work_mem * hash_mem_multiplier`，PostgreSQL 会把超限部分按另一哈希函数**分桶溢写到磁盘临时文件**，再逐桶读回做二级哈希聚合[^executor]。
+分组聚合 `GROUP BY tenant_id` 有两条路[^processing][^explain]：**排序聚合**（GroupAggregate）吃进有序流，有序输入让当前组结束后即可输出并释放状态。COUNT 等定长状态的空间不随组内行数增长；array_agg 和 string_agg 的单组状态可以持续增长。上游若需排序，还要单独计算其内存和临时磁盘开销；**哈希聚合**（HashAggregate）直接用哈希表原地累加，无需前置排序且极快，但一旦分组键过多撑破 `work_mem * hash_mem_multiplier`，PostgreSQL 会把超限部分按另一哈希函数**分桶溢写到磁盘临时文件**，再逐桶读回做二级哈希聚合[^executor]。
 
 ### 三大连接算子与代价对比
 
@@ -105,7 +105,7 @@ flowchart TB
 
 ### 子查询去相关与半连接变换
 
-相关 `EXISTS` 子查询字面上要求外层每行重跑内查询。**子查询去相关**（decorrelation / unnesting）将其等价改写为**半连接**（Semi-Join，$R \ltimes S$：右表有匹配即输出左行且不重复倍增）与**反半连接**（Anti-Join，$R \triangleright S$，对应 `NOT EXISTS`），放行优化器改用 `Hash Semi Join` 或 `Merge Anti Join` 线性扫完[^optimization][^planner]。同时避免把 `NOT EXISTS` 盲目等同于 `NOT IN`：一旦子查询返回任意 `NULL`，三值逻辑令 `NOT IN` 永远为空，阻碍去相关化简[^pg-select]。
+相关 `EXISTS` 子查询字面上要求外层每行重跑内查询。**子查询去相关**（decorrelation / unnesting）将其等价改写为**半连接**（Semi-Join，$R \ltimes S$：右表有匹配即输出左行且不重复倍增）与**反半连接**（Anti-Join，$R \triangleright S$，对应 `NOT EXISTS`），放行优化器改用 `Hash Semi Join` 或 `Merge Anti Join` 线性扫完[^optimization][^planner]。同时避免把 `NOT EXISTS` 盲目等同于 `NOT IN`：标量 NOT IN 的右侧含 NULL 时，已匹配的行得到 FALSE，其余行得到 UNKNOWN，单独用作 WHERE 条件时均不通过，阻碍去相关化简[^pg-select]。
 
 ## 基于代价的优化与统计基数估计
 
@@ -129,9 +129,9 @@ PostgreSQL 用无量纲代价常量把页读与 CPU 累加进同一标尺[^plann
 
 所有代价算式都依赖先猜出**基数**（cardinality，节点预计输出行数）。PostgreSQL 的 `ANALYZE` 采样为每列保存三项核心统计[^statistics][^row-estimates]：
 
-- **高频值列表**（Most Common Values，MCV）：精确保存最常见离散值频率（如 `tenant_id=7` 占 `0.01`）。
+- **高频值列表**（Most Common Values，MCV）：用 ANALYZE 样本估计高频值在全表中的比例，例如估计 `tenant_id=7` 占 0.01。核验时与同一数据快照的实际计数相除所得比例对照。
 - **等深直方图**（Equi-Depth Histogram，`histogram_bounds`）：剔除 MCV 后把剩余值划分成行数大体相等的区间桶，在倾斜分布密集处自动细化边界，精准估计范围查询[^statistics]。
-- **`n_distinct` 与包含假设**：估算不同值总数 $V(R,k)$，连接基数默认采用 $\frac{\lvert R \rvert \cdot \lvert S \rvert}{\max(V(R,k), V(S,k))}$。
+- **`n_distinct` 与包含假设**：估算不同值总数 $V(R,k)$，在等值连接、近似均匀分布、较小值域包含于较大值域且暂忽略 NULL 等假设下，教材的简化连接基数估算为 $\frac{\lvert R \rvert \cdot \lvert S \rvert}{\max(V(R,k), V(S,k))}$。
 
 真正击溃优化器的是单列统计下的**独立性假设**[^row-estimates]：
 
@@ -401,7 +401,7 @@ Executed HashJoin on 1,000 real matches | hits=   0 | physical_reads=6000 | weig
 - [PostgreSQL 18, `CREATE STATISTICS`](https://www.postgresql.org/docs/18/sql-createstatistics.html)——深入查看 MCV、函数依赖与多列去重统计的生成与适用限制
 
 [^db-architecture]: [Hellerstein, Stonebraker and Hamilton, Architecture of a Database System](https://people.eecs.berkeley.edu/~prabal/teaching/resources/eecs582/hellerstein01dbarch.pdf)——梳理查询处理、优化器与执行器的架构分工。
-[^execution-models]: [CMU 15-445, Query Execution I (Fall 2025)](https://15445.courses.cs.cmu.edu/fall2025/notes/12-queryexecution1.pdf)——对比 Volcano 迭代器、物化模型与向量化批处理的缓存与调用差异。
+[^execution-models]: [CMU 15-445, Query Execution I (Fall 2025)](https://15445.courses.cs.cmu.edu/fall2025/notes/13-queryexecution1.pdf)——对比 Volcano 迭代器、物化模型与向量化批处理的缓存与调用差异。
 [^volcano]: Goetz Graefe, [Volcano (IEEE TKDE 1994)](https://doi.org/10.1109/69.273032)——形式化定义 `Open/Next/Close` 迭代器模型。
 [^executor]: [PostgreSQL 18, Executor](https://www.postgresql.org/docs/18/executor.html)——描述计划节点递归取行与 `HashAggregate` 溢写机制。
 [^vectorized]: Peter Boncz et al., [MonetDB/X100 (CIDR 2005)](https://www.cidrdb.org/cidr2005/papers/P19.pdf)——阐述向量化批处理适配 CPU 缓存并发挥 SIMD 吞吐的机理。
@@ -414,7 +414,7 @@ Executed HashJoin on 1,000 real matches | hits=   0 | physical_reads=6000 | weig
 [^pg-query]: [PostgreSQL 18, The Path of a Query](https://www.postgresql.org/docs/18/query-path.html)——说明解析、重写、规划与执行的职责边界。
 [^pg-select]: [PostgreSQL 18, SELECT](https://www.postgresql.org/docs/18/sql-select.html)——界定连接谓词、`WHERE` 与三值空值逻辑。
 [^system-r]: Patricia G. Selinger et al., [Access Path Selection (SIGMOD 1979)](https://doi.org/10.1145/582095.582099)——奠定左深树动态规划与保留感兴趣序的优化器框架。
-[^cascades]: Goetz Graefe, [The Cascades Framework for Query Optimization (IEEE Data Eng. Bull. 1995)](https://www.csd.uoc.gr/~hy460/pdf/CascadesFramework.pdf)——提出基于 Memo 等价类与分支定界剪枝的自顶向下可扩展优化器框架。
+[^cascades]: Goetz Graefe, [The Cascades Framework for Query Optimization (IEEE Data Eng. Bull. 1995)](https://www.sigmod.org/publications/dblp/db/journals/debu/Graefe95a.html)——提出基于 Memo 等价类与分支定界剪枝的自顶向下可扩展优化器框架。
 [^planner]: [PostgreSQL 18, Planner/Optimizer](https://www.postgresql.org/docs/18/planner-optimizer.html) 与 [GEQO](https://www.postgresql.org/docs/18/geqo.html)——说明路径选择、`geqo_threshold = 12` 遗传回退与 `correlation` 权重效应。
 [^pg-cost]: [PostgreSQL 18, Planner Cost Constants](https://www.postgresql.org/docs/18/runtime-config-query.html#RUNTIME-CONFIG-QUERY-CONSTANTS)——列出 `seq_page_cost`、`random_page_cost` 与 CPU 权重默认值。
 [^statistics]: [PostgreSQL 18, Statistics Used by the Planner](https://www.postgresql.org/docs/18/planner-stats.html)——解释 MCV、等深直方图、`n_distinct` 与多列扩展统计。

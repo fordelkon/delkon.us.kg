@@ -125,7 +125,7 @@ public:
 
 同样是边扫描边在哈希表里查找差值，[《和为 K 的子数组：先查前缀，再记录频次》](/posts/algorithm/subarray-sum-equals-k/)要统计所有满足条件的前缀起点，因此表中记录的是出现频次而非单个下标。而[《三数之和：排序去重与频次压缩》](/posts/algorithm/three-sum/)与[《四数之和：两层固定与双指针的剪枝边界》](/posts/algorithm/four-sum/)的目标是返回所有不重复的数值元组，会先排序，再在有序后缀内用双指针；两数之和的哈希表解法负责返回原始下标，不应直接拿来替换那个双指针子问题。如果不仅需要按键查找，还需要兼顾访问顺序或淘汰策略，哈希表内部还需维护双向时序链表，如[《LRU 缓存：OrderedDict 的两次踩坑与时序语义》](/posts/algorithm/lru/)；而这里的哈希表只需保存最简键值对，时序仅体现于扫描中“先查补数、后存当前数”的单步依赖。
 
-[^python-dict]: [Python 文档：字典映射类型](https://docs.python.org/3/library/stdtypes.html#mapping-types-dict)——说明成员检查按键判断，下标赋值写入对应值。
+[^python-dict]: [Python 文档：字典映射类型](https://docs.python.org/3/library/stdtypes.html#typesmapping)——说明成员检查按键判断，下标赋值写入对应值。
 
 [^unordered-find]: [cppreference：`unordered_map::find`](https://en.cppreference.com/w/cpp/container/unordered_map/find.html)——说明查找目标键并返回对应迭代器，命中后可直接通过 `it->second` 读取值而无需二次查找。
 

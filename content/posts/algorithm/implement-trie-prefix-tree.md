@@ -128,7 +128,7 @@ public:
     }
 
     void insert(const std::string& word) {
-        // Time complexity: O(L), where L = word.size()
+        // Time complexity: Amortized O(L); a growing node pool can relocate its existing nodes
         int curr = 0;
         for (char ch : word) {
             const int idx = ch - 'a';
@@ -160,18 +160,18 @@ public:
 
 设单次查询或插入的字符串长度为 $L$，字母表大小为 $\Sigma$（本题 $\Sigma = 26$），已插入全部单词的总字符数为 $W$，整棵树实际创建的节点数为 $N \le W + 1$。
 
-- **时间复杂度**：定长数组写法下，`insert`、`search`、`startsWith` 每步只做一次下标偏移访问，最坏严格为 $O(L)$；字典写法在平均散列条件下同样为 $O(L)$。两者均与已插入单词总数无关。
+- **时间复杂度**：固定 26 个字母时，C++ 的 `search` 与 `startsWith` 每读一个字符最多检查一条边，单次最坏为 $O(L)$。`insert` 的单条新边可能触发 `vector` 扩容并搬移已有节点。若插入前有 $N$ 个节点，单次最坏为 $O(N+L)$，一串插入摊还到每个新增字符为 $O(1)$，故每词摊还 $O(L)$。Python 字典写法在平均散列条件下每词耗时 $O(L)$。
 - **空间复杂度**：定长数组节点池占用 $O(N \cdot \Sigma)$ 空间（节点密集时缓存局部性好，稀疏长词时存在大量 `-1` 空槽）；稀疏字典写法只存储实际出现的边，空间为 $O(N)$（更准确地说是节点数加边数，均为 $O(W)$），但每条边带有哈希表开销。
 
 | 节点子边实现 | 单次操作时间 | 空间占用 | 字符集扩展性 | 内存管理与局部性 |
 | :--- | :----------- | :------- | :----------- | :--------------- |
-| 定长数组 + 连续节点池（C++） | 严格 $O(L)$ | $O(N \cdot \Sigma)$ | 适合小固定字符集（如 `'a'..'z'`） | 连续存储缓存友好，RAII 一次性释放 |
+| 定长数组 + 连续节点池（C++） | 查询最坏 $O(L)$，插入摊还 $O(L)$ | $O(N \cdot \Sigma)$ | 适合小固定字符集（如 `'a'..'z'`） | 连续存储缓存友好，RAII 一次性释放 |
 | 稀疏哈希字典（Python） | 平均 $O(L)$ | $O(N)$ | 天然支持任意 Unicode 字符集 | 避免空槽浪费，但节点分散分配 |
 | 裸指针 `new` / `delete` | 严格 $O(L)$ | $O(N \cdot \Sigma)$ | 适合小固定字符集 | 需手动析构，易碎片化或深链爆栈 |
 
 [^fredkin-trie]: [Edward Fredkin (1960): _Trie Memory_](https://www.semanticscholar.org/paper/Trie-memory-Fredkin/316961b569563051f5bee4bd318e057fadca71b7)（*Communications of the ACM*, 3(9), pp. 490–499）——正式命名 Trie（取自 retrieval 中间音节）并系统阐述按字符逐层分支的检索树结构。
 
-[^py-dict]: [Python 文档：映射类型 `dict`](https://docs.python.org/3/library/stdtypes.html#mapping-types-dict)——`dict.get(key)` 在缺失键时返回 `None` 而不插入条目，适合实现稀疏字符转移表。
+[^py-dict]: [Python 文档：映射类型 `dict`](https://docs.python.org/3/library/stdtypes.html#typesmapping)——`dict.get(key)` 在缺失键时返回 `None` 而不插入条目，适合实现稀疏字符转移表。
 
 [^cpp-emplace-back]: [cppreference：`std::vector::emplace_back`](https://en.cppreference.com/w/cpp/container/vector/emplace_back.html)——规定当新容量超出当前 `capacity()` 触发重分配时，所有已有迭代器、指针与引用都会失效。
 

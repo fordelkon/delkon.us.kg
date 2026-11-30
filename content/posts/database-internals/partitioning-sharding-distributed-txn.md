@@ -30,7 +30,7 @@ flowchart TB
 
 在单台 PostgreSQL 18 实例中，可以把逻辑表 `orders` 声明为按 `day` 做范围分区的父表，真正存储堆元组与索引的是 `jan`、`feb` 等子分区表[^pg]。一月分区覆盖左闭右开区间 `[2027-01-01, 2027-02-01)`，二月从 `2027-02-01` 开始。插入 `2027-02-01` 的订单时，引擎自动把它路由进 `feb`，绝不会在两个子表各存一份；若没有任何子分区（且未定义 `DEFAULT` 分区）能接纳该值，写入直接报错拒绝[^pg]。
 
-当查询携带条件 `WHERE day >= DATE '2027-01-01' AND day < DATE '2027-02-01'` 时，优化器可以直接证明二月及以后子分区的最小上界已经越界、不可能出现匹配行，从而跳过这些子表——这叫**分区裁剪**（partition pruning）[^pg]。注意**分区裁剪依靠的是区间边界的逻辑证明，而不是子表上的 B-树索引**：即使计划节点对 `jan` 选择了全表顺序扫描（`Seq Scan on jan`），依然已经成功排除了 `feb`；反之，在每张子表上给 `id` 建好 B-树索引，仅凭 `WHERE id = 501` 仍无法推知该行落在哪一个月，必须依次检索所有子分区[^pg]。
+当查询携带条件 `WHERE day >= DATE '2027-01-01' AND day < DATE '2027-02-01'` 时，优化器可以直接证明二月及以后各子分区的下界都大于或等于查询的排他上界、不可能出现匹配行，从而跳过这些子表——这叫**分区裁剪**（partition pruning）[^pg]。注意**分区裁剪依靠的是区间边界的逻辑证明，而不是子表上的 B-树索引**：即使计划节点对 `jan` 选择了全表顺序扫描（`Seq Scan on jan`），依然已经成功排除了 `feb`；反之，在每张子表上给 `id` 建好 B-树索引，仅凭 `WHERE id = 501` 仍无法推知该行落在哪一个月，必须依次检索所有子分区[^pg]。
 
 PostgreSQL 18 区分两类裁剪时机[^pg]：
 
@@ -214,7 +214,7 @@ ROLLBACK;
 
 在 PostgreSQL 18.6 的一次隔离实验中，上述两条 `EXPLAIN` 计划给出精确的编译期静态裁剪对照：第一条查询仅输出单节点 `Seq Scan on jan`（实际返回 1 行，`feb` 在规划期已被彻底剔除）；第二条查询跨两个月边界，计划树展示 `Append` 下挂 `Seq Scan on jan` 与 `Seq Scan on feb`（各扫描返回 1 行）。两者均发生在同一个测试实例与事务快照之内[^pg]。
 
-下面的**读者扩展练习配方**（未并入上述 PostgreSQL 18.6 实测输出，计划形态取决于测试实例的统计信息与设置）展示了两项进阶验证：第一段利用预处理语句观察**执行期动态裁剪**下 `Subplans Removed: 1` 的效果；第二段（需先在测试实例 `postgresql.conf` 设置 `max_prepared_transactions = 4` 并重启，且使用普通表而非 `TEMP TABLE`，因为 `PREPARE TRANSACTION` 禁止事务内建临时表）可直接观察事务预提交后锁依然留在 `pg_locks` 与 `pg_prepared_xacts` 中直到 `COMMIT PREPARED`[^pg][^prepare]：
+下面的**读者扩展练习配方**（未并入上述 PostgreSQL 18.6 实测输出，计划形态取决于测试实例的统计信息与设置）展示了两项进阶验证：第一段对同一预处理语句先强制自定义计划，观察规划期只保留一月分区；再强制通用计划，观察执行器初始化时的 `Subplans Removed: 1`；第二段（需先在测试实例 `postgresql.conf` 设置 `max_prepared_transactions = 4` 并重启，且使用普通表而非 `TEMP TABLE`，因为 `PREPARE TRANSACTION` 禁止事务内建临时表）可直接观察事务预提交后锁依然留在 `pg_locks` 与 `pg_prepared_xacts` 中直到 `COMMIT PREPARED`[^pg][^prepare]：
 
 ```sql
 -- Reader exercise A: execution-time pruning with PREPARE / EXECUTE
@@ -223,7 +223,12 @@ CREATE TEMP TABLE orders_dyn (day date, id int) PARTITION BY RANGE (day);
 CREATE TEMP TABLE jan_d PARTITION OF orders_dyn FOR VALUES FROM ('2027-01-01') TO ('2027-02-01');
 CREATE TEMP TABLE feb_d PARTITION OF orders_dyn FOR VALUES FROM ('2027-02-01') TO ('2027-03-01');
 INSERT INTO orders_dyn VALUES ('2027-01-31', 501), ('2027-02-01', 502);
+SET LOCAL plan_cache_mode = force_custom_plan;
 PREPARE q_by_day(date) AS SELECT id FROM orders_dyn WHERE day = $1;
+-- Custom plan: the planner already knows the January date.
+EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF) EXECUTE q_by_day('2027-01-31');
+-- Generic plan: the executor receives the parameter at startup.
+SET LOCAL plan_cache_mode = force_generic_plan;
 EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF) EXECUTE q_by_day('2027-01-31');
 ROLLBACK;
 
@@ -328,7 +333,7 @@ shard_orders = TwoPCParticipant("orders", {"count": 0})
 shard_stock = TwoPCParticipant("stock", {"sku7": 5})
 coord_wal: dict[str, str] = {}
 
-# Phase 1: Both shards prepare and persist lock + prepared record.
+# The in-memory maps stand in for persistent prepare and decision records.
 p1_a = shard_orders.prepare("tx101", "count", 1)
 p1_b = shard_stock.prepare("tx101", "sku7", -2)
 assert p1_a[0] and p1_b[0]
@@ -338,7 +343,7 @@ tx102_ok, tx102_msg = shard_stock.prepare("tx102", "sku7", -1)
 assert not tx102_ok
 print("2pc_during_coord_crash:", tx102_msg)
 
-# Coordinator recovers from durable WAL and drives Phase 2.
+# Model a restarted coordinator reading its saved decision; no process or disk is tested.
 decision = coord_wal["tx101"]
 shard_orders.finalize("tx101", decision)
 shard_stock.finalize("tx101", decision)

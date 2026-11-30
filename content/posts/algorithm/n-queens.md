@@ -43,14 +43,14 @@ tags: ["algorithm", "backtracking", "python", "cpp"]
 
 </div>
 
-只要分别维护三个布尔数组 `cols`、`diag1`（主对角线）、`diag2`（副对角线），进入下一行前将对应三条线的占用置为 `True`，回退时再置回 `False`，就能在 $O(1)$ 时间内过滤全部冲突位置，同时仅用一维数组 `queens[row] = col` 记录每行皇后的列位置，到达 `row == n` 时再一次性生成棋盘字符串。
+只要分别维护三个布尔数组 `cols`、`diag1`（主对角线）、`diag2`（副对角线），进入下一行前将对应三条线的占用置为 `True`，回退时再置回 `False`，就能在 $O(1)$ 时间内判定一个候选位置是否冲突，同时仅用一维数组 `queens[row] = col` 记录每行皇后的列位置，到达 `row == n` 时再一次性生成棋盘字符串。
 
 ## Python：三数组冲突追踪与延迟构造棋盘
 
 ```python
 class Solution:
     def solveNQueens(self, n: int) -> list[list[str]]:
-        # Time complexity: O(n!) upper bound for search + O(n^2 * S) for board materialization
+        # Time complexity: O(n * I + n^2 * S), with I nonterminal calls and S solutions
         # Space complexity: O(n) auxiliary space (excluding output)
         cols = [False] * n
         diag1 = [False] * (2 * n - 1)  # row - col + (n - 1)
@@ -153,7 +153,7 @@ class Solution {
 
 public:
     std::vector<std::vector<std::string>> solveNQueens(int n) const {
-        // Time complexity: O(n!) upper bound
+        // Time complexity: O(V + n^2 * S), with V visited nodes and S output boards
         // Space complexity: O(n) auxiliary space (excluding output)
         std::vector<std::vector<std::string>> result;
         std::vector<int> queens(static_cast<std::size_t>(n), -1);
@@ -167,7 +167,7 @@ public:
 
 ## 复杂度分析与方案对比
 
-- **时间复杂度**：按行放置且列不重复本身已经把搜索树限制在排列上界 $n!$ 之内，加上两条对角线的强约束，实际访问的节点数远小于 $n!$（例如 $n = 8$ 时 $8! = 40320$，但最终合法解只有 $S = 92$ 个）。每得到一个合法解，构造 $n \times n$ 棋盘耗时 $O(n^2)$，整体时间复杂度常记作 $O(n!)$（更精细地为搜索树访问节点数加 $O(n^2 \cdot S)$）。
+- **时间复杂度**：设 $I$ 为尚未放完 $n$ 行的调用数（包括无法继续的调用），$S$ 为完整解数，访问节点总数 $V=I+S$。Python 在每个未完成节点逐列检查 $n$ 次，搜索与输出共需 $\Theta(nI+n^2S)$ 时间。C++ 在题目固定字长范围内每次提取一个可用位对应一条被访问的子边，搜索与输出共需 $\Theta(V+n^2S)$ 时间。以 $n=8$ 为例，$I=1965$、$S=92$，Python 实际检查 $15720$ 个候选列。
 - **辅助空间复杂度**：不含返回的所有棋盘时，布尔数组写法需 $O(n)$ 空间存放 `queens`、三个状态数组与深度为 $n$ 的调用栈；位掩码写法把三组状态压进三个整型寄存器参数，但调用栈与 `queens` 仍为 $O(n)$。
 
 | 方案 | 单步冲突判定 | 遍历无冲突列 | 辅助空间（不含输出） | 特点 |

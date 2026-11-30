@@ -52,8 +52,20 @@ for p in {7100..7105}; do
     --pidfile "$root/$p/pid" --logfile "$root/$p/log" --cluster-enabled yes \
     --cluster-announce-ip 127.0.0.1 --cluster-node-timeout 1500 --save '' --appendonly no
 done
-redis-cli --cluster create 127.0.0.1:{7100..7105} --cluster-replicas 1 --cluster-yes
+for p in {7100..7105}; do
+  for i in {1..100}; do
+    [[ $(redis-cli --raw -p "$p" PING 2>/dev/null) == PONG ]] && break
+    sleep 0.1
+  done
+  [[ $(redis-cli --raw -p "$p" PING 2>/dev/null) == PONG ]] || { echo "Port $p not ready" >&2; exit 1; }
+done
+redis-cli --cluster create 127.0.0.1:{7100..7105} --cluster-replicas 1 --cluster-yes || exit 1
 c() { local p=$1; shift; redis-cli --raw -h 127.0.0.1 -p "$p" "$@"; }
+for i in {1..100}; do
+  [[ $(c 7100 CLUSTER INFO) == *cluster_state:ok* ]] && break
+  sleep 0.1
+done
+[[ $(c 7100 CLUSTER INFO) == *cluster_state:ok* ]] || { echo "Cluster not ready" >&2; exit 1; }
 c 7100 CLUSTER NODES
 c 7100 CLUSTER KEYSLOT 'card:{A17}'
 c 7100 MGET 'card:{A17}' 'card:{B09}'
@@ -98,7 +110,9 @@ Sentinel 面向非 Cluster 的主从复制组：监视主节点、协调提升�
 两者都绕不开异步复制窗口：`SET v2` 的 `OK` 来自主节点，副本可能只收到 `v1`。在上面的隔离集群里，确认 B 有在线副本、拓扑稳定后做下面的阶段。先在同一连接写入并 `WAIT 1`，确认输出为 `OK`、`1` 才继续，这给对照组 `v1` 建立了基线。第二笔只取普通确认；停机仅针对本实验的 B。`NOW` 跳过关机时等待副本赶上的步骤，仍不能保证一定制造丢写[^shutdown]。
 
 ```bash
-printf 'SET %s v1\nWAIT 1 5000\n' "$key" | redis-cli --raw -p "$b"
+baseline=$(printf 'SET %s v1\nWAIT 1 5000\n' "$key" | redis-cli --raw -p "$b")
+printf '%s\n' "$baseline"
+[[ $baseline == $'OK\n1' ]] || { echo "Replica baseline not confirmed" >&2; exit 1; }
 c "$b" SET "$key" v2
 c "$b" SHUTDOWN NOSAVE NOW
 printf 'v2\n' > "$root/origin-price"

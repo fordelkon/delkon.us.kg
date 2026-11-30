@@ -83,7 +83,7 @@ public:
 - **时间复杂度**：三步各自至多线性扫描一遍数组，总时间复杂度为 $O(n)$。
 - **辅助空间复杂度**：全程原地操作，仅维护常数个整型下标，辅助空间为 $O(1)$。
 
-[^knuth-alg-l]: [OEIS A056542（引用 Knuth _TAOCP_ Vol. 4A, Section 7.2.1.2, Algorithm L）](https://oeis.org/A056542)——记录字典序排列生成算法 Algorithm L 的步骤与步数分析。
+[^knuth-alg-l]: Donald E. Knuth, *The Art of Computer Programming*, Vol. 4A，§7.2.1.2，Algorithm L（[作者预印稿](https://www-cs-faculty.stanford.edu/~knuth/fasc2b.ps.gz)）给出按字典序产生排列的步骤。[OEIS A056542](https://oeis.org/A056542) 记录遍历所有不同元素排列时，步骤 L2 内搜索下标 `j` 的循环重复次数。
 
 [^cpp-next-perm]: [cppreference：`std::next_permutation`](https://en.cppreference.com/w/cpp/algorithm/next_permutation.html)——按字典序原地生成下一排列，至多执行 $\lfloor n / 2 \rfloor$ 次交换，时间复杂度为线性 $O(n)$。
 

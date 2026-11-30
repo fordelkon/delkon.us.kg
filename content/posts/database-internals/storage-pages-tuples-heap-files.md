@@ -149,7 +149,7 @@ flowchart LR
 
 插入 100 字节订单不能顺序扫全表。PostgreSQL 的**空闲空间映射**（Free Space Map，FSM）用 1 字节代表每个 8 KiB 主数据页的可用空间，按 $8192 / 256 = 32$ 字节向下量化（确保不虚报容量），再组织成三层 FSM 页；单个 FSM 页内用约 4,000 个节点的二叉树向上汇总子树最大值，顶层几跳就能缩小候选页范围[^fsm]。
 
-FSM 只提供**并发提示，不作空间预留锁**。不同写入者采用轮转指针分散落点；若两个后端同时被导往同一堆页且前者先填满页面，后者拿到页内容锁复查发现不足后，会将 FSM 中该页余量置零再重找或扩展文件。FSM 更改不严格记页级 WAL，崩溃偏差由后续写入纠正或 `VACUUM` 顺带修复[^fsm]。
+FSM 只提供**并发提示，不作空间预留锁**。不同写入者采用轮转指针分散落点；若两个后端同时被导往同一堆页且前者先填满页面，后者拿到页内容锁复查发现不足后，会把实际看到的可用字节数传给 FSM，按档位更新提示，再寻找另一页或扩展文件；该页仍可能装得下较小的元组。FSM 更改不严格记页级 WAL，崩溃偏差由后续写入纠正或 `VACUUM` 顺带修复[^fsm]。
 
 ### TOAST 阈值、四种策略与块外切片
 
@@ -255,9 +255,10 @@ PostgreSQL 18.6（8 KiB 块、`shared_buffers=128MB`、无其他并发会话）�
 - 907 与 908 分别位于 `ctid=(0,1)` 和 `(0,2)`；`page_header` 返回 `lower=32, upper=8040, special=8192, pagesize=8192`，两条行指针与字节位置恰好对应前文页图。
 - 两次 `EXPLAIN` 均走 `Tid Scan`，且**第一次点读就已经打印 `Buffers: shared hit=1`**（插入时第 0 块已进入共享池）；最后 `pg_buffercache` 采到 `relblocknumber=0, isdirty=t`，证明采样瞬间页仍在池中且尚未刷盘（若后台正好写回则读到 `f`，且 `pg_buffercache` 不是一致快照）。
 
-若想在独立测试表继续观察 **TOAST 切片**与 **死槽演化**（`LP_DEAD`），可在自动提交会话中运行下方探索 SQL（`VACUUM` 不能位于事务块内，用完后 `DROP TABLE` 清理；以下脚本用于自行观察，未附带实测输出）：
+若想在独立测试表继续观察 TOAST 行外存储与删除后的行指针变化，可在自动提交会话中运行下方探索 SQL（`VACUUM` 不能位于事务块内，用完后 `DROP TABLE` 清理；块 0 保留另一条活元组；删除后是否观察到 normal、dead 或 unused 取决于修剪、索引清理和行指针是否仍保留）：
 
 ```sql title="toast_and_dead_slot_explore.sql"
+CREATE EXTENSION IF NOT EXISTS pageinspect;
 CREATE TABLE toast_orders (id int, note text);
 INSERT INTO toast_orders
 SELECT 909, string_agg(md5(i::text), '') FROM generate_series(1, 95) AS i;
@@ -267,6 +268,8 @@ FROM pg_class WHERE relname = 'toast_orders';
 -- Inspect the external TOAST pointer length in the main heap page:
 SELECT lp, lp_len, t_hoff, t_infomask FROM heap_page_items(get_raw_page('toast_orders', 0));
 
+-- Keep a live tuple on block 0 so VACUUM cannot truncate the entire heap.
+INSERT INTO toast_orders VALUES (910, 'keep');
 DELETE FROM toast_orders WHERE id = 909;
 SELECT count(*) FROM toast_orders;
 SELECT lp, lp_flags, lp_off, lp_len FROM heap_page_items(get_raw_page('toast_orders', 0));
@@ -458,11 +461,11 @@ pin_guard: all frames are pinned
 ## 延伸阅读
 
 - [PostgreSQL 18, Database Page Layout](https://www.postgresql.org/docs/18/storage-page-layout.html) 与 [Buffer Manager README](https://github.com/postgres/postgres/blob/REL_18_STABLE/src/backend/storage/buffer/README)——对照官方源码注释核查页头、`lp_flags`、环形缓冲和状态位协议
-- [CMU 15-445: Storage Models & Compression](https://15445.courses.cs.cmu.edu/fall2025/notes/06-storage3.pdf) 与 [Buffer Pools](https://15445.courses.cs.cmu.edu/fall2025/notes/07-bufferpool.pdf)——深入对比 PAX、列式压缩、LRU-K 与缓冲池设计
+- [CMU 15-445: Storage Models & Compression](https://15445.courses.cs.cmu.edu/fall2025/notes/06-storage3.pdf) 与 [Buffer Pools](https://15445.courses.cs.cmu.edu/fall2025/notes/04-bufferpool.pdf)——深入对比 PAX、列式压缩、LRU-K 与缓冲池设计
 - [PostgreSQL 18, TOAST](https://www.postgresql.org/docs/18/storage-toast.html) 与 [MySQL 8.4, InnoDB Row Formats](https://dev.mysql.com/doc/refman/8.4/en/innodb-row-format.html)——横向对照页外切片与聚簇溢出页架构
 
 [^storage-hierarchy]: [《Database System Concepts》第七版，第 12 章](https://db-book.com/slides-dir/PDF-dir/ch12.pdf)——比较主存、闪存与机械盘访问粒度、延迟及页大小折中。
-[^ftl]: [CMU 15-445, Database Storage I (Fall 2025)](https://15445.courses.cs.cmu.edu/fall2025/notes/04-storage1.pdf)——说明 SSD FTL 按页写入、按擦除块垃圾回收与内部写放大成因。
+[^ftl]: [CMU 15-445, Database Storage I (Fall 2025)](https://15445.courses.cs.cmu.edu/fall2025/notes/03-storage1.pdf)——说明 SSD FTL 按页写入、按擦除块垃圾回收与内部写放大成因。
 [^storage-models]: [CMU 15-445, Storage Models & Compression (Fall 2025)](https://15445.courses.cs.cmu.edu/fall2025/notes/06-storage3.pdf)——对比 NSM、DSM 与 PAX 布局及游程/字典/差分编码和延迟物化机制。
 [^pax]: Anastassia Ailamaki et al., [Weaving Relations for Cache Performance (VLDB 2001)](https://www.vldb.org/conf/2001/P169.pdf)——提出 PAX 在页内按列组织微页以提升缓存命中率。
 [^slotted-text]: [《Database System Concepts》第七版，第 13 章](https://db-book.com/slides-dir/PDF-dir/ch13.pdf)——介绍槽位页间接定位及空闲链表与页目录两种堆文件组织。
@@ -473,7 +476,7 @@ pin_guard: all frames are pinned
 [^innodb-page]: [MySQL 8.4, InnoDB Disk I/O and File Space Management](https://dev.mysql.com/doc/refman/8.4/en/innodb-disk-management.html)——定义 InnoDB 默认 16 KiB 页与表空间管理。
 [^innodb-row]: [MySQL 8.4, InnoDB Row Formats](https://dev.mysql.com/doc/refman/8.4/en/innodb-row-format.html) 与 [Clustered and Secondary Indexes](https://dev.mysql.com/doc/refman/8.4/en/innodb-index-types.html)——对照 `DYNAMIC` 行格式、隐藏事务/回滚字段与溢出页策略。
 [^innodb-io]: [MySQL 8.4, Configuring InnoDB I/O](https://dev.mysql.com/doc/refman/8.4/en/innodb-parameters.html#sysvar_innodb_flush_method) 与 [Buffer Pool Configuration](https://dev.mysql.com/doc/refman/8.4/en/innodb-buffer-pool.html)——说明 `O_DIRECT` 规避双重缓冲及 InnoDB 内存比例配置习惯。
-[^innodb-bp]: [MySQL 8.4, Making the Buffer Pool Scan Resistant](https://dev.mysql.com/doc/refman/8.4/en/innodb-buffer-pool.html#innodb-buffer-pool-making-scan-resistant)——说明老生代中点插入与 `innodb_old_blocks_time` 防扫描污染。
+[^innodb-bp]: [MySQL 8.4, Making the Buffer Pool Scan Resistant](https://dev.mysql.com/doc/refman/8.4/en/innodb-performance-midpoint_insertion.html)——说明老生代中点插入与 `innodb_old_blocks_time` 防扫描污染。
 [^pg-storage]: [PostgreSQL 18, Database Physical Storage](https://www.postgresql.org/docs/18/storage-file-layout.html)——说明 1 GiB 分段文件与 Main/FSM/VM/Init 四个文件分支。
 [^fsm]: [PostgreSQL 18, Free Space Map](https://www.postgresql.org/docs/18/storage-fsm.html) 与 [FSM README](https://github.com/postgres/postgres/blob/REL_18_STABLE/src/backend/storage/freespace/README)——说明 32 字节向下量化、三层最大树页与非锁并发提示语义。
 [^vm]: [PostgreSQL 18, Visibility Map](https://www.postgresql.org/docs/18/storage-vm.html)——定义 `_vm` 每页两比特标记及对仅索引扫描与清理的加速作用。

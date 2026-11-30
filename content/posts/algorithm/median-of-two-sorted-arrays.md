@@ -1,7 +1,7 @@
 ---
 title: "寻找两个正序数组的中位数：在短数组上二分切分点"
 publishDate: "2026-12-03T12:00:00+08:00"
-description: "LeetCode 4 寻找两个正序数组的中位数：将双数组合并中位数转化为较短数组上的切分点二分，推导交叉有序不变式与正负无穷哨兵处理，实现 O(log min(m, n)) 时间与常数空间。"
+description: "LeetCode 4 寻找两个正序数组的中位数：将双数组合并中位数转化为较短数组上的切分点二分，推导交叉有序不变式与正负无穷哨兵处理，实现 O(1 + log(min(m, n) + 1)) 时间与常数空间。"
 tags: ["algorithm", "binary-search", "python", "cpp"]
 ---
 
@@ -47,7 +47,7 @@ Python 的 `float("-inf")` 与 `float("inf")` 可直接与整数安全比较，�
 ```python
 class Solution:
     def findMedianSortedArrays(self, nums1: list[int], nums2: list[int]) -> float:
-        # Time complexity: O(log min(m, n))
+        # Time complexity: O(1 + log(min(m, n) + 1))
         # Space complexity: O(1) auxiliary space
         if len(nums1) > len(nums2):
             nums1, nums2 = nums2, nums1
@@ -93,7 +93,7 @@ class Solution {
 public:
     double findMedianSortedArrays(const std::vector<int>& nums1,
                                   const std::vector<int>& nums2) const {
-        // Time complexity: O(log min(m, n))
+        // Time complexity: O(1 + log(min(m, n) + 1))
         // Space complexity: O(1) auxiliary space
         if (nums1.size() > nums2.size()) {
             return findMedianSortedArrays(nums2, nums1);
@@ -137,16 +137,16 @@ public:
 };
 ```
 
-注意若通用输入中数组元素可能恰好等于 `INT_MIN` 或 `INT_MAX`，应将哨兵条件改写为带下标保护的布尔判断（如 `i > 0 && nums1[i - 1] > nums2[j]`），避免真实极值与哨兵冲突；在本题 $[-10^6, 10^6]$ 的值域下，`INT_MIN`/`INT_MAX` 严格位于所有真实元素之外。
+这里的比较使用 `<=`。即使输入中包含 `INT_MIN` 或 `INT_MAX`，同值哨兵与真实边界打平也不影响切分是否合法。取左半最大值或右半最小值时，打平给出的仍是同一个数值；两个数组不同时为空，偶数总长时两个半区也都有真实元素。
 
 ## 复杂度分析与方案对比
 
-切分点 `i` 的搜索区间长度为 $\min(m, n) + 1$，每轮将区间减半，因此时间复杂度为 $O(\log \min(m, n))$——严格优于题目要求的 $O(\log(m + n))$。算法全程只读输入数组并维护常数个整型变量，辅助空间复杂度为 $O(1)$。
+设 $s=\min(m,n)$。短数组有 $s+1$ 个候选切分点，每轮将候选区间减半，时间为 $O(1+\log(s+1))$。当短数组为空时只测试一次；当两数组等长时与 $O(\log(m+n))$ 同阶，当长度悬殊时用 $s$ 描述更精确。算法只读输入，辅助空间为 $O(1)$。
 
 | 方案 | 时间复杂度 | 辅助空间 | 核心思路 |
 | :--- | :--------- | :------- | :------- |
 | 双指针归并扫描 | $O(m + n)$ | $O(1)$ | 推进双指针直到第 $(m + n) / 2$ 步 |
 | 第 $k$ 小元素倍增排除 | $O(\log(m + n))$ | $O(1)$ | 每次比较两数组第 $k / 2$ 项，排除较小前段 |
-| 短数组切分点二分（本文） | $O(\log \min(m, n))$ | $O(1)$ | 在较短数组上二分切分点，满足交叉有序不变式 |
+| 短数组切分点二分（本文） | $O(1+\log(\min(m,n)+1))$ | $O(1)$ | 在较短数组上二分切分点，满足交叉有序不变式 |
 
 [^cpp-limits]: [cppreference：`std::numeric_limits`](https://en.cppreference.com/w/cpp/types/numeric_limits.html)——提供 `min()` 与 `max()` 常量表达式，用于构造位于 $[-10^6, 10^6]$ 值域之外的切分边界哨兵。

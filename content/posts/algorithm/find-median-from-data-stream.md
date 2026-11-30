@@ -1,7 +1,7 @@
 ---
 title: "数据流的中位数：用对顶堆维护左右两半"
 publishDate: "2026-12-10T12:00:00+08:00"
-description: "LeetCode 295 数据流的中位数：用大顶堆维护较小一半、小顶堆维护较大一半，通过固定顺序转运维持数量与大小双不变式，实现 O(log n) 插入与 O(1) 查询。"
+description: "LeetCode 295 数据流的中位数：用大顶堆维护较小一半、小顶堆维护较大一半，通过固定顺序转运维持数量与大小双不变式，实现摊还 O(log(n + 1)) 插入与 O(1) 查询。"
 tags: ["algorithm", "heap", "python", "cpp"]
 ---
 
@@ -46,7 +46,7 @@ class MedianFinder:
         self._large: list[int] = []
 
     def addNum(self, num: int) -> None:
-        # Time complexity: O(log n)
+        # Time complexity: O(log(n + 1)) amortized
         if len(self._small) == len(self._large):
             # Push into `large` first, then move its minimum to `small`.
             moved = heapq.heappushpop(self._large, num)
@@ -80,7 +80,7 @@ public:
     MedianFinder() = default;
 
     void addNum(int num) {
-        // Time complexity: O(log n)
+        // Time complexity: O(log(n + 1)) amortized
         if (small_.size() == large_.size()) {
             large_.push(num);
             small_.push(large_.top());
@@ -106,14 +106,14 @@ public:
 
 ## 复杂度分析与进阶场景对照
 
-- **时间复杂度**：每次 `addNum` 执行常数次堆插入与堆顶弹出，耗时 $O(\log n)$；`findMedian` 仅读取一个或两个堆顶，耗时 $O(1)$。
+- **时间复杂度**：令 $n$ 为插入后的元素数。`addNum` 做常数次堆顶调整，比较次数为 $O(\log(n+1))$。Python 列表和默认 C++ 优先队列的底层动态数组可能扩容，故计入元素搬移后，插入摊还 $O(\log(n+1))$，一次扩容可能耗时 $O(n)$。`findMedian` 只读取一至两个堆顶，单次 $O(1)$。
 - **空间复杂度**：两个堆共同保存已到达的全部 $n$ 个元素，辅助空间为 $O(n)$。
 
 | 场景拓展 | 推荐策略 | 原因 |
 | :--- | :------- | :--- |
 | 数据流值域固定在 `[0, 100]`（极小稠密值域） | 101 长度计数数组 + 双指针/计数定位 | 插入 $O(1)$，查询 $O(100) = O(1)$，省去堆分配 |
 | 99% 的数落在 `[0, 100]`，极少数越界 | `[0, 100]` 计数数组 + 左右溢出计数/有序结构 | 绝大多数中位数查询直接命中内部计数数组 |
-| 两个静态已排序数组求中位数 | [短数组切分点二分](/posts/algorithm/median-of-two-sorted-arrays/) | 无需额外空间，$O(\log \min(m, n))$ |
+| 两个静态已排序数组求中位数 | [短数组切分点二分](/posts/algorithm/median-of-two-sorted-arrays/) | 无需额外空间，$O(1+\log(\min(m,n)+1))$ |
 
 [^py-heapq]: [Python 文档：`heapq` — Heap queue algorithm](https://docs.python.org/3/library/heapq.html)——`heappushpop` 比先 `heappush` 再 `heappop` 少一次堆化调整。
 

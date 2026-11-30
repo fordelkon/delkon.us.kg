@@ -166,7 +166,7 @@ LCS 和编辑距离复用了同一组前缀坐标及上方、左侧、左上方�
 
 表中保留边界项，以覆盖题目允许的空串输入。
 
-[^levenshtein-1966]: [Vladimir I. Levenshtein：_Binary codes capable of correcting deletions, insertions, and reversals_ (Soviet Physics Doklady, 1966)](https://nymity.ch/sybilhunting/pdf/Levenshtein1966a.pdf)——研究二元符号的插入、删除和反转（0 与 1 互换），提供编辑距离的历史背景；本文一般字符串的三操作递推以 Wagner–Fischer 论文为依据。
+[^levenshtein-1966]: [Vladimir I. Levenshtein：_Binary codes capable of correcting deletions, insertions, and reversals_ (1965 年俄文原刊，1966 年英译)](https://www.mathnet.ru/eng/dan31411)——研究二元符号的插入、删除和反转（0 与 1 互换），提供编辑距离的历史背景；本文一般字符串的三操作递推以 Wagner–Fischer 论文为依据。
 
 [^wagner-fischer-1974]: [Robert A. Wagner, Michael J. Fischer：_The String-to-String Correction Problem_ (JACM, 1974)](https://doi.org/10.1145/321796.321811)——讨论插入、删除、替换的字符串校正问题及二维动态规划算法。
 

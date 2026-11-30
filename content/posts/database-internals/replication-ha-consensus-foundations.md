@@ -92,7 +92,7 @@ flowchart TB
 
 排查延迟必须区分字节距离与时间延迟。`pg_wal_lsn_diff` 计算的是尚未追平的 WAL 字节差——1 MB 积压在空闲时毫秒级即可重放，若回放暂停则会永远停留；而 `write_lag`、`flush_lag`、`replay_lag` 度量近期刷出 WAL 到备库回传确认的往返耗时样本，空闲无写入时可能为 `NULL`[^stats]。
 
-此外，开启热备读查询还会诱发**热备恢复冲突**（hot standby recovery conflict）[^hotstandby]。当主库 `VACUUM` 推进死元组清理界限或执行表级 DDL 时，备库收到的清理 WAL 若恰与正在运行的备库长查询重叠，备库必须二选一：要么按 `max_standby_streaming_delay`（默认 `30s`）暂停应用 WAL 等查询结束，导致整体备库延迟飙升并在超时后取消该查询；要么开启 `hot_standby_feedback = on`，由备库定期把自身最老活跃快照的 `xmin` 传回主库以暂缓清理[^hotstandby][^repconf]。后者避免了备库报表被频繁打断，代价则是备库上一个遗忘提交的长事务就能锁住主库的垃圾回收水位，引发[主库表膨胀与事务 ID 压力](/posts/database-internals/mvcc-snapshot-isolation-ssi/#vacuum空间膨胀与事务-id-回卷)。
+热备查询会与恢复过程发生冲突[^hotstandby]。发生清理冲突时，`hot_standby_feedback=on` 可以把备库仍需的旧版本水位告知主库，减少过早清理引发的查询取消，代价是长快照可能加重[主库表膨胀](/posts/database-internals/mvcc-snapshot-isolation-ssi/#vacuum空间膨胀与事务-id-回卷)。另一类冲突来自 DDL 的 ACCESS EXCLUSIVE 锁：反馈无法消除锁冲突。备库只能在允许的回放延迟内等待查询结束，或取消冲突查询以继续重放。`max_standby_streaming_delay` 约束处理已接收 WAL 的累计等待预算，之前的等待会压缩下一次冲突的可用时间[^repconf]。
 
 ### 会话一致性保证：写后读、单调读与一致前缀读
 
@@ -117,7 +117,7 @@ flowchart TB
 - **恢复工作量（只拉长 RTO，RPO = 0）**：主库断联瞬间，最高备库上的 `flush_lsn` 已经覆盖最后已确认事务，仅仅是 `replay_lsn < flush_lsn`。新主提升前必须把这段备库本地持久化的 WAL 重放完毕才可接管读写，它拉长服务恢复耗时（RTO），但未失去任何已确认订单[^standby][^failover]。
 - **真正的数据缺口（构成 RPO 丢失）**：异步模式下主库已向客户端答复成功、但尚未离开主库磁盘到达任何可用备库的那段 WAL（即旧主 `flush_lsn` 超出所有存活备库最高 `flush_lsn` 的区间），构成不可恢复的数据缺口。
 
-整体恢复耗时遵循 $T_{\text{RTO}} = T_{\text{detect}} + T_{\text{fence \& elect}} + T_{\text{replay}} + T_{\text{route}}$。过度压低探测阈值 $T_{\text{detect}}$ 虽能缩短故障响应，却会放大因 GC 停顿或瞬时丢包触发误切换的概率。
+若以故障出现至业务重新可写为计时区间，且检测、隔离与选举、追平、切流依次进行，则实际恢复耗时 $T_{\text{recovery}} = T_{\text{detect}} + T_{\text{fence \& elect}} + T_{\text{replay}} + T_{\text{route}}$；有阶段重叠时应按关键路径计时。将实测耗时与目标 RTO 对照。降低检测阈值可以缩短响应，也会增加短暂停顿触发误切换的机会。
 
 假设主库 P 因交换机隔离与备库 S1、S2 失联，但部分应用长连接依然能把订单发往 P。如果管控面此时直接提升 S1，集群里就会出现双主并行接受相互冲突写入的**脑裂**（split-brain）事故[^failover]。
 
@@ -217,7 +217,7 @@ trap 'exit 1' HUP INT TERM
 
 export PGHOST="$lab" PGUSER=labuser PGDATABASE=postgres
 initdb -D "$lab/p" -U "$PGUSER" -A trust >/dev/null
-printf "listen_addresses=''\nunix_socket_directories='%s'\nport=55431\n" "$lab" >> "$lab/p/postgresql.conf"
+printf "listen_addresses=''\nunix_socket_directories='%s'\nport=55431\nwal_log_hints=on\nwal_keep_size=128MB\n" "$lab" >> "$lab/p/postgresql.conf"
 pg_ctl -D "$lab/p" -l "$lab/p.log" -w start
 
 p() { psql -XAt -v ON_ERROR_STOP=1 -p 55431 "$@"; }
@@ -261,18 +261,24 @@ s -c 'SELECT count(*) FROM receipt WHERE id=42'
 
 PostgreSQL 18.6 的实验使用默认的 `synchronous_commit = on` 和空同步列表，`sync_state` 显示 `async`。插入订单 `42` 后，主库刷盘位置与备库接收位置都到达目标 LSN。备库暂停回放时，`replay_lsn` 仍小于目标，查询订单 `42` 的计数为 `0`。恢复回放并达到目标后，计数变为 `1`。复现时应比较位置的先后关系。主库视图可能比直接查询备库的函数更晚反映变化[^admin]。
 
-下面是留给读者的**时间线分叉与 `pg_rewind` 练习配方**（未并入上述实测记录；运行前需在建库初始化配置中先追加 `wal_log_hints=on` 并重启主备，再于同一隔离目录执行，可观测分叉写入 `999` 如何在对齐时间线 2 后被回滚清除）[^rewind]：
+下面的时间线分叉练习接续同一私有主备环境。前面的建库命令在基础备份前就设置了 `wal_log_hints=on` 和 `wal_keep_size=128MB`，后者为这个小实验保留分叉前最近共同检查点之后的 WAL。生产所需保留量取决于写入速率与断联时长；缺段时须从可用归档取回，或重新制作基础备份[^rewind]。
 
 ```bash
-# Reader exercise (requires wal_log_hints=on set on primary before pg_basebackup):
+# The old primary must retain WAL back to the last common checkpoint.
 s -c 'SELECT pg_promote()'
 s -c 'INSERT INTO receipt VALUES (99)'
+s -c 'CHECKPOINT'  # Publish the promoted timeline in pg_control.
+new_lsn=$(s -c 'SELECT pg_current_wal_flush_lsn()')
 p -c 'INSERT INTO receipt VALUES (999)'             # Divergent write on isolated old primary.
 pg_ctl -D "$lab/p" -m fast -w stop
-pg_rewind --target-pgdata="$lab/p" --source-server="host=$lab port=55432 user=$PGUSER dbname=postgres"
-touch "$lab/p/standby.signal"
-printf "primary_conninfo='host=%s port=55432 user=%s'\n" "$lab" "$PGUSER" >> "$lab/p/postgresql.conf"
-pg_ctl -D "$lab/p" -l "$lab/p_rewound.log" -w start
+# -R writes standby.signal and records the new upstream in postgresql.auto.conf.
+pg_rewind -R --target-pgdata="$lab/p" --source-server="host=$lab port=55432 user=$PGUSER dbname=postgres"
+pg_ctl -D "$lab/p" -o '-p 55431' -l "$lab/p_rewound.log" -w start || { tail -n 30 "$lab/p_rewound.log" >&2; exit 1; }
+for i in $(seq 1 30); do
+  [ "$(p -c "SELECT pg_last_wal_replay_lsn() >= '$new_lsn'::pg_lsn")" = t ] && break
+  sleep 1
+done
+[ "$(p -c "SELECT pg_last_wal_replay_lsn() >= '$new_lsn'::pg_lsn")" = t ] || exit 1
 p -c 'SELECT pg_is_in_recovery(), count(*) FILTER (WHERE id=99) AS new_ok, count(*) FILTER (WHERE id=999) AS diverged FROM receipt'
 ```
 
@@ -341,6 +347,8 @@ class RaftNode:
         if term < self.current_term:
             return False
         self.step_down(term)
+        if self.role == "candidate":
+            self.role = "follower"  # Keep the vote already cast in this term.
         if prev_index > 0:
             if prev_index > len(self.log) or self.log[prev_index - 1].term != prev_term:
                 return False
@@ -354,7 +362,7 @@ class RaftNode:
                 self.log.append(entry)
             idx += 1
         if leader_commit > self.commit_index:
-            self.commit_index = min(leader_commit, len(self.log))
+            self.commit_index = max(self.commit_index, min(leader_commit, idx))
         return True
 
 
@@ -393,6 +401,15 @@ def replicate_and_commit(leader: RaftNode, reachable: list[RaftNode], cluster_si
         return True
     return False
 
+
+# A heartbeat matches only the prefix ending at prev_index.
+candidate = RaftNode("C", role="candidate", current_term=3, voted_for="C")
+assert candidate.handle_append_entries(3, 0, 0, [], 0)
+assert candidate.role == "follower" and candidate.voted_for == "C"
+follower = RaftNode("F", current_term=3, commit_index=1,
+                    log=[LogEntry(2, 1, "shared"), LogEntry(2, 2, "old suffix")])
+assert follower.handle_append_entries(3, 1, 2, [], 2)
+assert follower.commit_index == 1
 
 nodes = {name: RaftNode(name) for name in ("N1", "N2", "N3")}
 storage = StorageNode()
@@ -460,7 +477,7 @@ phase5_healed: N1_role= follower N1_log= ['order:42=paid', 'noop:fence=2', 'orde
 - [Jepsen 一致性模型与实测分析报告](https://jepsen.io/consistency)——查看分布式数据库在网络分区、时钟漂移与陈旧读取下的真实故障复盘
 
 [^standby]: [PostgreSQL 18: Log-Shipping Standby Servers](https://www.postgresql.org/docs/18/warm-standby.html)——说明物理 WAL 流式复制、二进制兼容条件、热备限制与非选主边界。
-[^logical]: [PostgreSQL 18: Logical Replication](https://www.postgresql.org/docs/18/logical-replication.html)、[Output Plugins](https://www.postgresql.org/docs/18/logicaldecoding-output-plugins.html) 与 [Restrictions](https://www.postgresql.org/docs/18/logical-replication-restrictions.html)——说明 `pgoutput` 行级复制、DDL/序列限制与同步约束。
+[^logical]: [PostgreSQL 18: Logical Replication](https://www.postgresql.org/docs/18/logical-replication.html)、[Output Plugins](https://www.postgresql.org/docs/18/logicaldecoding-output-plugin.html) 与 [Restrictions](https://www.postgresql.org/docs/18/logical-replication-restrictions.html)——说明 `pgoutput` 行级复制、DDL/序列限制与同步约束。
 [^pub]: [PostgreSQL 18: Publication](https://www.postgresql.org/docs/18/logical-replication-publication.html) 与 [Conflicts](https://www.postgresql.org/docs/18/logical-replication-conflicts.html)——定义 `REPLICA IDENTITY` 约束与订阅端写冲突。
 [^slot]: [PostgreSQL 18: `max_slot_wal_keep_size`](https://www.postgresql.org/docs/18/runtime-config-replication.html#GUC-MAX-SLOT-WAL-KEEP-SIZE)——定义复制槽对主库 `pg_wal` 保留上限及超限失效机制。
 [^ddia]: [Martin Kleppmann: Designing Data-Intensive Applications（第 5 章）](https://dataintensive.net/)——解释时钟 LWW 丢数、$W+R>N$ 下的非线性化读异常与一致前缀因果约束。

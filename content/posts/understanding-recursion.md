@@ -603,7 +603,7 @@ ret
 
 最后区分一下源码中的 `return` 与机器指令 `ret`。在 `sumTo` 写出 `int child = sumTo(n - 1); return child + n;` 时，程序必须先发起子调用、拿到返回值并做完加法，才能确定当前函数的返回值（即便把两条语句合并写成 `return sumTo(n - 1) + n;`，求值依然如此）；返回结果初始化后，还必须按声明逆序销毁本次退出作用域时应当销毁的局部自动对象[^13]。
 
-在返回值传递上，C++20 按场景区分三种机制[^14]：第一，若 `return` 返回纯右值（如临时构造表达式 `return std::vector<int>{...};`），C++17 起标准**强制消除复制与移动**，直接在调用者目标位置就地构造；第二，若返回非易失性局部具名对象（例如 `permutations` 中的 `result`），标准允许（但不强制）**具名返回值优化**（named return value optimization, NRVO），若实施 NRVO，`result` 会直接构造在调用者预留的返回槽中（如通过 `x8` 间接传入地址），仅 `path` 在退出前析构；第三，若未能实施 NRVO，则按**隐式移动**（implicit move）规则优先将具名局部返回对象视作右值执行移动构造，因此切忌刻意写成 `return std::move(result);`——一旦加上 `std::move`，返回表达式不再是直接标识变量的名字，反而彻底堵死了 NRVO 的资格[^14]。
+C++17 起，若函数按值返回类类型，且 `return` 的纯右值表达式与返回类型是同一类（忽略 cv 限定），该表达式直接初始化结果对象。例如返回 `std::vector<int>` 时写 `return std::vector<int>{...};`，无需中间移动或复制。若表达式和返回类型不同，则还需按初始化规则考虑类型转换。对于 `return result;`，当 `result` 是非易失、非参数、具有自动存储期的局部对象，且与函数返回类型相同（忽略 cv）时，允许具名返回值优化（NRVO）。若未采用 NRVO，C++20 按隐式移动规则进行重载决议，取决于可用构造函数，结果可能是移动或复制。写成 `return std::move(result);` 会失去 NRVO 的资格。[^14]
 
 因此，源码里的 `return` 表示“开始构造返回值并准备清理局部作用域后离开当前调用”，而汇编末尾的 `ret` 只是所有计算、析构清理与栈帧恢复全部完成后，把控制权交回调用者的最后一步跳转。看清“返回前还有哪些工作没做完”，也就抓住了理解递归执行顺序、栈空间开销、显式栈字段设计以及尾递归优化边界的同一条主线。
 
@@ -647,4 +647,4 @@ ret
 
 [^13]: [C++20 工作草案 N4861: stmt.return](https://timsong-cpp.github.io/cppwp/n4861/stmt.return)——规定函数 `return` 语句初始化返回值结果与按声明逆序销毁局部自动存储期对象的先后关系。
 
-[^14]: [C++20 工作草案 N4861 §11.10.5: class.copy.elision](https://timsong-cpp.github.io/cppwp/n4861/class.copy.elision)——区分 C++17 起纯右值返回的强制构造消除、第 1.1 段允许而非强制的具名返回值优化（NRVO），以及第 3 段在未消除时把具名局部返回对象视作右值优先移动构造的隐式移动规则。
+[^14]: [C++20 工作草案 N4861，dcl.init 第 17.6.1 段](https://timsong-cpp.github.io/cppwp/n4861/dcl.init#17.6.1)规定同类纯右值直接初始化目标对象；[class.copy.elision 第 1.1、3 段](https://timsong-cpp.github.io/cppwp/n4861/class.copy.elision)分别规定 NRVO 的适用条件与隐式移动的重载决议。

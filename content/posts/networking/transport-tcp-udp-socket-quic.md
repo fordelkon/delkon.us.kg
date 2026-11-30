@@ -204,7 +204,7 @@ TCP 以字节和窗口为单位传递这种压力。进程内的[有界任务通
 
 ### 运行一次半关闭：发送结束后继续接收
 
-下面的 C 程序连接本机 IPv4 回环地址。客户端和服务端在同一进程中各有一个 Socket，轮流读写。`listen(listener, 1)` 让内核维护等待三次握手完成的**半连接队列**（SYN queue）与已完成握手的**全连接队列**（accept queue，上限受 `min(backlog, somaxconn)` 约束），因此 `connect()` 在 `accept()` 之前即可在队列中完成三次握手而不死锁；两个方向的消息都很短，远小于内核套接字缓冲，因而可以先写入缓冲区再从另一端读取。接收端每次只传 5 字节的缓冲区故意触发多次短读，读到 EOF 后才结束校验；客户端用 `shutdown(fd, SHUT_WR)` 发送 FIN 并保留接收方向[^shutdown]。
+下面的 C 程序连接本机 IPv4 回环地址。客户端和服务端在同一进程中各有一个 Socket，轮流读写。`listen(listener, 1)` 让内核维护等待三次握手完成的**半连接队列**（SYN queue）与已完成握手的**全连接队列**（accept queue，上限受 `min(backlog, somaxconn)` 约束），因此 `connect()` 在 `accept()` 之前即可在队列中完成三次握手而不死锁；两个方向的消息都很短，远小于内核套接字缓冲，因而可以先写入缓冲区再从另一端读取。接收端每次最多接收 5 字节，24 字节的请求至少要分五次读取。前四次都可能读满缓冲区，最后一次再读 4 字节；只有返回值小于本次请求长度且大于零才是短读。读到 EOF 后才结束校验；客户端用 `shutdown(fd, SHUT_WR)` 发送 FIN 并保留接收方向[^shutdown]。
 
 ```c frame="code"
 #define _POSIX_C_SOURCE 200809L
@@ -247,7 +247,7 @@ static void send_all(int fd, const char *data, size_t length) {
 
 static void receive_until_eof(int fd, const char *expected) {
     size_t remaining = strlen(expected);
-    // Deliberately tiny buffer to force multiple short reads across the byte stream.
+    // The small buffer requires multiple recv calls; an individual call can fill it.
     char buffer[5];
     for (;;) {
         ssize_t received = recv(fd, buffer, sizeof buffer, 0);
@@ -353,7 +353,7 @@ UDP 提供端口和数据报承载，一个 UDP 数据报可以包含一个或�
 
 ### 按流交付与队头阻塞
 
-HTTP/2 的多条应用流共享 TCP 字节流。缺失的 TCP 字节会阻止后续字节按序交付，即使后续字节属于别的请求，这就是传输层的**队头阻塞**（Head-of-Line Blocking，HOL）。QUIC 为每条流维护偏移量，某条流等重传时，其他数据已经连续的流仍可交付；不过若同一个丢失的 QUIC 包同时承载了流 1 和流 2 的帧，两条流仍要各自等在新包号中重发，而且多条流共享的拥塞控制与连接级资源仍会彼此影响[^4][^quic-recovery]。RFC 9002 通过包号阈值、时间阈值与**探测超时**（Probe Timeout，PTO）检测丢包，包号永不复用也消除了原包与重传包之间的 RTT 采样二义性[^quic-recovery]。
+HTTP/2 的多条应用流共享 TCP 字节流。缺失的 TCP 字节会阻止后续字节按序交付，即使后续字节属于别的请求，这就是传输层的**队头阻塞**（Head-of-Line Blocking，HOL）。QUIC 为每条流维护偏移量，某条流等重传时，其他数据已经连续的流仍可交付；不过若同一个丢失的 QUIC 包同时承载了流 1 和流 2 的帧，两条流仍要各自等在新包号中重发，而且多条流共享的拥塞控制与连接级资源仍会彼此影响[^4][^quic-recovery]。RFC 9002 用已确认包的位置和时间信息，按包号阈值或时间阈值判丢。**探测超时**（Probe Timeout，PTO）到期时，发送端发出探测以获取新的确认；单凭这次到期不得把此前未确认的包标成丢失。重发数据使用新包号，确认指向哪次发送也就有了明确依据[^quic-recovery]。
 
 | 接收端的字节视图 | 首段 | 中段 | 后段 |
 | --- | --- | --- | --- |
@@ -472,4 +472,4 @@ Linux 可用 `ss -tan state time-wait`。程序中的客户端先关闭写方向
 
 [^tcp-header]: 〔RFC〕[RFC 9293 §3.1](https://www.rfc-editor.org/rfc/rfc9293.html#section-3.1)——TCP 头字段、数据偏移、控制标志与选项。
 
-[^beej-socket]: 〔编程指南〕[Beej’s Guide to Network Programming §3.3、§5.1](https://beej.us/guide/bgnet/html/split/ip-addresses-structs-and-data-munging.html#structs)与[系统调用章节](https://beej.us/guide/bgnet/html/split/system-calls-or-bust.html#getaddrinfo)——地址族、通用存储、候选链表及释放方式。
+[^beej-socket]: 〔编程指南〕[Beej’s Guide to Network Programming §3.3、§5.1](https://beej.us/guide/bgnet/html/split/ip-addresses-structs-and-data-munging.html#structs)与[系统调用章节](https://beej.us/guide/bgnet/html/split/system-calls-or-bust.html#getaddrinfoprepare-to-launch)——地址族、通用存储、候选链表及释放方式。

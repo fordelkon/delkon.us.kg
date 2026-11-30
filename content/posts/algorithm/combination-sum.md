@@ -31,7 +31,7 @@ tags: ["algorithm", "backtracking", "python", "cpp"]
 ```python
 class Solution:
     def combinationSum(self, candidates: list[int], target: int) -> list[list[int]]:
-        # Time complexity: O(S), where S is the sum of lengths of all feasible combinations
+        # Time complexity: O(n log(n + 1) + C + S): sorting, candidate checks, output copies
         # Space complexity: O(n + target / min(candidates)) auxiliary space (excluding output)
         ordered = sorted(candidates)
         n = len(ordered)
@@ -92,7 +92,7 @@ class Solution {
 public:
     std::vector<std::vector<int>> combinationSum(std::vector<int>& candidates,
                                                  int target) const {
-        // Time complexity: O(S), where S is the sum of lengths of all feasible combinations
+        // Time complexity: O(n log(n + 1) + C + S): sorting, candidate checks, output copies
         // Space complexity: O(log n + target / min(candidates)) auxiliary space (excluding output)
         std::sort(candidates.begin(), candidates.end());
         std::vector<std::vector<int>> result;
@@ -108,7 +108,7 @@ public:
 设最小候选值为 $m = \min(\text{candidates})$，目标值为 $T = \text{target}$，数组长度为 $n$。
 
 - **递归深度与辅助空间**：一条路径最多连续选取 $\lfloor T / m \rfloor$ 个最小元素，因此调用栈深度和 `path` 长度的上界均为 $O(T / m)$。在 Python 中排序副本另占 $O(n)$，总辅助空间（不含输出）为 $O(n + T / m)$；C++ 原地排序栈空间为 $O(\log n)$，总辅助空间为 $O(\log n + T / m)$。
-- **时间复杂度**：组合总和的精确时间复杂度高度依赖输入分布与剪枝效果。一个宽松的上界是 $O(n^{T / m + 1})$（每个位置最多分叉 $n$ 次、深度至多 $T / m$）；而在实际剪枝后，时间与有效搜索树节点数及所有合法组合的总长度 $S$ 同阶（预处理排序耗时 $O(n \log n)$ 在本题数据规模下可忽略）。
+- **时间复杂度**：记 $C$ 为所有调用中实际检查的候选总数（包括触发 `break` 的候选），$S$ 为所有输出组合的长度之和。每个非根调用来自一次成功的候选检查，复制一份结果的成本等于该组合长度，所以总时间为 $O(n\log(n+1)+C+S)$。例如候选 `[2,4]`、目标 39 没有解，程序仍须搜索许多偶数部分和。即使候选只有 `[2]`，也可能沿一条长链搜索到剩余金额小于 2。
 
 将本题放回整个回溯家族中对比，可以清晰看到 `start` 参数的微小变化如何精确刻画不同组合约束：
 

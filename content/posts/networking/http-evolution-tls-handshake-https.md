@@ -32,7 +32,7 @@ Content-Length: 6
 hello
 ```
 
-`Host` 表示请求指向的主机，路径 `/hello` 标识该主机上的目标资源。对于这条响应，`Content-Length` 告诉客户端要收齐多少字节的正文。若 HTTP/1.1 服务端在开始发送时还不知道总长度（例如流式输出），可改用 `Transfer-Encoding: chunked` 进行**分块传输编码**（chunked transfer coding），按十六进制块长度分段发送并以长度为 `0` 的末块收尾；HTTP/2 与 HTTP/3 则在各自的二进制帧边界上通过流结束标志定界，不再使用 `Transfer-Encoding`[^2][^3][^4]。客户端可能需要[从 TCP 字节流分次读取](/posts/networking/transport-tcp-udp-socket-quic/#短读短写eof-与暂不可用)。
+`Host` 表示请求指向的主机，路径 `/hello` 标识该主机上的目标资源。对于这条响应，`Content-Length` 告诉客户端要收齐多少字节的正文。若 HTTP/1.1 服务端在开始发送时还不知道总长度（例如流式输出），可改用 `Transfer-Encoding: chunked` 进行**分块传输编码**（chunked transfer coding），按十六进制块长度分段发送并以长度为 `0` 的末块收尾；HTTP/2 在 DATA 或 HEADERS 帧上用 `END_STREAM` 标记该方向发送结束。HTTP/3 帧头只有类型和长度；正常响应在最后一个 HTTP/3 帧后由服务端关闭该 QUIC 流的发送方向。两种版本都不用 `Transfer-Encoding: chunked`[^2][^3][^4]。客户端可能需要[从 TCP 字节流分次读取](/posts/networking/transport-tcp-udp-socket-quic/#短读短写eof-与暂不可用)。
 
 请求方法的语义也直接决定重试与缓存边界：`GET`、`HEAD` 属于**安全方法**（safe methods），语义上只读取而不改变服务端状态；`PUT`、`DELETE` 及所有安全方法还属于**幂等方法**（idempotent methods），同一请求执行一次与多次对资源状态的影响相同；而 `POST` 通常既不安全也不幂等[^1]。代理自动重试或 TLS 0-RTT 发送早期数据时，不能只看状态码或习惯决定能否重放，必须先核对操作语义。
 

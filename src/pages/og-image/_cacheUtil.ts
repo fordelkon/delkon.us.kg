@@ -3,9 +3,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-
-// Update/bump version when changing markup in _ogMarkup.ts, or fonts/config in [...slug].png.ts
-const CACHE_VERSION = "v1";
+import { OG_IMAGE_VERSION } from "@/data/routes";
 
 // Cache directory, defaults to node_modules/.astro/og-images
 const CACHE_DIR = path.join(fileURLToPath(cacheDir), "og-images");
@@ -17,9 +15,9 @@ function checkCacheDirExists() {
 	}
 }
 
-// Returns a cache key based on CACHE_VERSION, a post's title & pubDate
+// Title and publication date also affect the artwork.
 function getCacheKey(title: string, pubDate: Date): string {
-	const content = `${CACHE_VERSION}-${title}-${pubDate.toISOString()}`;
+	const content = `${OG_IMAGE_VERSION}-${title}-${pubDate.toISOString()}`;
 
 	return crypto.createHash("sha256").update(content).digest("hex").slice(0, 16);
 }
