@@ -375,6 +375,10 @@ html[data-theme="dark"] .printer-utility-bay {
 		}
 
 		@keyframes printer-feed-fill {
+			/* WebKit can misinterpolate an implicit start during touch scrolling. */
+			from {
+				transform: scaleX(0);
+			}
 			to {
 				transform: scaleX(1);
 			}
