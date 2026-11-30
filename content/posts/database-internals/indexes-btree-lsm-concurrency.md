@@ -71,11 +71,11 @@ CREATE INDEX ix_cover ON ix_orders (tenant, minute) INCLUDE (amount);
 
 用 `INCLUDE (amount)` 把金额附加到叶层非键载荷，不改变排序且免于撑宽内部导航项。但**PostgreSQL 索引叶项不存 MVCC 版本号**，因此 `Index Only Scan` 仍须查询[可见性映射（Visibility Map）](/posts/database-internals/storage-pages-tuples-heap-files/#堆文件组织空闲空间与-toast)的 `all-visible` 位：已置位才实现零回表（`Heap Fetches: 0`）；未置位的新写页仍须逐一访问堆页核对事务可见性[^cover]。
 
-## 索引并发控制：B-link 与闩锁耦合
+### 索引并发控制：B-link 与闩锁耦合
 
 保护并发树结构不变形使用的是微秒级内存**页内容闩锁**（latch），绝不能与持续至提交的逻辑**事务锁**（lock）混为一谈[^buffers][^crab]。
 
-### 传统闩锁耦合与安全节点规则
+#### 传统闩锁耦合与安全节点规则
 
 教材用**闩锁耦合**（Latch Crabbing）保证向下搜索不踩空[^crab]：
 
@@ -83,7 +83,7 @@ CREATE INDEX ix_cover ON ix_orders (tenant, minute) INCLUDE (amount);
 - **悲观插入/删除**：从根起加 `X` 锁向下，仅当子页是**安全节点**（插入未满、删除高于半满，保证不向上传播分裂/合并）时才释放上方祖先 `X` 锁。
 - **乐观闩锁耦合**：由于分裂极少发生，修改者先全程持 `S` 锁下行、仅在叶页换取 `X` 锁；只有真撞上满页分裂才放锁退回全程 `X` 锁重跑，解除了根页串行瓶颈[^crab]。
 
-### PostgreSQL B-link 树：High Key、右链与扫描游标
+#### PostgreSQL B-link 树：High Key、右链与扫描游标
 
 PostgreSQL `nbtree` 采用 Lehman–Yao **B-link 树**架构，进一步彻底免除读者下行的双页耦合[^nbtree][^blink]：
 
@@ -605,12 +605,12 @@ Size-Tiered (T=4) | WA=1.69x | miss(noBF/BF)=5.99/0.057 | range_runs=6 | peak_SA
 B+Tree (16p buf)  | WA=9.12x | splits=51 | peak_SA=1.42x
 ```
 
-数字完美印证了理论权衡：`m/n=10, k=7` 实测误判率 `0.8080%` 贴合理论 `0.8194%`；Size-Tiered 写放大最低（`1.69x`）却有 `2.98x` 峰值空间与更多查表段；Leveled 用更高写放大（`2.60x`）压低读探测与空间峰值（`2.04x`），10-bit 布隆过滤将两者缺失点查探测均压低两个数量级；而在小缓冲池应对冷随机写入时，页式 B+ 树因整页写回录得 `9.12x` 写放大，但空间最为紧致（`1.42x`）。
+在这组输入和模拟器计量口径下：`m/n=10, k=7` 实测误判率 `0.8080%` 贴合理论 `0.8194%`；Size-Tiered 写放大最低（`1.69x`）却有 `2.98x` 峰值空间与更多查表段；Leveled 用更高写放大（`2.60x`）压低读探测与空间峰值（`2.04x`），10-bit 布隆过滤将两者缺失点查探测均压低两个数量级；而在小缓冲池应对冷随机写入时，页式 B+ 树因整页写回录得 `9.12x` 写放大，但空间最为紧致（`1.42x`）。
 
 ## 总结
 
 - 通用数据库青睐 B+ 树在于内部页无载荷带来高扇出与低树高，且叶层有序链式组织同时支持点查与范围扫描；聚簇索引与非聚簇索引的区别决定了回表代价与二级键宽。
-- PostgreSQL `nbtree` 在 8 KiB 页上结合 ~69% 随机利用率、后缀截断、倒排去重、`INCLUDE` 与跳跃扫描；`Index Only Scan` 仍须依赖可见性映射的 `all-visible` 位才能免于回表。
+- PostgreSQL `nbtree` 可用后缀截断或去重缩减特定索引条目；前文估算树高时的 69.3% 是假设填充率；`Index Only Scan` 仍须依赖可见性映射的 `all-visible` 位才能免于回表。
 - 索引并发靠微秒级内容闩锁而非事务锁保护结构；乐观闩锁耦合缓解了根页阻塞，PostgreSQL B-link 高键与右链则令读路径免除下降耦合，并由扫描游标提前记下右链防重读。
 - LSM 树用 WAL + 跳表 MemTable 与不可变 SSTable 将随机写变为顺序追加，凭重启点、$k \approx 0.693(m/n)$ 布隆过滤器与 Ribbon Filter 控制点查代价；墓碑消除必须确认底层无旧值且无老快照。
 - Leveled 与 Size-Tiered 在 RUM 三角中各自让渡写放大与空间/读放大，与 $B^\varepsilon$-树及 B+ 树共同构成连续设计光谱。

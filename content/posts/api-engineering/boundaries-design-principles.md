@@ -13,7 +13,7 @@ tags: ["api", "networking", "go"]
 
 **资源**（resource）是一个可识别的概念，**表述**（representation）是双方传递的、描述当前或期望状态的数据。Fielding 在 REST 的定义中区分了这两者：`/orders/ord_1001` 可以一直指向同一张订单，即使今天返回 `paid`，明天返回 `shipped`，后台存储也从一张表拆成了两张[^fielding]。
 
-假设 `orders` 表用 `internal_id = 42` 做连接，用 `status_code = 2` 表示已付款。把这两列原样返回后，只要有客户端写下 `status_code == 2`，重排内部状态编码就会改变订单页的行为。反方向也一样：允许创建订单的人写 `total_cents`，就等于把「谁来定价」交给了请求方。换成不易猜到的订单编号也不能代替对这张订单的访问检查。
+假设 `orders` 表用 `internal_id = 42` 做连接，用 `status_code = 2` 表示已付款。把这两列原样返回后，只要有客户端写下 `status_code == 2`，重排内部状态编码就会改变订单页的行为。反方向也一样：允许创建订单的人写 `total_cents`，就等于把「谁来定价」交给了请求方。换成不易猜到的订单编号也要做[对象级访问检查](/posts/api-engineering/authentication-authorization-sessions/#对象级访问控制)。
 
 ```mermaid mobile-direction="TB" title="订单表怎样映射成一个资源" description="客户端只提交币种、商品和数量；服务端取价并把订单和明细映射为公开视图。内部主键与状态编码不进入响应。"
 flowchart LR
@@ -30,7 +30,7 @@ flowchart LR
 
 创建订单时，客户端提交币种、商品编号和数量。服务端从价目表找到单价：`KB-01` 每件 `29900` 分，两件就是 `59800` 分。响应给出计算后的 `total_cents`、公开编号 `id` 和初始状态 `pending`。用**数据传输对象**（Data Transfer Object，DTO）明确列出可返回的字段后，存储层多加一列，序列化器不会自动把它送出去。
 
-订单与明细分表存放，不意味着客户端也该分两次读取。如果先取一页 N 张订单，再对每张订单各请求一次明细，显示一页就需要 N + 1 次请求。即使并行发送，客户端仍要处理某一份明细没取到的情况。订单详情可以在一次响应里给出金额和据以计价的 `items`；服务端负责让它们来自一致的视图。这个做法适合每单条目数有上限的场景。一个账户的全部账单流水则适合独立分页，不宜随每次订单查询返回。
+订单与明细分表存放，不意味着客户端也该分两次读取。如果先取一页 $N$ 张订单，再对每张订单各请求一次明细，显示一页就需要 $N+1$ 次请求。即使并行发送，客户端仍要处理某一份明细没取到的情况。订单详情可以在一次响应里给出金额和据以计价的 `items`；服务端负责让它们来自一致的视图。这个做法适合每单条目数有上限的场景。一个账户的全部账单流水则适合独立分页，不宜随每次订单查询返回。
 
 ### 取消是删除、局部修改，还是一次独立操作？
 
@@ -70,6 +70,26 @@ stateDiagram-v2
 
 `GET /exports/exp_2001` 返回 `200`，正文里却是 `"status":"running"`，两者并不矛盾：查询已完成，导出未完成。图中画出了成功和失败两种终态。即使任务确实经过 `running`，两次轮询之间也可能错过它。
 
+对照两个成功响应里的 `Location`，可以看出客户端下一次请求的是哪种资源。以下省略其余头字段。
+
+```http
+HTTP/1.1 201 Created
+Location: /orders/ord_1003
+Content-Type: application/json
+
+{"id":"ord_1003","status":"pending","total_cents":59800}
+```
+
+```http
+HTTP/1.1 202 Accepted
+Location: /exports/exp_2001
+Content-Type: application/json
+
+{"id":"exp_2001","status":"queued"}
+```
+
+第一个地址指向已经创建的订单，第二个地址供调用方查询导出进度。轮询时若直接看到 `succeeded`，不用为了「补看」`running` 再提交一次；那将请求另一项任务。
+
 ### 字段不合法与订单状态冲突
 
 | 状态 | 在订单接口里怎样区分 | 调用方的下一步 |
@@ -98,7 +118,7 @@ stateDiagram-v2
 }
 ```
 
-`type` 用 URI 引用区分问题类别，省略时默认为 `about:blank`，不赋予超出状态码的分类含义。`title` 是这类问题的简短摘要；`detail` 向人解释这一次为什么失败。若附 `status`，生成响应时应与实际 HTTP 状态一致。第五个标准成员 `instance` 可标识某次具体出错，本例没有生成这个标识，便不返回它[^problem]。
+`type` 用 URI 引用区分问题类别，省略时默认为 `about:blank`，不赋予超出状态码的分类含义。`title` 是这类问题的简短摘要；`detail` 向人解释这一次为什么失败。若生成方附上 `status`，其值必须与生成时的 HTTP 状态码一致。第五个标准成员 `instance` 可标识某次具体出错，本例没有生成这个标识，便不返回它[^problem]。
 
 `current_status` 和 `allowed_from` 是此问题类型的扩展成员。字段校验失败则使用另一种 `type`，并附 `errors`，例如 `{"field":"items[0].quantity","message":"must be between 1 and 1000"}`。客户端按 `type` 和已约定的字段分支，忽略不认识的扩展，不解析 `detail` 的措辞。Google AIP-193 虽然采用 `google.rpc.Status` 和 `ErrorInfo`，同样把机器使用的 `domain`、`reason` 与给人看的文字分开[^problem][^aip193]。
 
@@ -139,27 +159,7 @@ shipped 409
 paid 422
 ```
 
-前两次给的是同一条原因，只有当前状态不同。最后一次订单允许取消，但请求没有说清原因。在真实服务里，读取当前状态与保存下一状态要放在同一个受保护的更新中；这个纯函数只演示决策，不能防止另一笔事务在检查之后发货。
-
-再看两份响应摘录（省略与例子无关的头字段）。这一次直接看报文，不必启动工作队列：
-
-```http
-HTTP/1.1 201 Created
-Location: /orders/ord_1003
-Content-Type: application/json
-
-{"id":"ord_1003","status":"pending","total_cents":59800}
-```
-
-```http
-HTTP/1.1 202 Accepted
-Location: /exports/exp_2001
-Content-Type: application/json
-
-{"id":"exp_2001","status":"queued"}
-```
-
-第一个地址指向已经创建的订单，第二个地址供调用方查询导出进度。轮询时若直接看到 `succeeded`，不用为了「补看」`running` 再提交一次；那将请求另一项任务。
+前两次给的是同一条原因，只有当前状态不同。最后一次订单允许取消，但请求没有说清原因。在真实服务里，[读取当前版本并有条件地更新](/posts/api-engineering/contracts-schema-openapi/#条件写把版本带到更新点)要在存储层原子完成；这个纯函数只演示决策，不能防止另一笔事务在检查之后发货。
 
 ## 总结
 

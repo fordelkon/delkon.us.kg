@@ -176,7 +176,7 @@ MAC 只列末字节，完整地址见上表。R1 和 R2 各更新一遍 IPv4 头
 | 目的不可达 | `3` | `1` | 报告网络、主机、端口不可达等；IPv4 中需要分片但置 DF 时对应 `Type 3 Code 4` |
 | 数据包过大（Packet Too Big） | 归入 `Type 3 Code 4` | `2` | IPv6 路由器遇超长包时返回携带下一跳 MTU 的独立类型[^3] |
 | 超时（Time Exceeded） | `11` | `3` | TTL / Hop Limit 耗尽或分片重组超时，`traceroute` 借此收集逐跳响应 |
-| 邻居发现（NDP） | 由独立 ARP 协议负责 | `133`–`137` | RS、RA、NS、NA 与重定向；全盘封禁 ICMPv6 会直接中断本地交付 |
+| 邻居发现（NDP） | 地址解析用 ARP，路由器发现和重定向另有 ICMPv4 机制 | `133`–`137` | IPv6 用 RS、RA、NS、NA 与重定向完成不同任务；阻断邻居请求、通告会妨碍新邻居的地址解析[^ndp-roles] |
 
 ### ICMP Echo Request 的报文布局
 
@@ -188,7 +188,7 @@ Echo Request 的 ICMP 头占 8 字节，依次是类型（`8`）、代码（`0`�
 
 IPv6 路由器遇到 Hop Limit 耗尽时可返回超时报文，遇到包超过出接口允许的大小时会返回**数据包过大**（Packet Too Big）报文[^3]。**路径最大传输单元**（Path Maximum Transmission Unit，PMTU）取路径上各链路 MTU 的最小值。源端可用这类报文调整对 PMTU 的估计，参见第八篇的[路径 MTU 诊断](/posts/networking/network-diagnostics-performance-troubleshooting/#mtumss-与-pmtud-黑洞)[^pmtu]。
 
-ICMP 差错报文之所以能被发送端关联到具体连接或 `traceroute` 探测，是因为它在自身头部后面**内嵌了触发差错的原 IP 包片段**：RFC 1812 要求 IPv4 路由器尽量附带原包内容，但差错报文总长不超过 576 字节（至少含原 IP 头与传输层前 8 字节，即包含端口或 ICMP 标识符）；ICMPv6 则附带尽可能多的原包字节以使总长不超过 1280 字节[^icmp-payload][^3]。这也意味着经过 NAT 的连接收到外网发回的 ICMP 差错时，网关同样需要改写内嵌原包头里的地址与端口。为防止差错雪崩，规范禁止对 ICMP 差错报文自身回发差错，通常也不对链路广播或组播包生成差错（ICMPv6 Packet Too Big 等少数例外），且路由器会对差错发送限速[^icmp-payload][^icmpv6-rules]。
+ICMP 差错报文之所以能被发送端关联到具体连接或 `traceroute` 探测，是因为它在自身头部后面**内嵌了触发差错的原 IP 包片段**：RFC 1812 要求 IPv4 路由器尽量附带原包内容，但差错报文总长不超过 576 字节（至少含原 IP 头与传输层前 8 字节，即包含端口或 ICMP 标识符）；ICMPv6 则附带尽可能多的原包字节以使总长不超过 1280 字节[^icmp-payload][^3]。这也意味着经过 NAT 的连接收到外网发回的 ICMP 差错时，网关要查回原映射，把内嵌包中的已转换字段还原；NAPT 还需处理可用的端口或查询标识符[^icmp-nat]。为防止差错雪崩，规范禁止对 ICMP 差错报文自身回发差错，通常也不对链路广播或组播包生成差错（ICMPv6 Packet Too Big 等少数例外），且路由器会对差错发送限速[^icmp-payload][^icmpv6-rules]。
 
 :::tip[怎样解读 traceroute 的星号]
 `*` 表示对应探测在等待窗口内没有获得预期回应，可能涉及控制报文限速、过滤、回程丢失或路径变化。它不能单独证明业务包在该处丢弃；后续跳或目标有响应时，尤其不能把中间星号当作转发故障。响应包的源地址也未必就是探测包经过的入口接口。
@@ -472,3 +472,7 @@ traceroute -n -m 5 -q 1 -w 1 example.com
 [^bridge]: 〔平台与实现〕[Docker Engine：Bridge network driver](https://docs.docker.com/engine/network/drivers/bridge/)与 [Linux veth(4)](https://man7.org/linux/man-pages/man4/veth.4.html)——bridge 驱动的连通、转换与端口发布，以及 veth 对在命名空间之间的连接方式。
 
 [^iproute]: 〔平台与实现〕[Linux ip-route(8)](https://man7.org/linux/man-pages/man8/ip-route.8.html)——路由类型、`show table all` 的显示范围与 `get` 的按条件选路查询。
+
+[^ndp-roles]: 〔RFC〕[RFC 4861 §3.1–3.2](https://www.rfc-editor.org/rfc/rfc4861.html#section-3.1)——IPv6 邻居发现的功能，以及与 IPv4 地址解析、路由器发现和重定向机制的对应关系。
+
+[^icmp-nat]: 〔RFC〕[RFC 5508 §4.2.1，REQ-4](https://www.rfc-editor.org/rfc/rfc5508.html#section-4.2.1)——NAT 如何按活动映射转换入站 ICMP 差错及其内嵌报文。

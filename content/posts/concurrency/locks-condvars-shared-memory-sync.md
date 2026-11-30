@@ -30,7 +30,7 @@ tags: ["concurrency", "synchronization", "rust", "cpp"]
 
 原子操作与一次性初始化留到[《并发编程（三）：原子操作与内存模型》](/posts/concurrency/atomics-memory-model/)，许可怎样限制资源用量则由第五篇的[信号量与资源并发数](/posts/concurrency/message-passing-workers-backpressure/#信号量与资源并发数)展开。
 
-## Send / Sync：跨线程传递与共享
+### Send / Sync：跨线程传递与共享
 
 Rust 用两项类型约束区分“能转移给另一线程”与“能被多个线程共享”：
 
@@ -66,8 +66,8 @@ fn main() {
                 // Keep the entire read-modify-write operation under one lock.
                 let mut value = counter.lock().unwrap();
                 *value += 1;
-                // Scope the guard inside each iteration so threads interleave per increment
-                // rather than holding the mutex across all 1000 iterations.
+                // Dropping the guard here lets another thread acquire the lock.
+                // The same thread may also acquire it on its next iteration.
             }
         }));
     }
@@ -422,9 +422,9 @@ fn main() {
 
 ### Semaphore：许可决定能否进入
 
-**信号量**（semaphore）记录可用许可：获取消耗许可，没有足够许可就等待；释放增加许可，即使当时没有等待者，之后也可以领取；信号量也不要求像 Barrier 那样等一批参与者到齐[^9]。一个初值为 1 的二值信号量看似也能限流成单人进入，但它与 `Mutex` 有本质的所有权差别：`Mutex` 有明确的所有者（例如 POSIX 要求由加锁线程自己解锁、Rust 的 `MutexGuard` 实现 `!Send` 禁止跨线程移交、且操作系统能基于所有者实现优先级继承）；信号量则**没有所有权约束**——任何线程或任务都能调用释放接口增加许可，甚至像 Tokio 的 `OwnedSemaphorePermit`（由 `acquire_owned()` 返回）还会故意跨任务、跨线程转移并在被丢弃时归还许可。若把二值信号量当锁使用，误多释放一次许可就会悄然破坏互斥。
+**信号量**（semaphore）记录可用许可：获取消耗许可，许可不足时等待；释放增加许可，之后到达的任务也可以领取。它适合表达“最多允许多少个任务进入”，而 Barrier 约定的是一轮必须有多少次到达[^9]。Rust 标准库的 `MutexGuard` 不能跨线程移交；Tokio 的 `OwnedSemaphorePermit` 则可以交给负责实际工作的任务，由后者在结束时归还。用许可数模拟互斥时，额外增加许可会破坏原来的并发上限[^guard][^21]。
 
-以 Tokio 为例，`acquire().await` 返回的许可在被丢弃时归还；需要转给新任务时可使用 `acquire_owned()`。Tokio 按请求顺序分配许可，多许可请求在队首时可能让后面的小请求一起等[^21]。同时要区分阻塞锁与异步等待边界：在异步任务中跨 `.await` 持有阻塞型的 `std::sync::MutexGuard`，会占住执行器线程并引发调度停顿或死锁，详见[《并发编程（六）：异步并发与任务的生命周期》](/posts/concurrency/async-concurrency-task-lifecycle/#持锁跨-await-的等待依赖)；关于如何用许可限制资源并发数，见第五篇的[信号量与资源并发数](/posts/concurrency/message-passing-workers-backpressure/#信号量与资源并发数)。
+Tokio 按请求顺序分配许可，队首若一次申请多份许可，后面只需一份的任务也可能要等。第五篇用[信号量限制在途任务](/posts/concurrency/message-passing-workers-backpressure/#信号量与资源并发数)。另一种等待发生在同步锁上：任务持有 guard 后遇到 `.await`，若同一执行线程上的另一任务调用阻塞式 `lock()` 等这把锁，前一任务就可能失去恢复执行、释放锁的机会。完整的[等待环分析](/posts/concurrency/async-concurrency-task-lifecycle/#持锁跨-await-的等待依赖)在第六篇[^21]。
 
 ## 减少共享可变状态
 
@@ -451,6 +451,8 @@ Rust 的所有权与借用规则提供了另一种约束：默认情况下，共
 - [Berkeley CS162：Semaphores, Monitors, and Readers/Writers](https://cs162.org/static/lectures/9-1up.pdf)——用操作系统课程中的经典问题继续理解这些机制如何组合
 - [Is Parallel Programming Hard, And, If So, What Can You Do About It?](https://mirrors.edge.kernel.org/pub/linux/kernel/people/paulmck/perfbook/perfbook.html)——从缓存一致性、锁竞争到无锁同步的系统工程读本
 - 不想在本机配置环境的话，Rust 代码可以放到 [Rust Playground](https://play.rust-lang.org) 运行，C++ 代码可以放到 [C++ Playground](https://programiz.pro/ide/cpp) 运行
+
+[^guard]: [Rust `MutexGuard`](https://doc.rust-lang.org/std/sync/struct.MutexGuard.html)——标准库 guard 不实现 `Send`，以适应要求在加锁线程上解锁的平台。
 
 [^1]: [Rust `Send`](https://doc.rust-lang.org/std/marker/trait.Send.html)与[`Sync`](https://doc.rust-lang.org/std/marker/trait.Sync.html)——跨线程所有权与引用的安全条件、自动实现与手工实现的责任。
 

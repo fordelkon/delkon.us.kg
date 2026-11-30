@@ -1,15 +1,15 @@
 ---
-title: "缓存系统（七）：压测、指标与生产诊断"
+title: "缓存系统（七）：压测、回源计数与尾延迟诊断"
 description: "用同一条商品轨迹比较两档缓存容量，把应用命中、实际查库、Redis 计数和端到端分位数对齐，区分路由错误、拒写、慢命令和输出积压。"
 publishDate: "2027-01-23T12:00:00+08:00"
 tags: [caching, database, python]
 ---
 
-商品详情报警：p99 从 40 毫秒升到 180 毫秒，Redis 仪表盘却显示 99% 命中。先别调淘汰策略。两个数字可能同时正确：最慢的是打到数据库的 1% 请求，也可能全都命中了，但同一个节点要把大商品卡片送给读得很慢的客户端。还有一种更简单的解释：应用已经超时绕过 Redis，那些请求根本不在 Redis 的命中率分母里。
+商品详情报警：端到端 p99 从 40 毫秒升到 180 毫秒，Redis 仪表盘却显示 99% 命中。如果 100 次详情读取中有 2 次因连接超时绕过 Redis，这两次都可能在数据库排队，Redis 的命中率却完全看不见它们。换一种情况，即使慢请求命中了 Redis，大对象的传输也可能耗掉大半时间。要区分两者，得把慢请求对应到实际经过的路径。
 
 ## 一次商品读取要记几本账
 
-为同一个请求记开始时间、完成或超时、所走路径；在实际调用数据库的位置计数，而不是在“发现缓存缺失”的分支上计数。十个请求可以[共享一次加载](/posts/caching-systems/cache-failures-thundering-herd-hotkeys/)，一次超时重试也可能发出两次数据库调用。分位数按可合并的延迟直方图汇总，先合并桶再算分位数，不平均各节点的 p99。
+为同一个请求记开始时间、完成或超时、所走路径；在实际调用数据库的位置计数，而不是在“发现缓存缺失”的分支上计数。十个请求可以[共享一次加载](/posts/caching-systems/cache-failures-thundering-herd-hotkeys/)，一次超时重试也可能发出两次数据库调用。分位数按可合并的延迟直方图汇总，在相同时间窗内先合并边界一致的经典直方图桶，再估算整体 p99。每台机器各自报告的 p99 已经丢失了请求分布，直接取平均无法还原总体分位数[^histogram]。
 
 | 观测位置 | 在同一时间窗记录 | 能与谁相互印证 |
 | --- | --- | --- |
@@ -82,7 +82,7 @@ for cap in (4, 8):
 
 ## 命中下降：先找请求，再找消失的键
 
-这个 SQLite 实验展示了缓存容量如何改变查库次数。同样的查询结果可以来自开销很不一样的执行计划，《数据库系统概念》第 16 章先列等价计划，再区分估算代价与实际执行[^dbbook]。这里也要分开两个问题：数据库慢，是每条查询扫了更多行，还是原有快查询被多发了一千次？前者取实际计划与行数，后者沿回源计数往上查。
+实验中每次回源使用相同的查询计划。线上“数据库变慢”还有另一种可能：计划变化让每次查询扫了更多行。先用应用计数判断查询次数是否增加，再用[执行计划中的估计与实际行数](/posts/database-internals/query-processing-execution/)检查单次查询。
 
 若把 L2 接进真实路径，先用一条能手算的输入验证采集点。以下 Bash 段只对独占测试实例运行，`sock` 指向它的 Unix socket，没有并行客户端。A 为预热商品，B 为冷商品，源站用本地函数代替。脚本打印同一窗口两端的 Redis 快照，再打印应用在窗口内数到的命中与回源。
 
@@ -125,7 +125,7 @@ stats; printf 'app_hits=%d origin_calls=%d\n' "$hits" "$calls"
 
 [^ostep]: Arpaci-Dusseau 与 Arpaci-Dusseau，[OSTEP 页替换策略配套实验](https://github.com/remzi-arpacidusseau/ostep-homework/tree/master/vm-beyondphys-policy)，通过固定引用串、容量和计算模式对照逐次命中；这里借用的是控制变量的方法。
 [^info]: Redis，[INFO](https://redis.io/docs/latest/commands/info/)，定义键查找、过期、淘汰、连接拒绝、内存、复制与错误统计的计量口径。
-[^dbbook]: Silberschatz、Korth、Sudarshan，[Database System Concepts，第七版，第 16 章课件](https://www.db-book.com/slides-dir/PPTX-dir/ch16.pptx)，开篇用等价表达式、执行算法和计划估算区分结果与代价。
+[^histogram]: Prometheus，[Histograms and summaries](https://prometheus.io/docs/practices/histograms/)，说明如何跨实例合并直方图，以及为什么预先计算的分位数不能取平均。
 [^bench]: Redis，[How fast is Redis?](https://redis.io/docs/latest/operate/oss_and_stack/management/optimization/benchmarks/)，列出键空间、连接数、流水线和负载发生器带来的测量差异。
 [^evict]: Redis，[Key eviction](https://redis.io/docs/latest/develop/reference/eviction/)，区分容量淘汰与无法为写入腾出空间时的响应。
 [^slow]: Redis，[SLOWLOG GET](https://redis.io/docs/latest/commands/slowlog-get/)，说明计时不含与客户端通信或发送回复。

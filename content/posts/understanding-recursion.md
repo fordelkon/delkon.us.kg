@@ -9,7 +9,7 @@ tags: ["algorithm", "recursion", "cpp"]
 
 `sumTo(3)` 把加法留到 `sumTo(2)` 返回以后。调用深入到 `sumTo(0)` 时，三次加法都还没做，每一层只记着自己该加的那个数。
 
-下面的函数计算从 $1$ 到 $n$ 的整数和；契约约定 $0 \le n \le 65\,535$（以 32 位有符号 `int` 表示结果且 $n = 0$ 对应空和 `0`）。注意代码仅判断 `n == 0`：若违约传入负数，函数会一路递减跳过零点，最终耗尽调用栈并在触发有符号下溢前崩溃（或触发未定义行为）。
+下面的函数计算从 $1$ 到 $n$ 的整数和；契约约定 $0 \le n \le 65\,535$（以 32 位有符号 `int` 表示结果且 $n = 0$ 对应空和 `0`）。这个上界只保证求和结果可表示，实际可递归的深度还受线程栈限制。负数不在契约内，继续减一无法到达基本情况。
 
 ```cpp
 // Precondition: 0 <= n <= 65535 (so sum n*(n+1)/2 fits in 32-bit signed int).
@@ -34,11 +34,9 @@ int sumTo(int n) {
 
 `sumTo(0)` 返回 `0` 时，只有最内层出栈。栈顶随即回到 `sumTo(1)`，它算出 `0 + 1` 后再把结果交给 `sumTo(2)`。同样的过程逐层重复，直到 `sumTo(3)` 返回 `6`。图中展示的是逻辑栈帧，实际存储方式见[从调用模型到 AArch64 实现](#从调用模型到-aarch64-实现)。
 
-## 线性递归：一个子问题，进入与返回
+### 线性递归：一个子问题，进入与返回
 
 `sumTo` 每层至多发起一次递归调用，调用链呈一条直线展开。这是**线性递归**（linear recursion）的基本形态：当前问题先归约为一个更小的同类子问题，再根据任务决定工作放在递归调用之前还是之后。
-
-在 `sumTo` 中，每层都要等子调用返回后才能做加法。处理 $n = 3$ 的那一帧保留自己的 `n = 3`，处理 $n = 2$ 的那一帧保留自己的 `n = 2`——变量名相同，但分属不同栈帧。
 
 把处理动作放在递归调用的不同侧，执行顺序就会完全相反：
 
@@ -265,7 +263,7 @@ std::vector<std::vector<int>> permutations(const std::vector<int>& values) {
 
 ### 重叠子问题与状态缓存
 
-前面的二叉树里，左右子树互不共享节点；但在很多递推问题中，不同分支会反复走到同一个子问题。以斐波那契数列 $F(0) = 0$、$F(1) = 1$、$F(n) = F(n - 1) + F(n - 2)$（$n \ge 2$）为例，求 `fibonacci(5)` 需要先求 `fibonacci(4)` 和 `fibonacci(3)`，而 `fibonacci(4)` 内部又会再求一次 `fibonacci(3)`。直接按定义递归，相同子问题会被重复展开 $2F(n + 1) - 1 = \Theta(\varphi^n)$ 次（其中 $\varphi = \frac{1 + \sqrt{5}}{2}$），呈指数爆炸。
+前面的二叉树里，左右子树互不共享节点；但在很多递推问题中，不同分支会反复走到同一个子问题。以斐波那契数列 $F(0) = 0$、$F(1) = 1$、$F(n) = F(n - 1) + F(n - 2)$（$n \ge 2$）为例，求 `fibonacci(5)` 需要先求 `fibonacci(4)` 和 `fibonacci(3)`，而 `fibonacci(4)` 内部又会再求一次 `fibonacci(3)`。若把首次调用和基本情况也计入，朴素递归的总调用数满足 $C(0)=C(1)=1$、$C(n)=1+C(n-1)+C(n-2)$。由归纳法得 $C(n)=2F(n+1)-1$。例如 $F(5)$ 共调用 15 次，其中对 $F(3)$ 的调用有两次[^3]。
 
 **记忆化**（memoization）在递归过程中缓存已经算出的状态结果：第一次算完某个状态时写入缓存，后续任何分支再次遇到同一状态时直接读取返回[^3]。下面的实现约定合法输入为 $0 \le n \le 92$——在常见的 64 位有符号 `long long` 下，$F(92) = 7\,540\,113\,804\,746\,346\,429$ 是仍能精确表示的最大斐波那契数，$F(93)$ 就会有符号溢出触发未定义行为[^4]。同时代码在入口对 `n <= 0` 提前返回，避免下文 `static_cast<std::size_t>(n)` 将负数回绕成超大无符号长度：
 
@@ -285,7 +283,7 @@ long long fibonacciDfs(int n, std::vector<long long>& memo) {
         return memo[index];
     }
 
-    // Evaluate `n - 1` first so the right branch `n - 2` hits the populated cache.
+    // Evaluate the left branch first. Non-base states it computes can be reused.
     long long previous = fibonacciDfs(n - 1, memo);
     long long beforePrevious = fibonacciDfs(n - 2, memo);
     memo[index] = previous + beforePrevious;
@@ -304,7 +302,7 @@ long long fibonacci(int n) {
 
 这里子问题的答案完全由参数 $n$ 决定，与从哪条调用路径到达无关。由于合法的斐波那契数均为非负数，可以用 `-1` 表示“尚未计算”。计算 `fibonacci(5)` 时，左支 `fibonacciDfs(4, memo)` 展开过程中已经算出了 `memo[3] = 2` 和 `memo[2] = 1`，随后右支 `fibonacciDfs(3, memo)` 以及内部右侧调用 `fibonacciDfs(2, memo)` 都会直接命中缓存返回，不再继续向下递归：
 
-```mermaid title="fibonacci(5) 的记忆化依赖有向无环图（DAG）" description="实线表示真正向下展开的递归调用与缓存写入；虚线表示子问题已被左侧分支算出，再次遇到时直接命中 memo 短路返回，总调用数为 2n - 1。"
+```mermaid title="fibonacci(5) 的记忆化依赖有向无环图（DAG）" description="实线表示首次展开或直接返回基本值，虚线表示读取已缓存的结果。计算 F(5) 时，F(2) 至 F(5) 各展开一次，共调用九次。"
 flowchart TB
  f5["fibonacci(5)"] -->|首次计算| f4["fibonacci(4)<br/>写入缓存 F(4) = 3"]
  f5 -.->|"命中缓存 F(3) = 2"| f3["fibonacci(3)<br/>写入缓存 F(3) = 2"]
@@ -355,10 +353,10 @@ flowchart TB
 核对任一递归算法的复杂度，可以拆成四个互相独立的问题：递归调用总共发生多少次、每次调用做多少工作、任意时刻同时存活多少状态（决定调用栈或显式栈的峰值开销），以及结果集本身占多少空间。以本文的 `permutationDfs` 为例（$n \ge 1$）：全排列共有 $n!$ 个叶节点，每个叶节点复制长度为 $n$ 的 `path`，合占 $\Theta(n \cdot n!)$ 时间；而在深度 $k \in \{0, 1, \dots, n - 1\}$ 的每个内部节点上，共有 $\frac{n!}{(n - k)!}$ 次调用，每轮循环都复制并擦除长度为 $n - k$ 的容器 `next`，单节点工作量为 $\Theta((n - k)^2)$。令 $m = n - k$ 对所有内部层求和：
 
 $$
-\sum_{k=0}^{n-1} \frac{n!}{(n - k)!}(n - k)^2 = n! \sum_{m=1}^{n} \frac{m^2}{m!} < 2e \cdot n! = \Theta(n!)
+\sum_{k=0}^{n-1} \frac{n!}{(n - k)!}(n - k)^2 = n! \sum_{m=1}^{n} \frac{m^2}{m!} < 2e \cdot n!
 $$
 
-其中无穷级数 $\sum_{m=1}^{\infty} \frac{m^2}{m!} = \sum_{m=2}^{\infty} \frac{1}{(m-2)!} + \sum_{m=1}^{\infty} \frac{1}{(m-1)!} = 2e$。因此内部节点的容器拷贝开销仅为 $\Theta(n!)$，严格被叶节点 $\Theta(n \cdot n!)$ 的结果复制主导；与此同时，从根到叶的 $n$ 个活跃调用层各自保留一份 `next` 副本，总元素数为 $\sum_{m=0}^{n-1} m = \Theta(n^2)$（改用共享 `used` 标记或原地交换即可把辅助空间压回 $O(n)$）。
+其中 $n \ge 1$ 时有限和至少为 1，而无穷级数 $\sum_{m=1}^{\infty} \frac{m^2}{m!} = \sum_{m=2}^{\infty} \frac{1}{(m-2)!} + \sum_{m=1}^{\infty} \frac{1}{(m-1)!} = 2e$。因此内部节点的容器拷贝开销仅为 $\Theta(n!)$，严格被叶节点 $\Theta(n \cdot n!)$ 的结果复制主导；与此同时，从根到叶的 $n$ 个活跃调用层各自保留一份 `next` 副本，总元素数为 $\sum_{m=0}^{n-1} m = \Theta(n^2)$（改用共享 `used` 标记或原地交换即可把辅助空间压回 $O(n)$）。
 
 未记忆化的 Fibonacci 递归调用树有指数数量的节点。加入缓存后，每个非基本状态只展开一次，缓存命中调用也只有线性数量，因此实际调用总数和总时间均为 $O(n)$。对本文初始缓存全为 `-1` 的实现，当 $n \ge 2$ 时，状态 $2$ 到 $n$ 各展开一次、各发起两次子调用，加上最初的调用，总调用数恰为 $1 + 2(n - 1) = 2n - 1$。
 
@@ -499,7 +497,7 @@ std::size_t heightIterative(const Node* root) {
 
 可见**返回后剩余什么工作，显式栈里就要多存什么字段**：`stage` 显式接管了返回地址，`leftHeight` 接管了跨右子树调用存活的局部变量，而 `returned` 接管了子调用返回值。若遇上 `f` 调 `g`、`g` 又调 `f` 的**互递归**（mutual recursion），把“当前该调度哪个函数”作为枚举状态一同放入帧结构或外层循环状态中即可收拢为单循环状态机；当多个分支以尾调用形式相互跳转、却无法依赖语言层 TCO 时，也可以让每次执行只返回一个“下一步要调用的函数闭包”交给外层 `while` 驱动，这种调度循环称为**蹦床**（trampoline）。
 
-在复杂度上，显式栈后序遍历与 `heightIterative` 一样只处理每个节点常数次，时间复杂度均为 $O(N)$；任意时刻栈中仅保存当前根到叶路径上的祖先待办记录及其未访问的兄弟节点，空间复杂度同样为 $O(h)$。改用显式栈并没有降低渐进空间量级，而是把状态保存在容量远大于线程栈的堆内存容器中——操作系统线程的调用栈通常只有几 MB 上限（例如受 Linux `RLIMIT_STACK` 限制并在末尾设保护页，越界即触发 `SIGSEGV`），Python 等解释器也会通过 `sys.getrecursionlimit()` 主动截断过深调用链[^8]；退化链深度达到 $O(N)$ 时，显式栈可避免耗尽有限的调用栈。
+在复杂度上，显式栈后序遍历与 `heightIterative` 一样只处理每个节点常数次，时间复杂度均为 $O(N)$；任意时刻栈中仅保存当前根到叶路径上的祖先待办记录及其未访问的兄弟节点，空间复杂度同样为 $O(h)$。退化树的深度可达 $N$。显式栈把这些待办记录移入可增长的容器，容量仍受可用内存限制。线程栈的大小取决于运行环境。例如 Linux NPTL 创建新线程时，进程启动时的 `RLIMIT_STACK` 软限制若为有限值，就决定默认栈大小，创建方也可以显式指定大小。Python 另有解释器递归深度限制，可用 `sys.getrecursionlimit()` 查询[^8]。
 
 ### 转换时先列出需要保留的信息
 
@@ -529,7 +527,7 @@ std::size_t heightIterative(const Node* root) {
 
 [《并发编程（一）：并发、并行与执行单元》](/posts/concurrency/parallelism-execution-units/#线程)提到，每个线程拥有私有的程序计数器、寄存器上下文和线程栈。函数调用完全发生在同一条线程执行流内部，只需按约定的指令读写寄存器和栈内存，无需陷入内核切换线程。
 
-以 AArch64 架构与 AAPCS64 调用约定为例，硬件提供寄存器和跳转指令，调用约定则规定参数怎么传、哪些寄存器跨调用必须保留[^9]；macOS 等 Apple 平台在通用 AAPCS64 之上另有平台约束：例如 `x29` 必须始终指向有效帧记录、`x18` 保留给平台使用（应用代码不得读写），并且用户态在 `SP` 以下划有 128 字节**红区**（red zone）供不再发起子调用的**叶函数**（leaf function）免调 `SP` 暂存局部数据，但像 `sumTo` 这样会再次发起 `BL` 的**非叶函数**（non-leaf function）不能依赖红区，必须先显式下调 `SP` 分配栈帧[^10]：
+以 AArch64 和 AAPCS64 为例，硬件提供寄存器与跳转指令，调用约定规定参数传递及寄存器保存责任[^9]。Apple 平台保留 `x18`，要求 `x29` 指向有效帧记录，但允许叶函数或尾调用省去自身的记录。用户态可临时使用 `SP` 以下 128 字节的**红区**（red zone）。递归版 `sumTo` 执行下一次 `BL` 时，被调函数可能覆盖这片空间，所以跨调用仍需使用的数据要另行保存[^10]。
 
 | 状态或寄存器           | 在函数调用中的角色                                                                                   |
 | ---------------------- | ---------------------------------------------------------------------------------------------------- |
@@ -627,7 +625,7 @@ C++17 起，若函数按值返回类类型，且 `return` 的纯右值表达式�
 
 [^3]: [MIT 6.006, Lecture 19: Dynamic Programming I: Fibonacci, Shortest Paths](https://ocw.mit.edu/courses/6-006-introduction-to-algorithms-fall-2011/resources/lecture-19-dynamic-programming-i-fibonacci-shortest-paths/)——以斐波那契数列为例引入记忆化（memoization）、重叠子问题复用与动态规划递推，将指数级展开降为按状态数线性求解。
 
-[^4]: [C++20 工作草案 N4861: basic.fundamental](https://timsong-cpp.github.io/cppwp/n4861/basic.fundamental)——规定 `long long int` 至少具备 64 位有符号表示范围；在常见 64 位补码实现下，$F(92)$ 为最大不溢出斐波那契数，$F(93)$ 会导致有符号整数溢出这一未定义行为。
+[^4]: C++20 工作草案 N4861 的 [basic.fundamental](https://timsong-cpp.github.io/cppwp/n4861/basic.fundamental) 给出整数类型的最小宽度，[expr.pre 第 4 段](https://timsong-cpp.github.io/cppwp/n4861/expr.pre#4) 规定表达式结果超出其类型可表示范围时的行为。本文的 $F(92)$ 上界按有符号 64 位计算。
 
 [^5]: [SICP Comparison Edition §1.2.1: Linear Recursion and Iteration](https://sicp.sourceacademy.org/chapters/1.2.1.html)——区分沿着调用链积压待完成操作的递归计算过程，以及只依靠固定状态变量更新推进的迭代计算过程，并讨论尾递归实现。
 
@@ -635,11 +633,11 @@ C++17 起，若函数按值返回类类型，且 `return` 的纯右值表达式�
 
 [^7]: [SICP Comparison Edition §5.1.4: Using a Stack to Implement Recursion](https://sicp.sourceacademy.org/chapters/5.1.4.html)——在寄存器机器模型中用 `save`/`restore` 把子调用返回后仍需继续使用的状态与返回继续点压栈并按后进先出恢复，展示显式栈如何模拟多分支递归。
 
-[^8]: [Linux manual page: getrlimit(2)](https://man7.org/linux/man-pages/man2/getrlimit.2.html) 与 [Python 文档: sys.getrecursionlimit](https://docs.python.org/3/library/sys.html#sys.getrecursionlimit)——分别说明类 Unix 进程线程栈大小上限（`RLIMIT_STACK`）及越界触发机制，以及 Python 通过全局递归深度上限在耗尽物理 C 栈前主动抛出 `RecursionError` 的保护措施。
+[^8]: [Linux pthread_create(3) 的 NOTES](https://man7.org/linux/man-pages/man3/pthread_create.3.html#NOTES) 说明 NPTL 如何确定新线程的默认栈大小以及如何覆盖它。[Python 文档](https://docs.python.org/3/library/sys.html#sys.getrecursionlimit) 说明解释器递归深度上限。
 
 [^9]: [Arm AAPCS64, 2025Q4](https://github.com/ARM-software/abi-aa/blob/2025Q4/aapcs64/aapcs64.rst)——§6.1.1 规定参数寄存器（`x0`–`x7`）、间接结果寄存器 `x8`、临时寄存器（`x9`–`x15`）、被调用者保存寄存器（`x19`–`x28`）与 `x29`/`x30` 职责；§6.4.5 规定 `SP` 16 字节对齐；§6.4.6、§6.5 与 §6.8–§6.9 说明帧记录、调用返回约定及标量/间接返回机制。
 
-[^10]: [Apple Developer Documentation: Writing ARM64 code for Apple platforms](https://developer.apple.com/documentation/xcode/writing-arm64-code-for-apple-platforms)——规定 `x29` 必须始终指向有效帧记录、`x18` 为平台保留寄存器，并阐明用户态 128 字节红区（red zone）仅限不再发起子调用的叶函数使用，非叶函数及自调用递归必须下调 `SP` 分配栈帧。
+[^10]: [Apple 平台 ARM64 调用约定](https://developer.apple.com/documentation/xcode/writing-arm64-code-for-apple-platforms) 的 “Respect the purpose of specific CPU registers” 和 “Respect the stack’s red zone” 两节分别说明 `x18`、`x29` 的平台约束以及递归调用时的红区边界。
 
 [^11]: [Arm: A64 Instruction Set Architecture, Guide 1.3](https://documentation-service.arm.com/static/68cd1a81cccf2a5517018d62)——说明 64 位 `X` 与写入即清零高 32 位的 `W` 寄存器视图、第 26 章函数调用指令 `BL`/`LR`/`RET`、置标志减法指令 `subs` 与带符号非缩放偏移寻址指令 `stur`/`ldur`。
 

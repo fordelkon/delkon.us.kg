@@ -39,7 +39,7 @@ TCP 在两端为每条连接维护状态：本地与对端的地址和端口、�
 
 这里的确认号都在 TCP 头里。SYN 即使没有载荷也占用一个序号，纯 ACK 则不消耗序号。第三段 ACK 可以带数据，本例取纯 ACK。三个 TCP 控制段都能单独交给 IP，再由当前链路成帧，参见[封装路径对照](/posts/networking/layered-architecture-packet-journey/#同一条链路上的不同封装路径)[^1]。
 
-### 初始 SYN 的报文布局
+#### 初始 SYN 的报文布局
 
 例如客户端从 `192.168.1.10:50001` 连接 `198.51.100.20:443`，初始序号仍记为 `x`。TCP 头里的数据偏移字段以 32 位字为单位。无选项时它的值为 `5`，表示 TCP 头占 20 字节[^tcp-header]。
 
@@ -51,11 +51,13 @@ TCP 在两端为每条连接维护状态：本地与对端的地址和端口、�
 
 TCP 的两个方向可以分别结束。调用 `shutdown(fd, SHUT_WR)` 会关闭写方向。**结束标志**（Finish，`FIN`）在该方向先前排队的字节之后占据一个序号，表示发送方已无后续数据。对端应用先读完此前的字节，再用非空缓冲区读取时会读到 EOF[^shutdown][^1]。本端仍可以接收对方的响应，这称为**半关闭**（Half-Close）。正常关闭常画成四段报文，但 ACK 与 FIN 可以合并，也存在同时关闭，不能要求每次抓包都恰好出现四个包。
 
-在通常的非同时关闭流程中，先发 FIN 的主动关闭端等待自己的 FIN 被确认，再接收对方 FIN 并发出最终 ACK，进入 `TIME-WAIT`。这取决于关闭顺序，客户端与服务端都可能成为这一端；同时关闭时也可能两端都进入该状态。规范中的等待为**最大报文段生存时间**（Maximum Segment Lifetime，MSL）的两倍，用于在对方重传 FIN 时重新确认，并让旧连接的残留报文在网络中失效；具体系统的计时与连接复用策略应按实现理解，不能从“等待几十秒”倒推所有平台的统一常量[^1]。工程上，服务端重启监听原端口常因仍有旧连接处于 `TIME-WAIT` 而遇到 `EADDRINUSE`：为此监听前常配置 `SO_REUSEADDR` 允许重新绑定仍被 `TIME-WAIT` 占用的端口；而 `SO_REUSEPORT` 则是另一种允许多个套接字同时绑定相同地址和端口以分担接入负载的选项，两者作用不同。
+在通常的非同时关闭流程中，先发 FIN 的主动关闭端等待自己的 FIN 被确认，再接收对方 FIN 并发出最终 ACK，进入 `TIME-WAIT`。这取决于关闭顺序，客户端与服务端都可能成为这一端；同时关闭时也可能两端都进入该状态。规范中的等待为**最大报文段生存时间**（Maximum Segment Lifetime，MSL）的两倍，用于在对方重传 FIN 时重新确认，并让旧连接的残留报文在网络中失效；具体系统的计时与连接复用策略应按实现理解，不能从“等待几十秒”倒推所有平台的统一常量[^1]。
 
 例如 A 先关闭写方向。B 的 TCP 可以确认 A 的 FIN，无需等 B 的应用读到 EOF。此时 `FIN-WAIT-2` 表示 A 自己的 FIN 已获确认，仍等待 B 的 FIN；`CLOSE-WAIT` 表示 B 已收到 A 的 FIN，自己的写方向仍然开放。B 可以在这段时间继续写响应；等它也发出 FIN 才进入 `LAST-ACK`。下文的[半关闭程序](#运行一次半关闭发送结束后继续接收)正是先读到 EOF、再写回响应[^tcp-lifecycle]。
 
 若两端同时关闭，`FIN-WAIT-1` 收到尚未确认本端 FIN 的对端 FIN 时可进入 `CLOSING`，等本端 FIN 获确认再进入 `TIME-WAIT`。其他状态转换见 RFC 9293 的连接状态图[^tcp-lifecycle]。
+
+遇到服务重启后 `bind` 失败，要另查操作系统的端口绑定规则。在 Linux 上，`SO_REUSEADDR` 放宽部分本地地址重用条件，仍不能覆盖活动监听套接字；`SO_REUSEPORT` 可让符合条件的多个监听套接字绑定同一地址。单凭 `EADDRINUSE` 无法认定原因是 `TIME-WAIT`[^linux-reuse]。
 
 对已建立的连接，一端收到带**复位标志**（Reset，`RST`）的报文并按当前状态及序号规则接受它时，会在本地中止该连接。应用在哪次读写看到错误取决于接口与缓冲状态。`RST` 也可用于拒绝建连请求[^1]。已发出的请求仍可能在复位前被对端处理，重试需要考虑幂等性。意外断网可能没有 FIN 或 RST，需等超时或后续通信发现。
 
@@ -473,3 +475,5 @@ Linux 可用 `ss -tan state time-wait`。程序中的客户端先关闭写方向
 [^tcp-header]: 〔RFC〕[RFC 9293 §3.1](https://www.rfc-editor.org/rfc/rfc9293.html#section-3.1)——TCP 头字段、数据偏移、控制标志与选项。
 
 [^beej-socket]: 〔编程指南〕[Beej’s Guide to Network Programming §3.3、§5.1](https://beej.us/guide/bgnet/html/split/ip-addresses-structs-and-data-munging.html#structs)与[系统调用章节](https://beej.us/guide/bgnet/html/split/system-calls-or-bust.html#getaddrinfoprepare-to-launch)——地址族、通用存储、候选链表及释放方式。
+
+[^linux-reuse]: 〔平台文档〕[Linux socket(7), Socket options](https://man7.org/linux/man-pages/man7/socket.7.html)——`SO_REUSEADDR` 与 `SO_REUSEPORT` 的绑定条件和平台差异。

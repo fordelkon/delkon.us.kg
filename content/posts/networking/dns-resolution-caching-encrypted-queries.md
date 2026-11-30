@@ -53,8 +53,6 @@ DNS 查询按**资源记录**（Resource Record，RR）类型返回不同用途�
 
 **查询名最小化**（QNAME Minimisation）中的 QNAME 指 DNS 问题段里的查询名（Query Name）。采用此机制的递归解析器通常只把足以取得下一次委派的名字与必要的查询类型交给上级权威服务器，而不是逐级发送完整查询名与原始记录类型。例如查询 `www.example.com. A` 时，它可以先向根查询 `com. NS`（或 `A`），再向 `.com` 查询 `example.com.`，到负责目标记录的权威端才查完整名字与原始类型。存根发给递归解析器的查询并不因此缩短，这也不是通道加密[^qname-min]。
 
-## DNS 查询的报文与传输
-
 ### 把查询过程展开成实际报文
 
 这里沿用第一篇冷启动示例中的[客户端与解析器](/posts/networking/layered-architecture-packet-journey/#冷启动时客户端会发哪些报文)，再补上递归器到权威服务器的一次查询。假设递归器已有委派信息，且实验网络已配置无 NAT 的往返路由，这次只需向权威服务器补查 `example.com. A`。权威地址 `203.0.113.53` 与答案 `198.51.100.20` 都使用文档地址。
@@ -73,6 +71,8 @@ DNS 查询按**资源记录**（Resource Record，RR）类型返回不同用途�
 两次查询都是 `example.com. IN A`。本例的两次应答都给出 `198.51.100.20`，记录 TTL 为 300 秒。
 
 递归器在这里接收并解释 DNS 消息，再用自己的地址、源端口与事务 ID 发起上游查询；它没有把存根的原 IP 包原样送到权威端。本例为便于区分选了两个不同 ID，协议并不要求两段 ID 必须不同。缓存命中时，中间这对上游报文可以完全不出现；返回的记录 TTL 还会受缓存剩余期限等条件影响。
+
+## DNS 查询的报文与传输
 
 ### UDP DNS 查询的报文布局
 
@@ -154,7 +154,7 @@ bool dns_entry_is_fresh(const struct PositiveDnsEntry *entry,
 | `SERVFAIL` | 解析器未能完成查询，如上游失败或 DNSSEC 验证失败 | 不证明名字不存在 |
 | 超时 | 在工具的等待预算内没有收到可用响应 | 不证明服务器宕机，也不证明不存在；还可能是路径、过滤或接管问题 |
 
-`NXDOMAIN` 与 `NODATA` 可以执行**否定缓存**（Negative Caching）。按 RFC 2308，携带 SOA 的权威否定应答，其否定缓存 TTL 由 SOA 记录自身 TTL 与 `SOA.MINIMUM` 字段的较小值决定。RFC 9520 另规定递归解析器必须短暂缓存解析失败，避免反复查询失败的上游；再次立即得到 `SERVFAIL`，不证明解析器重新联系过权威服务器。失败缓存与携带 SOA 的否定应答有不同的规则，不能把所有失败都当成“域名不存在”[^negative]。
+对于携带 SOA 的权威否定应答，`NXDOMAIN` 与 `NODATA` 的否定缓存 TTL 取 SOA 记录自身 TTL 与 `SOA.MINIMUM` 的较小值[^negative]。如果上游无法完成解析，递归器按失败缓存规则至少保留 1 秒、至多 5 分钟。有效期内收到匹配的查询时，不能再发对应的上游查询。因此，连续两次看到 `SERVFAIL` 可能只对应一次上游失败[^failure-cache]。
 
 :::tip[改完记录仍查不到时，先保存完整响应]
 用 `dig example.com A` 查看 `status`、`ANSWER`、`AUTHORITY` 和 TTL，再与系统解析结果对照。只使用 `+short` 容易把不存在、没有该类型记录与某些失败都压成一段空输出。清缓存之前先记录证据，也能避免把缓存刷新与其他同时发生的变化混在一起。
@@ -166,7 +166,7 @@ bool dns_entry_is_fresh(const struct PositiveDnsEntry *entry,
 
 权威服务器一般能看到向它查询的递归解析器地址。**EDNS 客户端子网**（EDNS Client Subnet，ECS）允许解析器附带客户端地址前缀，可能影响权威端的地域调度；同时也会向更多参与者暴露客户端网络信息。公共解析服务可能使用任播与地域节点，CDN 也可能结合其他信号，不能仅凭公共 DNS 的品牌或注册地断定一定绕路[^ecs]。
 
-DNS 返回多个地址后，怎样选连接是下一阶段的问题。**Happy Eyeballs** 让支持该机制的客户端按交错计时策略安排 IPv6、IPv4 连接尝试，减少一条地址族路径异常造成的等待；它不是 DNS 自动修复地址，也不是保证每次都由 IPv6 或某个固定地址获胜[^happy]。当客户端同时支持 `HTTPS` 记录时，还能在建连前就把 ALPN、`ech` 与地址提示喂给候选连接队列，并发试探更优传输协议（例如基于 QUIC 的 `h3`）与地址族[^6][^happy]。把查询应答中的地址与[curl 实际连到的地址](/posts/networking/network-diagnostics-performance-troubleshooting/#先限定本次计时模型)对照。若路径含代理，curl 报告的对端可能是代理，需结合出站记录确认网站地址。
+DNS 返回多个地址后，怎样选连接是下一阶段的问题。**Happy Eyeballs** 让支持该机制的客户端按交错计时策略安排 IPv6、IPv4 连接尝试，减少一条地址族路径异常造成的等待；它不是 DNS 自动修复地址，也不是保证每次都由 IPv6 或某个固定地址获胜[^happy]。当客户端同时支持 `HTTPS` 记录时，还能在建连前就把 ALPN、`ech` 与地址提示喂给候选连接队列，并发试探更优传输协议（例如基于 QUIC 的 `h3`）与地址族[^6][^ech-dns][^happy]。把查询应答中的地址与[curl 实际连到的地址](/posts/networking/network-diagnostics-performance-troubleshooting/#先限定本次计时模型)对照。若路径含代理，curl 报告的对端可能是代理，需结合出站记录确认网站地址。
 
 ## DNSSEC 与加密 DNS：数据认证和通道保密
 
@@ -326,7 +326,7 @@ DNS 的输出是带类型、状态与缓存条件的记录，不只是一个 IP�
 
 [^stale]: 〔RFC〕[RFC 8767 §4](https://www.rfc-editor.org/rfc/rfc8767.html#section-4)——在规定条件下使用过期 DNS 数据；TTL 的通常模型不能包办所有缓存行为。
 
-[^negative]: 〔RFC〕[RFC 2308 §2、§3、§5](https://www.rfc-editor.org/rfc/rfc2308.html#section-2)——NXDOMAIN、NODATA 与 SOA 负缓存 TTL；[RFC 9520 §3.2](https://www.rfc-editor.org/rfc/rfc9520.html#section-3.2)另行规定解析失败缓存。
+[^negative]: 〔RFC〕[RFC 2308 §2、§3、§5](https://www.rfc-editor.org/rfc/rfc2308.html#section-2)——NXDOMAIN、NODATA 与 SOA 负缓存 TTL。
 
 [^ecs]: 〔RFC〕[RFC 7871 §6、§11](https://www.rfc-editor.org/rfc/rfc7871.html#section-6)——ECS 地址前缀、缓存与隐私权衡。
 
@@ -345,3 +345,5 @@ DNS 的输出是带类型、状态与缓存条件的记录，不只是一个 IP�
 [^dig-manual]: 〔工具文档〕[BIND 9: dig 手册中的 `-4`](https://bind9.readthedocs.io/en/stable/manpages.html#cmdoption-dig-4)——只使用 IPv4 传输 DNS 查询。
 
 [^edns]: 〔RFC〕[RFC 1035 §4.2.1](https://www.rfc-editor.org/rfc/rfc1035.html#section-4.2.1)与[RFC 6891 §6.2.3–§6.2.5](https://www.rfc-editor.org/rfc/rfc6891.html#section-6.2.3)——传统 UDP 上限、OPT 通告的请求方载荷能力及分片边界。
+
+[^failure-cache]: 〔RFC〕[RFC 9520 §3.2](https://www.rfc-editor.org/rfc/rfc9520.html#section-3.2)——解析失败缓存的最短、最长时间，以及有效期内对重复上游查询的限制。

@@ -13,7 +13,7 @@ tags: ["api", "database"]
 
 [订单集合](/posts/api-engineering/boundaries-design-principles/#写入哪些字段读取哪些字段)对外给出公开编号，不要求暴露内部主键。列表接口约定 `ORDER BY created_at DESC, id DESC`，时间相同则编号大的在前。两个键都非空，`id` 唯一；现在任意两行都能分出先后。只写 `LIMIT` 而不规定一个确定的顺序，数据库并不保证每次取到同一组行[^limit]。这条顺序属于接口契约；索引是实现它的一种办法，不是契约本身。
 
-## 位置分页与并发变化
+### 位置分页与并发变化
 
 竖线左边是前两行，圆括号里是时刻。先忽略数据库，用手指沿同一张表翻一次：
 
@@ -28,7 +28,7 @@ tags: ["api", "database"]
 
 **键集分页**（keyset pagination）记住第一页最后一行的完整键 `(20,3)`。在本例的双降序里，严格位于它之后就是 `(created_at,id) < (20,3)`，也就是时间更早，或同一时间且编号更小。这样新来的 5 不挤动边界，2 虽然和 3 同时创建，却不会被漏掉。混合升降序时要按各列方向分别展开条件，不能直接套这个小于号[^row]。
 
-返回给客户端的是**续页令牌**（page token），不是让它自己拼 SQL 的两个数字。服务端可以生成随机句柄，在有过期时间的存储里保存边界、租户、调用者与规范化的过滤和排序；也可以用防篡改的封装携带状态。仅做 Base64 编码不能证明令牌由服务端发出。每次读取仍要按当前权限限定可见订单，持有令牌不赋予读取权限。AIP-158 要求令牌不透明、续页时除页大小外其余参数保持一致；返回空的下一页令牌才表示结束，不应靠「这一页没填满」推断[^page]。
+返回给客户端的是**续页令牌**（page token），不是让它自己拼 SQL 的两个数字。服务端可以生成随机句柄，在有过期时间的存储里保存边界、租户、调用者与规范化的过滤和排序；也可以用防篡改的封装携带状态。仅做 Base64 编码不能证明令牌由服务端发出。每次读取仍要按[当前对象权限](/posts/api-engineering/authentication-authorization-sessions/#对象级访问控制)限定可见订单，持有令牌不赋予读取权限。AIP-158 要求令牌不透明、续页时除页大小外其余参数保持一致；返回空的下一页令牌才表示结束，不应靠「这一页没填满」推断[^page]。
 
 下面是句柄查找之后的判断，只比较本例允许的参数。`now` 是服务端的时钟；实际收到不存在、过期或不匹配的句柄，统一返回 `400` 并提示重新开始查询。客户端可以把页大小从 2 改到 1，因为它不属于这里的查询身份。
 
@@ -60,7 +60,9 @@ assert resume(identity, 120)[0] == 400
 
 `GET /orders?state=paid&page_size=2&fields=id,total_cents` 有三项不同的承诺：先在调用者可见的订单中筛出已付，再排序取页，最后投影返回字段。即使 `fields` 没选时间戳，服务端生成边界时仍须读它。本例也把字段集合绑定到令牌，比较时先规范化字段顺序。未知过滤字段返回 `400`，而不是忽略拼写错误、悄悄放宽结果。过滤字段和操作符使用白名单，值作为查询参数传入；限制表达式深度和每页上限，避免一个小请求要求无界计算。复杂过滤语法可参考 AIP-160[^filter]。
 
-有时客服已经知道两个编号，只是想一次读齐。不必把批量查询伪装成翻页。若承诺像 AIP-231 的 BatchGet 那样要么全部可读、按请求次序返回，要么整次失败，就不能用一个 `200` 悄悄省略不可见订单[^batch]。另一种明确不同的接口允许部分成功：例如最多 50 个编号，整批超限返回 `400`；合法批返回 `200`，正文按输入次序包含 `[{"id":4,"status":200},{"id":9,"status":404}]`。这里的外层 `200` 只表示批请求得到处理，不表示第 9 号订单存在；每项分别做访问检查。全成全败描述结果是否部分返回，也不自动保证多次读取来自同一快照。
+有时客服已经知道两个编号，希望一次读齐。这里有两个独立的约定：读到的是不是同一时点，以及能不能返回部分结果。AIP-231 给出的 BatchGet 用于在一致时点获取一组资源，要求全成全败，成功结果与请求次序相同。实现中可以用同一读快照；逐个查询再遇错整批报错，只保证输出全有或全无[^batch]。
+
+如果业务允许部分成功，可以另设按项报告结果的接口。例如最多接受 50 个编号，整批超限返回 `400`；合法批返回 `200`，正文按输入次序包含 `[{"id":4,"status":200},{"id":9,"status":404}]`。外层状态表示批请求得到处理，每项仍分别检查访问权限。该设计与 AIP-231 的 BatchGet 是两份不同的契约。
 
 ## 可复现的分页实验
 
@@ -75,7 +77,8 @@ db.executemany("INSERT INTO orders VALUES (?,?)", [(1,10), (2,20), (3,20), (4,30
 select = "SELECT id,stamp FROM orders "
 sort = "ORDER BY stamp DESC,id DESC LIMIT 2"
 first = db.execute(select + sort).fetchall()
-edge = first[-1][::-1]
+last_id, last_stamp = first[-1]
+edge = (last_stamp, last_id)
 print("first", [row[0] for row in first], "edge", edge)
 db.execute("INSERT INTO orders VALUES (5,40)")
 offset = select + sort + " OFFSET 2"
@@ -112,5 +115,5 @@ moved [2, 4]
 [^row]: [SQLite：Row Values §3.1](https://www.sqlite.org/rowvalue.html#scrolling_window_queries) 对比位置分页与复合键滚动查询。
 [^page]: [Google AIP-158](https://google.aip.dev/158) 说明令牌的透明度、参数一致性、页大小与结束标志。
 [^filter]: [Google AIP-160](https://google.aip.dev/160) 给出列表过滤表达式及校验约定。
-[^batch]: [Google AIP-231](https://google.aip.dev/231) 规定其批量获取的顺序与原子成功语义。
+[^batch]: [Google AIP-231](https://google.aip.dev/231) 说明一致时点的批读取，并规定整批成功或失败及结果顺序。
 [^plan]: [SQLite：EXPLAIN QUERY PLAN](https://www.sqlite.org/eqp.html) 解释查询计划树和索引访问方式；输出形式可能随版本变化。

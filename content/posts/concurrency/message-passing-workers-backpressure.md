@@ -56,7 +56,7 @@ fn main() {
                 }
             });
         }
-        // The receiver exits only after every sender has been dropped.
+        // Release the last sender owned by main so the receiver can finish draining.
         drop(tx);
     });
 }
@@ -203,9 +203,9 @@ worker 创建完毕后，主线程也丢弃原始 `task_rx`，只让 worker 持�
 | 拒绝提交   | 入口需要快速响应过载           | 明确错误与重试策略                 |
 | 丢弃或合并 | 旧状态可被新状态替代           | 依据场景决定丢弃最旧未处理项（`drop-oldest`，常用于仅看最新状态的遥测环形缓冲）或丢弃新入队项（`drop-newest`） |
 
-有界队列能约束积压，却不保证延迟上界：worker 可能长期阻塞，单个任务也可能没有完成期限；共享一条 FIFO 队列时，少数慢任务或大批量突发请求还会造成**队头阻塞**（head-of-line blocking），把所有后续请求一起拖慢，工程上常需按优先级或租户拆分为多条独立队列与配额隔离。无界通道则应以可证明的提交总量或速率约束为前提，不能仅靠“平时消费者足够快”支撑[^9]。
+有界队列能限制入队后的积压，worker 的处理时间仍可能无上界。FIFO 中若所有 worker 都被慢任务占用，后到的短任务只能排队；尚有空闲 worker 时，一个慢任务本身不会挡住所有后续任务。需要隔离租户时，应同时检查队列和 worker 配额，因为分开排队的任务仍可能争用同一批执行单元。选择无界通道则要估算可积压的总量[^9]。
 
-## 容量、吞吐与等待时间
+### 容量、吞吐与等待时间
 
 队列容量回答“允许多少工作等待”，处理能力回答“单位时间能完成多少工作”。在到达负载不变时，增大缓冲可以吸收短时突发；如果长期提交速度超过处理能力，只增大容量只会推迟队列再次填满。系统最终仍需放慢上游、拒绝部分提交或改变处理能力，无法同时维持无限接受、有限积压与全部及时完成。
 
@@ -304,7 +304,7 @@ func main() {
 
 Rust 标准库通道可以利用接收端断开，让正在发送或之后发送的生产者得到 `SendError`（或 `TrySendError::Disconnected`）并退出。反方向上，全部发送端丢弃后，接收方取完缓冲才能观察到断连：`recv()` 返回 `Err`，`try_recv()` 返回 `TryRecvError::Disconnected`，迭代结束。Tokio `mpsc::Receiver::recv()` 则以 `None` 表示结束。退出行为应按实际 API 解释，不能混用返回值[^4][^9]。
 
-## 关停时怎样处置已接受的工作
+### 关停时怎样处置已接受的工作
 
 通道结束只是关停协议中的一个事件。任务池所有者还要划定接纳边界，选择怎样处置已接纳的任务，并确认执行单元退出。所有者可以排空队列，也可以取消未完成的工作。
 
@@ -356,7 +356,7 @@ Tokio 的有界 `mpsc` 提供 `Receiver::close()`：接收端保留队列，拒�
 
 [^11]: [Go Blog: Pipelines and cancellation](https://go.dev/blog/pipelines)——fan-out / fan-in 示例参考、输出关闭顺序、下游提前退出与广播取消。
 
-[^12]: [Go 规范：Channel types](https://go.dev/ref/spec#Channel_types)、[Close](https://go.dev/ref/spec#Close)与[Select statements](https://go.dev/ref/spec#Select_statements)——关闭 `nil` 或已关闭通道的 panic 规则、关闭后立即读取零值与 `nil` 通道在 `select` 中永久阻塞的行为。
+[^12]: [Go 规范：Channel types](https://go.dev/ref/spec#Channel_types)、[Close](https://go.dev/ref/spec#Close)与[Select statements](https://go.dev/ref/spec#Select_statements)——关闭 `nil` 或已关闭通道会 panic；已关闭通道先交付缓冲里的值，缓冲取空后接收立即返回元素零值；`nil` 通道的发送与接收永远不能就绪。
 
 [^13]: [Tokio 1.53.3 `Sender::send`](https://docs.rs/tokio/1.53.3/tokio/sync/mpsc/struct.Sender.html#method.send)与[`Sender::try_send`](https://docs.rs/tokio/1.53.3/tokio/sync/mpsc/struct.Sender.html#method.try_send)——有界通道中等待容量与立即返回队列已满的区别。
 

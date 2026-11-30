@@ -38,9 +38,9 @@ message Receipt {
 
 最便宜的改法是保持 `total` 的单位不变。如果确实要同时表达币种和金额精度，本例发布 `/v2/orders/42`，把金额改成 `{"currency":"CNY","minor":4900}`，而 `/v1/orders/42` 继续返回原形状。从同一份以分计价的订单生成两种表述，不做两套计价；尤其别在旧表述里顺手多塞一份 `money`，我们已经知道有客户端会拒绝它。
 
-也可以用媒体类型协商来选择表述，但要定义缺省版本，并让中间缓存按实际协商字段区分响应。版本写在 URL 比较容易分别观察访问量，但 URL 换了并不会让金额单位自动变对。新收银台只能在确定对端未提供新版的条件下选择旧版，不该把一次超时、`403` 或坏数据都当成「请回退到旧接口」。
+另一种方案是同一 URI 用不同媒体类型表达版本。若服务按请求中的 `Accept` 选择可缓存的表述，应约定缺省版本，并在响应中用 `Vary: Accept` 告知缓存复用时要匹配该字段[^vary]。版本写在 URL 比较容易分别观察访问量，但 URL 换了并不会让金额单位自动变对。新收银台只能在确定对端未提供新版的条件下选择旧版，不该把一次超时、`403` 或坏数据都当成「请回退到旧接口」。
 
-## 弃用、下线和迁移证据
+### 弃用、下线和迁移证据
 
 **弃用**（deprecation）表示不再推荐使用，不等于端点已经停服。下面是过渡期 `/v1/orders/42` 的示意响应头，换成具体部署时应使用自己承诺的日期[^deprecation][^sunset]。
 
@@ -114,5 +114,6 @@ overlap 4900 cents
 
 [^aip]: [Google AIP-180：Backwards compatibility](https://google.aip.dev/180) 区分源代码、传输与语义兼容，并说明字段新增、缺省行为等约束。
 [^proto]: [Protobuf：Updating a Message Type](https://protobuf.dev/programming-guides/proto3/#updating) 讨论二进制安全变化、生成代码的差异和保留已删字段编号。
+[^vary]: [RFC 9110 §12.5.5](https://www.rfc-editor.org/rfc/rfc9110.html#section-12.5.5) 定义 `Vary`，[RFC 9111 §4.1](https://www.rfc-editor.org/rfc/rfc9111.html#section-4.1) 规定缓存匹配请求头后才可直接复用相应表述。
 [^deprecation]: [RFC 9745 §§2–3](https://www.rfc-editor.org/rfc/rfc9745.html#section-2) 定义 Deprecation 的结构化日期与 `deprecation` 链接关系。
 [^sunset]: [RFC 8594 §3](https://www.rfc-editor.org/rfc/rfc8594.html#section-3) 定义 Sunset 的日期格式、适用范围及提示性质。

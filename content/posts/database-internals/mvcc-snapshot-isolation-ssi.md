@@ -1,13 +1,13 @@
 ---
-title: "数据库内核（七）：MVCC 多版本、快照隔离与 SSI"
+title: "数据库内核（七）：MVCC 可见性、快照隔离与 SSI"
 description: "拆解 PostgreSQL 追加版本链、HOT 更新与 InnoDB 回滚日志的存储权衡，推导 (xmin, xmax, xip_list) 可见性公式与 VACUUM 冻结回卷机制，并通过 PostgreSQL 18 实验与 Python SSI 模拟器验证写偏差与反依赖检测。"
 publishDate: "2027-01-13T12:00:00+08:00"
 tags: ["database", "concurrency", "python"]
 ---
 
-财务正在对订单 `42` 做月结核对。她第一次查到状态是 `pending`，收银员随即把它改成 `paid` 并提交。财务不结束事务再查一次，看到的仍然是 `pending`；而收银员窗口里明明已经是 `paid`。两边连着同一台主库，也没走应用缓存。要解释同一时刻存在两个合法答案，必须把「逻辑订单」和「物理元组版本」拆开。
+财务正在对订单 `42` 做月结核对。她第一次查到状态是 `pending`，收银员随即把它改成 `paid` 并提交。财务在 PostgreSQL 的 `REPEATABLE READ` 事务里再查一次，看到的仍然是 `pending`；而收银员窗口里明明已经是 `paid`。两边连着同一台主库，也没走应用缓存。要解释同一时刻存在两个合法答案，必须把「逻辑订单」和「物理元组版本」拆开。
 
-上一篇[《数据库内核（六）：事务隔离、锁管理与死锁处理》](/posts/database-internals/transactions-isolation-anomalies/#锁管理器多粒度封锁与两阶段协议)用强严格两阶段封锁建立可串行化，代价是读写相互阻塞。**多版本并发控制**（Multiversion Concurrency Control，MVCC）为同一逻辑行保留多个物理版本：写者写入新版时保留旧版，读者凭快照时间边界挑选可见版本，使普通读写彻底解耦[^1][^2]。本篇从版本存储布局出发，沿快照结构、膨胀与 XID 回卷一路走到**可串行化快照隔离**（SSI），并用 PostgreSQL 18 实验与 Python 模拟器验证。
+上一篇[《数据库内核（六）：事务隔离、锁管理与死锁处理》](/posts/database-internals/transactions-isolation-anomalies/#锁管理器多粒度封锁与两阶段协议)用强严格两阶段封锁建立可串行化，代价是读写相互阻塞。**多版本并发控制**（Multiversion Concurrency Control，MVCC）为同一逻辑行保留多个物理版本：写者写入新版时保留旧版，读者凭快照时间边界挑选可见版本，使普通快照读可与同一行的更新并行[^1][^2]。本篇从版本存储布局出发，沿快照结构、膨胀与 XID 回卷一路走到**可串行化快照隔离**（SSI），并用 PostgreSQL 18 实验与 Python 模拟器验证。
 
 ## MVCC 存储模型：追加版本链与回滚日志
 
@@ -21,7 +21,7 @@ tags: ["database", "concurrency", "python"]
 
 追加写入把所有历史版本直接存入同一张堆表，链指针有两种组织方向：**从旧到新**（Oldest-to-Newest，**O2N**，链头指向最老版本并前向走到新版）与**从新到旧**（Newest-to-Oldest，**N2O**，链头指向最新版并逆向走到旧版）[^1]。PostgreSQL 18 采用**追加存储且按 `t_ctid` 前向串联的 O2N 版本链**：系统列 `ctid` 标明当前版本的物理`(块号, 槽位号)`——正是[槽位页与堆元组布局](/posts/database-internals/storage-pages-tuples-heap-files/#槽位页与堆元组的物理布局)中的物理地址——每次 `UPDATE` 都会写出新版本并改变 `ctid`，因此业务表切忌把 `ctid` 当永久行标识[^4][^5]。
 
-常规更新把旧版 `xmax` 与新版 `xmin` 设为更新者 XID，并让旧版 `t_ctid` 指向新版[^4][^5]。痛点在于**索引放大**：若表上有 5 个索引，哪怕只改一个未建索引的状态列，只要堆位置变了，非 HOT 更新就得把新 `ctid` 插进全部 5 棵索引树[^6]。为此 PostgreSQL 引入了**仅堆更新**（Heap-Only Tuple，HOT）[^6]：只要**不改任何索引列**且**新版本能放进同一 8 KiB 堆页**，所有索引便继续指向原链头槽位，页内通过 `t_ctid` 与 `HEAP_HOT_UPDATED`/`HEAP_ONLY_TUPLE` 前向串联；当旧版不再被任何快照需要时，页内 **HOT 剪枝**即可在普通读写顺手经过时回收死空间，无需等待全表 `VACUUM`[^6]。
+常规更新把旧版 `xmax` 与新版 `xmin` 设为更新者 XID，并让旧版 `t_ctid` 指向新版[^4][^5]。痛点在于**索引放大**：若表上有 5 个索引，哪怕只改一个未建索引的状态列，只要堆位置变了，非 HOT 更新就得把新 `ctid` 插进全部 5 棵索引树[^6]。为此 PostgreSQL 引入了**仅堆更新**（Heap-Only Tuple，HOT）[^6]：若变更的列均未被常规索引引用，且新版本能放进同一堆页，常规索引便可继续指向原链头槽位（PostgreSQL 18 的 BRIN 等汇总索引不妨碍 HOT，但自身可能需要更新），页内通过 `t_ctid` 与 `HEAP_HOT_UPDATED`/`HEAP_ONLY_TUPLE` 前向串联；当旧版不再被任何快照需要时，页内 **HOT 剪枝**即可在普通读写顺手经过时回收死空间，无需等待全表 `VACUUM`[^6]。
 
 ### 原地更新加回滚日志（N2O）：InnoDB 对照与权衡
 
@@ -44,7 +44,7 @@ MySQL InnoDB 采取相反极端的**原地更新加回滚日志**（Rollback Seg
 分配 **事务 ID**（XID）的顺序不等于提交顺序：早开的长事务 `12` 可能还在运行，晚开的短事务 `13` 却早已提交[^8]。PostgreSQL 用 `pg_snapshot`（`(xmin, xmax, xip_list)`）精确切出可见界线[^8]：
 
 - **`xmin`**：取快照时仍活跃的最小 XID；所有 $< \text{xmin}$ 的事务必定已经结束。
-- **`xmax`**：取快照时下一个待分配的 XID；所有 $\ge \text{xmax}$ 的事务此时尚未开始，无论以后是否提交均不可见。
+- **`xmax`**：取快照时已完成的最高事务 ID 加一。所有 $x\ge \text{xmax}$ 的事务在当时均未完成，对这个快照不可见；其中可以包括已经分配了 XID、仍在执行的事务[^8]。
 - **`xip_list`**：区间 $[\text{xmin}, \text{xmax})$ 内取快照瞬间仍未结束的活跃事务列表。
 
 对另一个由 `pg_xact` 确认为已提交的事务 $x$，它对快照 $S = (\text{xmin}, \text{xmax}, \text{xip})$ 可见当且仅当[^8][^9]：
@@ -59,7 +59,7 @@ $$
 
 堆元组头部 `HeapTupleHeaderData` 携带以下关键可见性字段[^4][^5]：
 
-- **`t_xmin` / `t_xmax`**：分别记录插入者 XID 与试图更新/删除/加锁该版本的 XID（`0` 表示无）。**非零 `xmax` 绝不等于该行已死**：若 `t_infomask` 置位 `HEAP_XMAX_LOCK_ONLY` 说明只是行锁；置位 `HEAP_XMAX_IS_MULTI` 说明多个会话共持共享行锁，`xmax` 存的是 **`MultiXactId`**；此外 `xmax` 事务本身还可能已回滚[^5]。
+- **`t_xmin` / `t_xmax`**：分别记录插入者 XID 与试图更新/删除/加锁该版本的 XID（`0` 表示无）。**非零 `xmax` 绝不等于该行已死**：若 `t_infomask` 置位 `HEAP_XMAX_LOCK_ONLY` 说明只是行锁；置位 `HEAP_XMAX_IS_MULTI` 表示成员及其模式须查 MultiXact；其中可以有多个锁持有者，也可能包含更新者，`xmax` 存的是 **`MultiXactId`**；此外 `xmax` 事务本身还可能已回滚[^5]。
 - **命令序号**（Command ID，`t_cid`）：事务内命令序号 `cmin`/`cmax`。本事务先前语句写入且未删除（`cmin < current_cid` 且非本句之前自删）的元组对后续语句可见，同时防止同一语句扫描到自己刚插入的新行[^9]。
 - **CLOG**（`pg_xact`）与**提示位**（hint bits）：提交日志 `pg_xact` 用每事务 2 比特记录提交/中止状态；首个读到该结果的进程顺手把结果缓存在元组头 `t_infomask` 的提示位上，免去后续读者重复查 CLOG[^5][^9]。因此纯 `SELECT` 首次扫表也可能标脏缓冲页，开启 `wal_log_hints` 或校验和后甚至产生全页写 WAL[^9][^10]。
 
@@ -210,7 +210,7 @@ INSERT INTO roster VALUES (1, true), (2, true);
 
 ### 实验三：Python MVCC 可见性与 SSI 反依赖模拟器
 
-下面的 Python 模拟器实现 MVCC 与 SSI，分别检验 `(xmin, xmax, xip)` 加 `cid` 的五类元组可见性组合，以及 `SI` 与 `SSI` 在 `roster` 并发写入加纯只读快照 `RO` 下的精准分流结果。
+下面的模拟器用显式活跃集合与单调编号表示快照，省略 PostgreSQL 的子事务和 MultiXact；SSI 部分只覆盖所列危险结构，分别检验 `(xmin, xmax, xip)` 加 `cid` 的五类元组可见性组合，以及 `SI` 与 `SSI` 在 `roster` 并发写入加纯只读快照 `RO` 下的精准分流结果。
 
 ```python title="mvcc_ssi_sim.py"
 from dataclasses import dataclass, field
@@ -459,12 +459,12 @@ if __name__ == "__main__":
 
 ## 总结
 
-- MVCC 让读写彻底解耦：PostgreSQL 采用追加新元组配 O2N 版本链与同页 HOT 优化，InnoDB 采用聚簇索引原地更新配 N2O Undo 日志，在回滚开销、索引放大与读路径上各有权衡。
+- 普通快照读可与同一行更新并行：PostgreSQL 采用追加新元组配 O2N 版本链与同页 HOT 优化，InnoDB 采用聚簇索引原地更新配 N2O Undo 日志，在回滚开销、索引放大与读路径上各有权衡。
 - `pg_snapshot` 三元组 `(xmin, xmax, xip_list)` 结合 `pg_xact`/提示位及命令序号 `cid`，在分配序不等于提交序的并发环境里给出确定性可见性。
 - 长事务与失效复制槽钉住 `OldestXmin` 会同时阻断空间回收与 `FREEZE` 推进，并最终诱发 32 位 XID 回卷停写保护。
 - 快照隔离无法阻拦互不相交写入引发的写偏差；SSI 通过非阻塞 `SIReadLock` 捕捉 `rw`-反依赖并在 Ports-Grittner 提交序危险结构出现时抛出 `40001`，长时报表可用 `READ ONLY DEFERRABLE` 取得安全快照免除序列化中止。
 
-截至目前，所有版本链与 `pg_xact` 提交位都还假定内存与磁盘状态会在正常流程下收敛。如果进程突然崩溃、已提交的订单还在缓冲池里没有刷盘，甚至未提交的脏页已经提前落盘，数据库重启后该如何靠预写日志重演并收复一切？下一篇[《数据库内核（八）：WAL 预写日志、ARIES 与恢复》](/posts/database-internals/wal-aries-crash-recovery/)将完整展开崩溃恢复引擎。
+截至目前，所有版本链与 `pg_xact` 提交位都还假定内存与磁盘状态会在正常流程下收敛。如果进程突然崩溃、已提交的订单还在缓冲池里没有刷盘，甚至未提交的脏页已经提前落盘，数据库重启后该如何靠预写日志重演并收复一切？下一篇[《数据库内核（八）：WAL、ARIES 与时间点恢复》](/posts/database-internals/wal-aries-crash-recovery/)将完整展开崩溃恢复引擎。
 
 ## 延伸阅读
 
@@ -482,7 +482,7 @@ if __name__ == "__main__":
 
 [^5]: PostgreSQL 18 源码头文件，[HeapTupleHeaderData (`htup_details.h`)](https://github.com/postgres/postgres/blob/REL_18_STABLE/src/include/access/htup_details.h)——列出 `t_infomask` 提示位、`HEAP_XMAX_LOCK_ONLY`、`HEAP_XMAX_IS_MULTI` 与 `HEAP_XMIN_FROZEN` 定义。
 
-[^6]: [PostgreSQL 18, Heap-Only Tuples (HOT)](https://www.postgresql.org/docs/18/storage-hot.html)——解释 HOT 更新的同页空间与未改索引列条件、页内链跳转及轻量页内剪枝。
+[^6]: [PostgreSQL 18, Heap-Only Tuples (HOT)](https://www.postgresql.org/docs/18/storage-hot.html)——解释 HOT 更新的同页空间、索引对 HOT 的限制及汇总索引的例外、页内链跳转及轻量页内剪枝。
 
 [^7]: [MySQL 8.4 Reference Manual, InnoDB Multi-Versioning](https://dev.mysql.com/doc/refman/8.4/en/innodb-multi-versioning.html)——描述聚簇索引 `DB_TRX_ID`/`DB_ROLL_PTR`、Undo 回滚重构、`purge` 回收及二级索引 `PAGE_MAX_TRX_ID` 触发聚簇回查的机制。
 

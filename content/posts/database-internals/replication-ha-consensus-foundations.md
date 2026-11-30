@@ -7,7 +7,7 @@ tags: ["database", "python"]
 
 用户刚下单，主库答复提交成功；订单列表页转向只读备库查询，却一时读不到这笔订单。值班同事说「备库已经收到这段日志」，用户却坚持「我确实没看见」。两人说得都对：传输、刷盘与应用处于同一条复制链路的不同位置。
 
-上一篇[《数据库内核（八）：WAL 预写日志、ARIES 与崩溃恢复》](/posts/database-internals/wal-aries-crash-recovery/#wal-先写规则日志格式与组提交)把持久化边界定格在单台机器的本地 WAL。本篇把范围严格收束在**单个逻辑数据库（或单个分片）的多副本之间**：拆解单主、多主与无主复制语义，对齐 LSN 边界与读一致性，再说明故障切换、时间线重对齐与 Raft 共识如何配合围栏阻止脑裂。跨分片路由与分布式提交留到下一篇[《数据库内核（十）：分区、分片重平衡与分布式事务》](/posts/database-internals/partitioning-sharding-distributed-txn/#单库分区裁剪与跨节点分片边界)。
+上一篇[《数据库内核（八）：WAL、ARIES 与时间点恢复》](/posts/database-internals/wal-aries-crash-recovery/#wal-先写规则日志格式与组提交)把持久化边界定格在单台机器的本地 WAL。本篇把范围严格收束在**单个逻辑数据库（或单个分片）的多副本之间**：拆解单主、多主与无主复制语义，对齐 LSN 边界与读一致性，再说明故障切换、时间线重对齐与 Raft 共识如何配合围栏阻止脑裂。跨分片路由与分布式提交留到下一篇[《数据库内核（十）：分区、分片重平衡与分布式事务》](/posts/database-internals/partitioning-sharding-distributed-txn/#单库分区裁剪与跨节点分片边界)。
 
 ## 单主、多主与无主复制模型
 
@@ -50,7 +50,7 @@ $$
 
 读写集合交集至少包含 $W + R - N \ge 1$ 个节点，因此在成员不变、节点不失忆前提下，每次读至少能碰到一份保存了最新已确认写入的副本[^dynamo]。常用配置在延迟与容错之间折中：以 $N=3$ 为例，$W=2, R=2$ 允许单节点失联；$W=3, R=1$ 读极快但任一副本离线即阻塞写；$W=1, R=3$ 写极快但读尾部延迟受制于最慢副本。
 
-需注意，$W + R > N$ **并不自动提供线性化**（linearizability）：如果某次写仅在 1 台副本落盘后因未凑齐 $W=2$ 返回失败，那份已落盘的新值并未被撤销，后续读只要恰好采到它就会暴露「失败写入」；同样，并发写期间两次顺序读取可能因读修复尚未完成而先读到新值、后读回旧值[^ddia]。当分区导致偏好列表不足 $W$ 台节点可达时，Dynamo 允许退化为**草率仲裁**（sloppy quorum）与**提示移交**（hinted handoff），暂时把写入寄存在其他节点上换取高写可用性——这会暂时破坏交集保证，直到分区恢复并归还提示数据[^dynamo]。为了持续收敛，系统还要结合两条修复路径：读路径利用**点状版本向量**识别陈旧副本并触发同步或异步**读修复**（read repair），后台则周期性用 Merkle 树按键范围比对哈希子树，以对数级交互开销执行**反熵**（anti-entropy）补齐冷数据[^dynamo]。
+需注意，$W + R > N$ **并不自动提供线性化**（linearizability）：如果某次写仅在 1 台副本落盘后因未凑齐 $W=2$ 返回失败，那份已落盘的新值并未被撤销，后续读只要恰好采到它就会暴露「失败写入」；同样，并发写期间两次顺序读取可能因读修复尚未完成而先读到新值、后读回旧值[^ddia]。当分区导致偏好列表不足 $W$ 台节点可达时，Dynamo 允许退化为**草率仲裁**（sloppy quorum）与**提示移交**（hinted handoff），暂时把写入寄存在其他节点上换取高写可用性——这会暂时破坏交集保证，直到分区恢复并归还提示数据[^dynamo]。Dynamo 原论文用**向量时钟**比较同一对象的版本：能判断先后时丢弃旧版，互不支配的并发版本则交给应用合并。副本间还用 Merkle 树比较同一键范围的摘要，只向下比较有差异的子树；需要传输的工作量取决于差异分布[^dynamo]。
 
 ## 复制进度、同步边界与读一致性
 
@@ -74,6 +74,12 @@ flowchart TB
 
 设订单 42 的提交记录末尾在 `0/3004B78`。`write_lsn` 越过该位置，仅说明字节写入备库内核页缓存，掉电仍可能丢失；`flush_lsn` 越过该位置且开启 `fsync=on`，证明这笔事务已在备库持久化，宕机后可用于恢复，但此时只读 SQL 仍可能查不到它；只有 `replay_lsn` 也越过 `0/3004B78`，备库恢复进程才把页变更和事务提交位应用到位，此后**新开启的查询快照**才能看见订单 42[^stats][^standby]。这与我们在[《传输层》](/posts/networking/transport-tcp-udp-socket-quic/#tcp-的序号确认与重传)区分「TCP 收到 ACK」和「应用进程处理完数据」是同一层边界。
 
+### 字节积压、延迟统计与热备查询冲突
+
+排查延迟必须区分字节距离与时间延迟。`pg_wal_lsn_diff` 计算的是尚未追平的 WAL 字节差——1 MB 积压在空闲时毫秒级即可重放，若回放暂停则会永远停留；而 `write_lag`、`flush_lag`、`replay_lag` 度量近期刷出 WAL 到备库回传确认的往返耗时样本，空闲无写入时可能为 `NULL`[^stats]。
+
+热备查询会与恢复过程发生冲突[^hotstandby]。发生清理冲突时，`hot_standby_feedback=on` 可以把备库仍需的旧版本水位告知主库，减少过早清理引发的查询取消，代价是长快照可能加重[主库表膨胀](/posts/database-internals/mvcc-snapshot-isolation-ssi/#vacuum空间膨胀与事务-id-回卷)。另一类冲突来自 DDL 的 ACCESS EXCLUSIVE 锁：反馈无法消除锁冲突。备库只能在允许的回放延迟内等待查询结束，或取消冲突查询以继续重放。`max_standby_streaming_delay` 约束处理已接收 WAL 的累计等待预算，之前的等待会压缩下一次冲突的可用时间[^repconf]。
+
 ### synchronous_commit 五档模式与 ANY / FIRST 备库选择
 
 主库在答复客户端 `COMMIT` 成功之前必须等待哪一步，由 `synchronous_commit` 和 `synchronous_standby_names` 共同确定[^sync][^repconf]。下表假定 `fsync=on` 且列出的远端模式已配置满足数量要求的同步备库：
@@ -88,12 +94,6 @@ flowchart TB
 
 若保持 `synchronous_commit = on` 而将 `synchronous_standby_names` 留空，系统退化为「本地同步、备库全异步」。反之，一旦指定了同步备库数量却凑不齐在线节点，主库后续同步提交将**无限期挂起等待**，绝不会静默降级为异步提交[^sync][^repconf]。多备库下，`FIRST k (s1, s2, ...)` 按优先级列表锁定前 $k$ 个活跃备库（`sync_state = sync`），队首慢节点会直接拖慢主库；`ANY k (s1, s2, ...)` 则允许任意 $k$ 个备库应答即放行（`sync_state = quorum`），用容忍尾部慢备库换来切换时必须逐台核对各自真实 LSN 的步骤[^repconf][^failover]。
 
-### 字节积压、延迟统计与热备查询冲突
-
-排查延迟必须区分字节距离与时间延迟。`pg_wal_lsn_diff` 计算的是尚未追平的 WAL 字节差——1 MB 积压在空闲时毫秒级即可重放，若回放暂停则会永远停留；而 `write_lag`、`flush_lag`、`replay_lag` 度量近期刷出 WAL 到备库回传确认的往返耗时样本，空闲无写入时可能为 `NULL`[^stats]。
-
-热备查询会与恢复过程发生冲突[^hotstandby]。发生清理冲突时，`hot_standby_feedback=on` 可以把备库仍需的旧版本水位告知主库，减少过早清理引发的查询取消，代价是长快照可能加重[主库表膨胀](/posts/database-internals/mvcc-snapshot-isolation-ssi/#vacuum空间膨胀与事务-id-回卷)。另一类冲突来自 DDL 的 ACCESS EXCLUSIVE 锁：反馈无法消除锁冲突。备库只能在允许的回放延迟内等待查询结束，或取消冲突查询以继续重放。`max_standby_streaming_delay` 约束处理已接收 WAL 的累计等待预算，之前的等待会压缩下一次冲突的可用时间[^repconf]。
-
 ### 会话一致性保证：写后读、单调读与一致前缀读
 
 在异步多副本读路径中，将请求随机轮询至备库会产生三类典型异常。Terry 等人在 Bayou 系统中总结了弱一致副本的会话保证契约[^bayou]：
@@ -104,7 +104,7 @@ flowchart TB
 | **单调读**（Monotonic Reads） | 会话观测到状态 $v_2$ 后，同一会话后续读取绝不倒退回 $v_1$ | 刷新两次分别打到不同备库，状态在已付和待付间横跳 | 会话上下文记录已见最高 LSN（或粘性路由同备库），要求目标备库 `replay_lsn >= session_lsn` |
 | **一致前缀读**（Consistent Prefix Reads） | 若因果上 $A$ 先于 $B$，任何读者见到 $B$ 时必已可见 $A$ | 跨异步通道传播的问答出现「先见回答、不见问题」 | 单分片物理流天生保提交序；跨分片因果需显式版本依赖或归并到同一有序日志[^ddia] |
 
-使用 PostgreSQL LSN 令牌检查读备库进度时需要注意两项边界：第一，`pg_current_wal_flush_lsn()` 是全库保守上界，可能高于你自己的提交记录，等待备库需带时间线校验与极短超时预算（如 50ms 后兜底回主库），否则慢备库会反噬接口延迟[^admin]；第二，即使备库在后台追平越过了 `token`，**已经打开的 `REPEATABLE READ` 或 `SERIALIZABLE` 事务快照绝不会自动推进**，仍停留在最初获取快照时的可见边界上（参见[《快照结构与元组可见性判定》](/posts/database-internals/mvcc-snapshot-isolation-ssi/#快照结构与元组可见性判定)）[^snap]。
+使用 PostgreSQL LSN 令牌检查读备库进度时需要注意两项边界：第一，`pg_current_wal_flush_lsn()` 在主库完成本地同步提交后采样，是本次提交位置的保守上界（异步提交还可能尚未刷盘），可能高于你自己的提交记录，等待备库需带时间线校验与极短超时预算（如 50ms 后兜底回主库），否则慢备库会反噬接口延迟[^admin]；第二，即使备库在后台追平越过了 `token`，**已经打开的 `REPEATABLE READ` 或 `SERIALIZABLE` 事务快照绝不会自动推进**，仍停留在最初获取快照时的可见边界上（参见[《快照结构与元组可见性判定》](/posts/database-internals/mvcc-snapshot-isolation-ssi/#快照结构与元组可见性判定)）[^snap]。
 
 ## 故障切换、时间线对齐与脑裂围栏
 
@@ -115,7 +115,7 @@ flowchart TB
 工程评审常常混淆「没来得及回放」与「数据丢失」：
 
 - **恢复工作量（只拉长 RTO，RPO = 0）**：主库断联瞬间，最高备库上的 `flush_lsn` 已经覆盖最后已确认事务，仅仅是 `replay_lsn < flush_lsn`。新主提升前必须把这段备库本地持久化的 WAL 重放完毕才可接管读写，它拉长服务恢复耗时（RTO），但未失去任何已确认订单[^standby][^failover]。
-- **真正的数据缺口（构成 RPO 丢失）**：异步模式下主库已向客户端答复成功、但尚未离开主库磁盘到达任何可用备库的那段 WAL（即旧主 `flush_lsn` 超出所有存活备库最高 `flush_lsn` 的区间），构成不可恢复的数据缺口。
+- **恢复时可能丢失的已确认写入**：假设旧主存储毁损，提升时能取得的备库 WAL 和归档均未覆盖某次已确认提交，该订单就无法靠这些数据恢复。两处 `flush_lsn` 的差值只表示字节距离，其中可能包含未提交数据和后台活动；判断实际损失仍须核对提交边界、归档和提升的时间线[^standby][^failover]。
 
 若以故障出现至业务重新可写为计时区间，且检测、隔离与选举、追平、切流依次进行，则实际恢复耗时 $T_{\text{recovery}} = T_{\text{detect}} + T_{\text{fence \& elect}} + T_{\text{replay}} + T_{\text{route}}$；有阶段重叠时应按关键路径计时。将实测耗时与目标 RTO 对照。降低检测阈值可以缩短响应，也会增加短暂停顿触发误切换的机会。
 
@@ -465,8 +465,8 @@ phase5_healed: N1_role= follower N1_log= ['order:42=paid', 'noop:fence=2', 'orde
 - 单主复制把写序集中在唯一主库：物理流复制传递集群页变更且可晋升接管，逻辑复制输出表级行变更但需处理 `REPLICA IDENTITY` 与冲突。多主面临异步写入冲突与 LWW 时钟丢数，无主复制的 $W+R>N$ 只在无草率仲裁与无并发失步时覆盖最新副本，仍须读修复与 Merkle 反熵兜底。
 - `sent_lsn`、`write_lsn`、`flush_lsn`、`replay_lsn` 刻画发送、页缓存、备库 WAL 落盘与应用四道边界；`synchronous_commit` 决定主库放行点，热备长查询则需在中断查询、延迟积压与 `hot_standby_feedback` 主库膨胀之间权衡。
 - 写后读与单调读可在读请求上校验 WAL LSN 令牌与同时间线回放进度，但已打开的可重复读事务快照不会随之自动刷新。
-- 备库已刷盘未回放的 WAL 只计入 RTO，未达任何可用备库的确认提交才是 RPO 丢失；时间线分叉需满足 `pg_rewind` 前提或重做备份，而防止旧主脑裂写入必须靠 STONITH 或下游验证的递增围栏令牌。
-- Raft 依赖任期递增、多数派交集、选举限制与「仅用当前任期条目间接推进旧任期提交」保证日志安全；在 PostgreSQL 高可用中，Raft 管主库租约与围栏代次，数据库实例之间继续用 WAL 同步数据页。
+- 备库已刷盘未回放的 WAL 只计入 RTO，当所有可用恢复来源都缺少某笔确认提交时，提升后的状态才缺少该笔订单；时间线分叉需满足 `pg_rewind` 前提或重做备份，而防止旧主脑裂写入必须靠 STONITH 或下游验证的递增围栏令牌。
+- Raft 依赖任期递增、多数派交集、选举限制与「仅用当前任期条目间接推进旧任期提交」保证日志安全；在本章讨论的外部共识服务方案中，主库选举与围栏代次由控制服务协调，数据库实例之间继续用 WAL 同步数据页。
 
 下一篇[《数据库内核（十）：分区、分片重平衡与分布式事务》](/posts/database-internals/partitioning-sharding-distributed-txn/#单库分区裁剪与跨节点分片边界)跨出单分片边界，讨论如何将数据拆到多组主库上、如何无丢写地迁移范围所有权，以及跨片原子提交与长活补偿的代价。
 
@@ -480,9 +480,9 @@ phase5_healed: N1_role= follower N1_log= ['order:42=paid', 'noop:fence=2', 'orde
 [^logical]: [PostgreSQL 18: Logical Replication](https://www.postgresql.org/docs/18/logical-replication.html)、[Output Plugins](https://www.postgresql.org/docs/18/logicaldecoding-output-plugin.html) 与 [Restrictions](https://www.postgresql.org/docs/18/logical-replication-restrictions.html)——说明 `pgoutput` 行级复制、DDL/序列限制与同步约束。
 [^pub]: [PostgreSQL 18: Publication](https://www.postgresql.org/docs/18/logical-replication-publication.html) 与 [Conflicts](https://www.postgresql.org/docs/18/logical-replication-conflicts.html)——定义 `REPLICA IDENTITY` 约束与订阅端写冲突。
 [^slot]: [PostgreSQL 18: `max_slot_wal_keep_size`](https://www.postgresql.org/docs/18/runtime-config-replication.html#GUC-MAX-SLOT-WAL-KEEP-SIZE)——定义复制槽对主库 `pg_wal` 保留上限及超限失效机制。
-[^ddia]: [Martin Kleppmann: Designing Data-Intensive Applications（第 5 章）](https://dataintensive.net/)——解释时钟 LWW 丢数、$W+R>N$ 下的非线性化读异常与一致前缀因果约束。
+[^ddia]: [Martin Kleppmann，《Designing Data-Intensive Applications》第一版第 5 章](https://www.oreilly.com/library/view/designing-data-intensive-applications/9781491903063/ch05.html)——解释时钟 LWW 丢数、$W+R>N$ 下的非线性化读异常与一致前缀因果约束。
 [^crdt]: [Marc Shapiro 等: Convergent and Commutative Replicated Data Types (INRIA RR-7506)](https://inria.hal.science/inria-00555588v1/document)——形式化定义 CRDT 半格合并与交换结合幂等收敛。
-[^dynamo]: [Giuseppe DeCandia 等: Dynamo (SOSP 2007)](https://www.allthingsdistributed.com/files/amazon-dynamo-sosp2007.pdf)——给出 $W+R>N$ 仲裁、草率仲裁、提示移交、读修复与 Merkle 反熵。
+[^dynamo]: DeCandia 等，[Dynamo: Amazon’s Highly Available Key-value Store](https://assets.amazon.science/ac/1d/eb50c4064c538c8ac440ce6a1d91/dynamo-amazons-highly-available-key-value-store.pdf)，§4.4–4.7 分别说明向量时钟、读写协调、提示移交和 Merkle 树反熵。
 [^stats]: [PostgreSQL 18: `pg_stat_replication`](https://www.postgresql.org/docs/18/monitoring-stats.html#MONITORING-PG-STAT-REPLICATION-VIEW)——定义四个 LSN 位置与滞后时间统计含义。
 [^sync]: [PostgreSQL 18: `synchronous_commit`](https://www.postgresql.org/docs/18/runtime-config-wal.html#GUC-SYNCHRONOUS-COMMIT)——列出五档提交模式对应的持久化与可见性保证。
 [^repconf]: [PostgreSQL 18: Replication Settings](https://www.postgresql.org/docs/18/runtime-config-replication.html#GUC-SYNCHRONOUS-STANDBY-NAMES)——定义 `FIRST k` / `ANY k` 语法、无同步备库等待行为及热备延迟参数。

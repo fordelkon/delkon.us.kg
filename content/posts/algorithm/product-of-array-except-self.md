@@ -5,7 +5,7 @@ description: "LeetCode 238 除自身以外数组的乘积：禁止使用除法�
 tags: ["algorithm", "matrix", "python", "cpp"]
 ---
 
-[LeetCode 238. 除自身以外数组的乘积](https://leetcode.cn/problems/product-of-array-except-self/)（Hot 100）给定整数数组 `nums`，要求返回一个新数组 `answer`，其中 `answer[i]` 等于 `nums` 中除 `nums[i]` 之外其余各元素的乘积。题目**禁止使用除法**，要求在 $O(n)$ 时间内完成，并进一步在 $O(1)$ 额外空间（输出数组不计入）内实现。题目保证 $2 \le n \le 10^5$，且任意前缀与后缀乘积均在 32 位有符号整数范围内，不会触发有符号整数溢出[^cpp-overflow]。下列实现均只读输入数组，不修改 `nums`。
+[LeetCode 238. 除自身以外数组的乘积](https://leetcode.cn/problems/product-of-array-except-self/)（Hot 100）给定整数数组 `nums`，要求返回一个新数组 `answer`，其中 `answer[i]` 等于 `nums` 中除 `nums[i]` 之外其余各元素的乘积。题目**禁止使用除法**，要求在 $O(n)$ 时间内完成，并进一步在 $O(1)$ 额外空间（输出数组不计入）内实现。题目保证 $2 \le n \le 10^5$；[题面的输入与输出约束](https://leetcode.com/problems/product-of-array-except-self/)分别保证每个前后缀的乘积以及每个 `answer[i]` 都能用 32 位有符号整数表示。下文的 C++ 实现按评测环境的 32 位 `int` 分析[^cpp-overflow]。下列实现均只读输入数组，不修改 `nums`。
 
 ## 为什么不能用总乘积除以当前元素
 
@@ -91,7 +91,7 @@ public:
 };
 ```
 
-注意 C++ 逆序循环使用 `for (std::size_t i = n; i-- > 0;)`，既避免了无符号整数递减下溢成回绕大数，又免去有符号/无符号转换。
+在 `i-- > 0` 中，比较使用递减前的值。若旧值为 1，循环体用下标 0 处理最后一项；下一次旧值为 0，条件为假，递减会让无符号局部变量回绕，但循环体已不再执行，不会用回绕后的值索引数组[^unsigned]。
 
 ## 复杂度分析与前后缀范式对照
 
@@ -100,6 +100,8 @@ public:
 
 这种“把对全局除自身外元素的聚合拆成前缀与后缀两个单向扫描”的技巧，与[《接雨水：按列结算与单调栈分层》](/posts/algorithm/trapping-rain-water/)预处理每列左右最高柱子、[《和为 K 的子数组：先查前缀，再记录频次》](/posts/algorithm/subarray-sum-equals-k/)利用前缀和消除重复区间累加属于同一脉络——本质都是把二次嵌套聚合降维成线性前缀/后缀状态。
 
-[^cpp-overflow]: [C++ 工作草案：表达式前言](https://eel.is/c++draft/expr.pre)——规定有符号整数算术结果超出类型可表示范围时属于未定义行为；本题输入契约保证各前后缀乘积落在 32 位 `int` 内。
+[^cpp-overflow]: [C++ 工作草案：表达式前言](https://eel.is/c++draft/expr.pre) 规定结果超出其有符号整数类型可表示范围时的行为；具体乘积的界来自本题题面。
 
-[^cpp-vector]: [cppreference：`std::vector`](https://en.cppreference.com/w/cpp/container/vector.html)——提供连续内存存储与指定大小的常数初始化构造，避免逐次扩容。
+[^cpp-vector]: [C++ 工作草案：vector 构造](https://eel.is/c++draft/vector.cons) 规定按个数和值构造元素需要线性时间。
+
+[^unsigned]: [C++ 工作草案：后缀递增与递减](https://eel.is/c++draft/expr.post.incr) 解释表达式取旧值的顺序；[无符号算术](https://eel.is/c++draft/basic.fundamental#2) 规定模运算。

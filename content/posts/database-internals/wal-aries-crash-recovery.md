@@ -1,19 +1,19 @@
 ---
-title: "数据库内核（八）：WAL 预写日志、ARIES 与恢复"
-description: "从缓冲池 STEAL/NO-FORCE 契约出发，解析 WAL 二进制结构、组提交与模糊检查点如何防页撕裂，推演 ARIES 分析、重做与 CLR 撤销及崩溃重入，并以 PostgreSQL 18 重启、PITR 时间线实验和 Python 模拟器验证恢复不变量。"
+title: "数据库内核（八）：WAL、ARIES 与时间点恢复"
+description: "从缓冲池 STEAL/NO-FORCE 契约出发，解析 WAL 二进制结构、组提交的刷盘边界、检查点的恢复起点与全页镜像修复撕裂页的过程，推演 ARIES 分析、重做与 CLR 撤销及崩溃重入，并以 PostgreSQL 18 重启、PITR 时间线实验和 Python 模拟器验证恢复不变量。"
 publishDate: "2027-01-14T12:00:00+08:00"
 tags: ["database", "python"]
 ---
 
 订单 `A` 的客户端已经收到 `COMMIT` 成功，订单 `B` 刚执行 `INSERT` 还没提交，数据库进程就在这一刻突然被杀掉。重启后查询必须只见 `A` 不见 `B`；可磁盘数据页完全可能相反——`B` 改过的库存页已经被提前换出落盘，而 `A` 改过的订单页还留在内存里没有写回。恢复程序绝不能把「页已经写回磁盘」当成「订单已经成交」。
 
-前两篇分别在[《数据库内核（六）：事务隔离、锁管理与死锁处理》](/posts/database-internals/transactions-isolation-anomalies/#事务边界并发历史与调度理论)与[《数据库内核（七）：MVCC 多版本、快照隔离与 SSI》](/posts/database-internals/mvcc-snapshot-isolation-ssi/#快照结构与元组可见性判定)解决了内存并发下的隔离与可见性。本篇补齐持久化拼图，从 `STEAL`/`NO-FORCE` 契约与 **WAL 先写规则**切入，拆解模糊检查点、页撕裂防护、经典 **ARIES 三阶段恢复**与 PostgreSQL 18 备份时间线，并通过崩溃重启、PITR 演习与 Python 模拟器验证恢复过程。
+前两篇分别在[《数据库内核（六）：事务隔离、锁管理与死锁处理》](/posts/database-internals/transactions-isolation-anomalies/#事务边界并发历史与调度理论)与[《数据库内核（七）：MVCC 可见性、快照隔离与 SSI》](/posts/database-internals/mvcc-snapshot-isolation-ssi/#快照结构与元组可见性判定)解决了内存并发下的隔离与可见性。本篇补齐持久化拼图，从 `STEAL`/`NO-FORCE` 契约与 **WAL 先写规则**切入，拆解模糊检查点、页撕裂防护、经典 **ARIES 三阶段恢复**与 PostgreSQL 18 备份时间线，并通过崩溃重启、PITR 演习与 Python 模拟器验证恢复过程。
 
 ## WAL 先写规则、日志格式与组提交
 
 ### 缓冲池的 STEAL / NO-FORCE 恢复契约
 
-[《数据库内核（三）：存储页面、元组布局与缓冲池》](/posts/database-internals/storage-pages-tuples-heap-files/#缓冲池管理替换策略与写回边界)说明了事务先在缓冲池改页标脏。围绕“未提交脏页能否换出”和“提交时是否强迫全脏页刷盘”，缓冲池有两种极端组合[^1]：
+[《数据库内核（三）：数据页、堆文件与缓冲池》](/posts/database-internals/storage-pages-tuples-heap-files/#缓冲池管理替换策略与写回边界)说明了事务先在缓冲池改页标脏。围绕“未提交脏页能否换出”和“提交时是否强迫全脏页刷盘”，缓冲池有两种极端组合[^1]：
 
 | 策略组合 | 运行期约束 | 带来的恢复责任 |
 | --- | --- | --- |
@@ -121,7 +121,7 @@ flowchart TB
 - **撤销阶段**（Undo）与 CLR 幂等重入：将所有失败事务 `lastLSN` 放进最大堆 `ToUndo={120(T2), 110(T3)}`，按 LSN 从大到小单趟逆扫：
   1. 撤销 `120`（`T2` 改 `P1` 退回 `150`），写**补偿日志记录**（CLR）`LSN 130` 记 `undoNextLSN = 40`；
   2. 撤销 `110`（`T3` 改 `P2` 退回 `8`），写 `CLR 140` 记 `undoNextLSN = 100`；
-  3. **若此时发生 Crash #2**（设 `P2` 带 `CLR 140` 已刷盘而 `P1` 未刷盘）：重启再次 Analysis（`T2/T3` 的 `lastLSN` 更新为 `130`/`140`）并 Redo（对 `P1` 重放 `20->120->CLR 130` 回到 `150`，对 `P2` 因 `pageLSN=140` 全跳过）。进入 Undo 面对最大堆 `{140(CLR), 130(CLR)}` 时，**ARIES 绝不撤销 CLR**，而是直接沿着 `undoNextLSN` 跳回尚未撤销的 `100`（把 `P3` 退回 `200`）与 `40`（把 `P2` 退回 `10`）并各写 `END`[^9]。这保证了任意多次崩溃下的绝对幂等与有界收敛。
+  3. **若此时发生 Crash #2**（设 `P2` 带 `CLR 140` 已刷盘而 `P1` 未刷盘）：重启再次 Analysis（`T2/T3` 的 `lastLSN` 更新为 `130`/`140`）并 Redo（对 `P1` 重放 `20->120->CLR 130` 回到 `150`，对 `P2` 因 `pageLSN=140` 全跳过）。进入 Undo 面对最大堆 `{140(CLR), 130(CLR)}` 时，**ARIES 绝不撤销 CLR**，而是直接沿着 `undoNextLSN` 跳回尚未撤销的 `100`（把 `P3` 退回 `200`）与 `40`（把 `P2` 退回 `10`）并各写 `END`[^9]。已持久化的 CLR 让下次恢复跳过已补偿的操作；系统最终获得足够长的无故障执行时间时，撤销才能完成。
 
 ## PostgreSQL 恢复机制与备份时间线
 
@@ -501,11 +501,11 @@ Disk right before Crash #1: {'P1_orders': (100, 0), 'P2_stock': (5, 110), 'P3_or
 
 - **`STEAL` + `NO-FORCE`** 赋予缓冲池换出与懒刷盘自由，由 **WAL 先写规则**保证脏页刷盘前日志必先落盘、提交答复前 `COMMIT` 记录必已持久化。
 - 生理日志兼顾紧凑体积与单页 `pageLSN` 幂等性；组提交把并发提交合并到一次 `fsync`，仍需存储硬件真实兑现刷盘屏障。
-- 模糊检查点通过快照状态表与锚定起点 `REDO` 指针避免停顿；检查点后首改页面的 FPI 在阻止页撕裂的同时带来 WAL 写放大。
+- 模糊检查点通过快照状态表与锚定起点 `REDO` 指针避免停顿；检查点后首改页面的 FPI 为恢复时重建撕裂页提供完整基线，也会增加 WAL 写入量。
 - ARIES 的 Analysis、Repeating History Redo 与带 `undoNextLSN` 的 `CLR` 保证即使在 Undo 中途多次崩溃仍能幂等收敛。
 - PostgreSQL 借由 `pg_xact` 与 MVCC 可见性跳过普通堆行 loser-undo（保留 `pg_twophase`）；介质损坏与误删恢复依赖物理 `pg_basebackup`、`data_checksums`、WAL 归档及隔离分支的**时间线 ID**（`.history`）。
 
-到这里，单机存储、并发控制与崩溃恢复已形成闭环。一旦把同一条 WAL 流发往远端物理备库，主库确认提交后，备库为何有时收到日志却读不到订单？主备切换时新时间线如何阻止旧主脑裂回写？下一篇[《数据库内核（九）：复制、高可用与共识基础》](/posts/database-internals/replication-ha-consensus-foundations/#单主多主与无主复制模型)将进入分布式复制与共识世界。
+到这里，单机存储、并发控制与崩溃恢复已形成闭环。一旦把同一条 WAL 流发往远端物理备库，主库确认提交后，备库为何有时收到日志却读不到订单？主备切换后，新时间线怎样标记分叉，又靠什么机制阻止旧主继续接受写入？下一篇[《数据库内核（九）：复制延迟、高可用切换与共识》](/posts/database-internals/replication-ha-consensus-foundations/#单主多主与无主复制模型)将进入分布式复制与共识世界。
 
 ## 延伸阅读
 

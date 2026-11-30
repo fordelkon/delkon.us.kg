@@ -5,7 +5,7 @@ publishDate: "2 Sep 2026"
 tags: ["concurrency", "async", "rust"]
 ---
 
-这是并发编程系列的第一篇。先把两件事说清楚：并发与并行到底差在哪，进程、线程、协程这些**执行单元**（execution unit）各自承担什么角色——它们是后面五篇讨论锁、原子操作、死锁与正确性、消息传递与异步时共用的坐标系。示例以 Rust 为主，控制块用 C 风格伪代码表示。
+同一台服务器可以交替处理两个请求，也可以把它们分给两个核心同时执行。要解释一次请求为什么要等，先分清谁保存任务进度、谁决定何时切换；要判断增加核心有没有用，还得看有多少工作可以同时做。下文用 Rust 跟踪执行顺序，用 C 风格伪代码表示控制块。
 
 ## 并发与并行
 
@@ -119,7 +119,7 @@ fn main() {
         println!("main: {i}");
     }
 
-    // Join before returning; otherwise process exit tears down the worker early.
+    // Wait for the worker so main cannot exit while it is still printing.
     handle.join().unwrap();
 }
 ```
@@ -242,7 +242,9 @@ first branch: 2
 
 多个线程能够同时执行，只是加速的前提。还需看任务之间有多少依赖、工作怎样分配，以及协调花费了多少时间。以处理一批数据为例，如果读取输入、汇总输出必须串行，只有中间计算可以分摊，那么增加线程只能缩短中间部分。
 
-**阿姆达尔定律**（Amdahl's law）刻画固定工作量下的强扩展限制：假设原来 20% 的执行时间不能并行，另外 80% 可以理想分摊到四个执行单元，耗时也只能降到原来的 40%，加速为 2.5 倍；即使可并行部分耗时趋近于零，也仍留下原来的 20%。这是忽略额外开销的理想模型，不能把它当成实际性能承诺；如果随执行单元增加同步放大问题规模，可并行工作占比往往随之提高，这就进入了**古斯塔夫森定律**（Gustafson's law）讨论的弱扩展视角[^10]。无论哪种扩展模型，真实并行都要付出额外开销：任务创建与派发、线程唤醒与调度、锁或原子同步、跨核缓存一致性通信，以及最终结果汇总。
+**阿姆达尔定律**（Amdahl’s law）固定输入规模。设 $s$ 是单个执行单元完成这份工作的串行时间占比，用 $p$ 个执行单元平均分摊其余工作，忽略协调开销，理想加速比为 $1/(s+(1-s)/p)$。取 $s=0.2$、$p=4$，耗时降到原来的 40%，加速 2.5 倍；继续加核时，理想加速比趋近于 5[^amdahl]。
+
+**古斯塔夫森定律**（Gustafson’s law）换一个测量起点：在 $p$ 个执行单元上运行扩大的问题，若这次并行实测时间中串行部分占 $\alpha$，其余工作换到单个执行单元需要 $p$ 倍时间，则缩放加速比为 $\alpha+p(1-\alpha)$。这里的 $\alpha$ 来自扩大问题后的并行运行；不能直接代入上一例单个执行单元上的 $s$。实际测量还要计入派发、同步和汇总开销[^gustafson][^10]。
 
 ### 任务粒度与负载均衡
 
@@ -362,7 +364,11 @@ fn main() {
 
 [^9]: [Tokio 1.53.3 `join!`](https://docs.rs/tokio/1.53.3/tokio/macro.join.html)与[`yield_now`](https://docs.rs/tokio/1.53.3/tokio/task/fn.yield_now.html)——同任务内的并发轮询，以及让出执行权不保证固定调度顺序的边界。
 
-[^10]: [LLNL: Introduction to Parallel Computing](https://hpc.llnl.gov/documentation/tutorials/introduction-parallel-computing-tutorial)——固定工作量下的阿姆达尔定律、随规模同步放大的古斯塔夫森定律、任务粒度、负载均衡、通信与同步成本，以及并行加速的测量范围。
+[^10]: [LLNL: Introduction to Parallel Computing](https://hpc.llnl.gov/documentation/tutorials/introduction-parallel-computing-tutorial)——介绍任务粒度、负载均衡、通信与同步成本，以及并行加速的测量范围。
+
+[^amdahl]: Gene M. Amdahl，[Validity of the Single Processor Approach to Achieving Large Scale Computing Capabilities](https://doi.org/10.1145/1465482.1465560)，1967——固定问题中顺序部分对整体加速的限制。
+
+[^gustafson]: John L. Gustafson，[Reevaluating Amdahl’s Law](https://doi.org/10.1145/42411.42415)，1988——用并行运行中测得的串行占比估计扩大问题后的单处理器耗时。
 
 [^11]: Go 1.23.0 运行时的 [G、M、P 说明](https://github.com/golang/go/blob/go1.23.0/src/runtime/HACKING.md#gs-ms-ps)、[`stealWork`](https://github.com/golang/go/blob/go1.23.0/src/runtime/proc.go#L3654) 和 [`runqgrab` / `runqsteal`](https://github.com/golang/go/blob/go1.23.0/src/runtime/proc.go#L6873-L6945)——普通本地队列取走约一半就绪 goroutine（队列为空且条件允许时也可能尝试 `runnext`）；调度器拿到其中一个，其余转入自己的本地队列。
 

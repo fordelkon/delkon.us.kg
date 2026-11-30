@@ -45,10 +45,10 @@ SQL 描述结果集合（[关系代数语义](/posts/database-internals/relation
 
 ### 外部归并排序：路数推导与替换选择
 
-设输入占 $N$ 个磁盘页，可用内存为 $B$ 页（$B \ll N$）。**外部归并排序**（External Merge Sort）按两阶段运行[^processing]：
+设输入占 $N$ 个磁盘页，可用内存为 $B$ 页（$N \ge 1$、$B \ge 3$；讨论外排时通常 $B \ll N$）。**外部归并排序**（External Merge Sort）按两阶段运行[^processing]：
 
 - **阶段 0**（生成初始有序段）：每次读 $B$ 页进内存排好序写出，产出 $\lceil N / B \rceil$ 个初始段（若采用**替换选择**堆排序流式吐出，随机输入可把平均段长拉到约 $2B$ 页）。
-- **阶段 1…k**（多路归并）：留 1 页输出缓冲、$B - 1$ 页各读一路，每趟将段数缩减 $B - 1$ 倍，总趟数及总 I/O（每趟完整读写 $N$ 页）为：
+- **阶段 1…k**（多路归并）：留 1 页输出缓冲、$B - 1$ 页各读一路，每趟将段数缩减 $B - 1$ 倍，总趟数及总 I/O（假设最后结果也写回磁盘，每趟完整读写 $N$ 页）为：
 
 $$\text{Passes} = 1 + \left\lceil \log_{B-1}\left(\left\lceil \frac{N}{B} \right\rceil\right) \right\rceil, \qquad \text{I/O Cost} = 2N \cdot \text{Passes}$$
 
@@ -62,16 +62,16 @@ $$\text{Passes} = 1 + \left\lceil \log_{B-1}\left(\left\lceil \frac{N}{B} \right
 
 设外侧输入 $R$ 占 $\lvert R \rvert$ 页、含 $p_R$ 条元组，内侧 $S$ 占 $\lvert S \rvert$ 页、含 $p_S$ 条元组，内存预算 $B$ 页[^processing][^planner]：
 
-1. **嵌套循环连接**（Nested Loop Join）：简单逐行探测 I/O 高达 $\lvert R \rvert + p_R \cdot \lvert S \rvert$；**分块嵌套循环**（BNLJ）一次把 $B - 2$ 页 $R$ 装进内存匹配整趟 $S$，降到 $\lvert R \rvert + \lceil \lvert R \rvert / (B - 2) \rceil \cdot \lvert S \rvert$；**索引嵌套循环**（INLJ）用外侧每行探测内侧索引，代价 $\lvert R \rvert + p_R \cdot c_{\text{probe}}$，支持任意 $\theta$ 条件，外侧极小时极快，但外侧一旦低估百倍就立刻变成随机读噩梦。
-2. **哈希连接**（Hash Join）：仅适等值连接。构建侧装进内存只需 $\lvert R \rvert + \lvert S \rvert$；装不下时 **Grace 哈希连接**先按 $h_1$ 把双边分区写出再逐桶用 $h_2$ 建表探测，总 I/O 约 $3(\lvert R \rvert + \lvert S \rvert)$（遇到热点键倾斜仍需递归分区）；**混合哈希连接**把第 0 号桶常驻内存省下该桶的临时盘读写[^processing]。以 $\lvert R \rvert = 1{,}000$ 页、$\lvert S \rvert = 5{,}000$ 页、可用缓冲 $B = 100$ 页为例：分 99 个分区后每桶平均约 $1000/99 \approx 10.1$ 页，第二趟读回时即可轻松放进 100 页内存建立局部哈希表（注意还须为哈希表元数据与负载因子留出余量，因此理想构建桶规模常控制在 $B/2$ 附近）[^processing]。
-3. **排序归并连接**（Sort-Merge Join）：将双边排序后双游标同步推进（多对多重复键借 `mark/restore` 回溯），总代价 $\text{Sort}(R) + \text{Sort}(S) + \lvert R \rvert + \lvert S \rvert$；若输入已由 B+ 树索引排好序可直接省去排序，输出本身也带序。
+1. **嵌套循环连接**（Nested Loop Join）：简单逐行探测 I/O 高达 $\lvert R \rvert + p_R \cdot \lvert S \rvert$；**分块嵌套循环**（BNLJ）一次把 $B - 2$ 页 $R$ 装进内存匹配整趟 $S$，降到 $\lvert R \rvert + \lceil \lvert R \rvert / (B - 2) \rceil \cdot \lvert S \rvert$；**索引嵌套循环**（INLJ）用外侧每行探测内侧索引，代价 $\lvert R \rvert + p_R \cdot c_{\text{probe}}$，当连接条件能转换为内侧索引支持的查找条件时才有探测收益；外侧小且每次探测代价低时很合适，但外侧一旦低估百倍就立刻变成随机读噩梦。
+2. **哈希连接**（Hash Join）：仅适等值连接。构建侧装进内存只需 $\lvert R \rvert + \lvert S \rvert$；装不下时 **Grace 哈希连接**先按 $h_1$ 把双边分区写出再逐桶用 $h_2$ 建表探测，总 I/O 约 $3(\lvert R \rvert + \lvert S \rvert)$（要求每个构建分区能装入内存；同一热点键下的元组经再次按键哈希仍在同一分区）；**混合哈希连接**把第 0 号桶常驻内存省下该桶的临时盘读写[^processing]。以 $\lvert R \rvert = 1{,}000$ 页、$\lvert S \rvert = 5{,}000$ 页、可用缓冲 $B = 100$ 页为例：分 99 个分区后每桶平均约 $1000/99 \approx 10.1$ 页，第二趟读回时即可轻松放进 100 页内存建立局部哈希表（注意还须为哈希表元数据与负载因子留出余量，因此理想构建桶规模常控制在 $B/2$ 附近）[^processing]。
+3. **排序归并连接**（Sort-Merge Join）：将双边排序后双游标同步推进（多对多重复键借 `mark/restore` 回溯），若每个重复键组可留在内存、无需反复从磁盘读取，且不计输出写盘，典型代价 $\text{Sort}(R) + \text{Sort}(S) + \lvert R \rvert + \lvert S \rvert$；若输入已由 B+ 树索引排好序可直接省去排序，输出本身也带序。
 
 | 连接算子 | 适用条件 | 典型 I/O 代价（页数） | 适用与失效边界 |
 | --- | --- | --- | --- |
 | 分块嵌套循环 (BNLJ) | 任意条件 | $\lvert R \rvert + \left\lceil \frac{\lvert R \rvert}{B-2} \right\rceil \cdot \lvert S \rvert$ | 无索引且内存紧张时的兜底选项 |
 | 索引嵌套循环 (INLJ) | 可走内侧索引 | $\lvert R \rvert + p_R \cdot c_{\text{probe}}$ | 外侧极小极快；外侧基数低估时爆发大量随机回表读 |
 | Grace / 混合哈希连接 | 等值可哈希 | 内存够 $\lvert R \rvert + \lvert S \rvert$；溢写 $3(\lvert R \rvert + \lvert S \rvert)$ | 大表等值主力；热点键倾斜会引发多批临时文件溢写 |
-| 排序归并连接 (Merge) | 等值及范围排序 | $\text{Sort}(R) + \text{Sort}(S) + \lvert R \rvert + \lvert S \rvert$ | 双边本就有序，或上游恰好需要按连接键排序时最划算 |
+| 排序归并连接 (Merge) | 输入按可归并的等值连接键排序 | $\text{Sort}(R) + \text{Sort}(S) + \lvert R \rvert + \lvert S \rvert$ | 双边本就有序，或上游恰好需要按连接键排序时最划算 |
 
 ## 逻辑查询重写与等价变换
 
@@ -111,12 +111,12 @@ flowchart TB
 
 ### System R 动态规划与大连接数回退
 
-面对 $n$ 张表连接，完全不剪枝的浓密树拓扑多达 $\frac{(2n-2)!}{(n-1)!}$ 种。**System R** 开创了动态规划枚举框架[^system-r][^optimization]：把搜索限制在左深树（最多 $n!$ 排列，利于流水线向右探测），自底向上按子集大小 $1 \dots n$ 计算最优计划。关键保留规则是**感兴趣序**（Interesting Orders）：某个计划即使当前稍贵，只要它天然产出了上层 `GROUP BY`、`ORDER BY` 或 `Merge Join` 所需的排序序，动态规划就会为这个排序特征单独保底留下它，防止后续被迫补高价外部排序[^system-r]。
+面对 $n$ 张表连接，每张表出现一次、区分左右子树并标记叶子表名时，未剪枝的二叉连接树多达 $\frac{(2n-2)!}{(n-1)!}$ 种。**System R** 开创了动态规划枚举框架[^system-r][^optimization]：把搜索限制在左深树（最多 $n!$ 排列，利于流水线向右探测），自底向上按子集大小 $1 \dots n$ 计算最优计划。关键保留规则是**感兴趣序**（Interesting Orders）：某个计划即使当前稍贵，只要它天然产出了上层 `GROUP BY`、`ORDER BY` 或 `Merge Join` 所需的排序序，动态规划就会为这个排序特征单独保底留下它，防止后续被迫补高价外部排序[^system-r]。
 
-动态规划仍需约 $O(3^n)$ 枚举。当连接表数触及 `geqo_threshold`（PostgreSQL 默认 12 张表）时，优化器退回基于遗传算法的 **GEQO**，以启发式搜索把规划耗时控制在合理界限内[^planner]。
+只计连接顺序，忽略物理属性与访问路径：用 $[n]=\{1,\dots,n\}$ 给各表编号。左深树每次向已连子集追加一张表，候选转移数至多 $\sum_{S\subseteq[n]} |S| = n2^{n-1}$。若允许丛生树，对每个子集再枚举所有左右划分，每张表可处于左、右或子集之外，候选数的上界才是 $O(3^n)$。实际规划器还会跳过缺少连接条件的组合并比较物理属性。PostgreSQL 达到 `geqo_threshold`（默认 12 项）时，默认启用基于遗传算法的 GEQO 缩小搜索量[^optimization][^planner]。
 
 :::note[System R 自底向上 vs Cascades 自顶向下优化器]
-PostgreSQL 延续了 System R 的**分层阶段式**思路：先做规则改写，再用自底向上的动态规划搜索物理连接树。另一大流派（如 SQL Server、CockroachDB、DuckDB、Calcite）采用 **Volcano / Cascades** 统一框架[^cascades]：把逻辑变换（如选择下推、半连接改写）与物理算子实现（如 Hash Join vs Merge Join）统一放进同一张 **Memo** 等价类超图里，按**自顶向下 + 分支定界剪枝**搜索——一旦某条分支的已累计代价超过当前已知最优解，立刻提前剪掉子树，更易于把新物理属性（如分区分布、物化排序）和规则扩充到同一个框架中。
+System R 为子集保存带有特定顺序的候选计划。Cascades 则用 **Memo** 将产生相同逻辑结果的表达式归为一组，针对上层要求的排序等物理属性向下寻找实现，并用当前代价上界剪枝。两者都要比较一时较贵、却可能省去后续排序的候选计划[^system-r][^cascades]。
 :::
 
 ### PostgreSQL 代价模型与交叉点直觉
@@ -131,13 +131,13 @@ PostgreSQL 用无量纲代价常量把页读与 CPU 累加进同一标尺[^plann
 
 - **高频值列表**（Most Common Values，MCV）：用 ANALYZE 样本估计高频值在全表中的比例，例如估计 `tenant_id=7` 占 0.01。核验时与同一数据快照的实际计数相除所得比例对照。
 - **等深直方图**（Equi-Depth Histogram，`histogram_bounds`）：剔除 MCV 后把剩余值划分成行数大体相等的区间桶，在倾斜分布密集处自动细化边界，精准估计范围查询[^statistics]。
-- **`n_distinct` 与包含假设**：估算不同值总数 $V(R,k)$，在等值连接、近似均匀分布、较小值域包含于较大值域且暂忽略 NULL 等假设下，教材的简化连接基数估算为 $\frac{\lvert R \rvert \cdot \lvert S \rvert}{\max(V(R,k), V(S,k))}$。
+- **`n_distinct` 与包含假设**：估算不同值总数 $V(R,k)$，在等值连接、近似均匀分布、较小值域包含于较大值域且暂忽略 NULL 等假设下，教材的简化连接基数估算为 $\hat c=\frac{p_R p_S}{\max(V(R,k), V(S,k))}$，其中 $p_R,p_S$ 是两个输入的行数，与前文 I/O 公式中的页数分开计量。
 
 真正击溃优化器的是单列统计下的**独立性假设**[^row-estimates]：
 
-$$P(\text{tenant\_id}=7 \land \text{status}=\text{'pending'}) = 0.01 \times 0.01 = 0.0001 \implies \hat{c} = 10$$
+$$\widehat{P}(\text{tenant\_id}=7 \land \text{status}=\text{'pending'}) = 0.01 \times 0.01 = 0.0001 \implies \hat{c} = 10$$
 
-而真实数据中租户 7 的全部 1,000 笔订单都待支付！基数误差不仅在多表连接中呈**指数级放大传播**[^error-prop]，还会直接诱骗连接选型把 1,000 行外侧误认为 10 行，令本来昂贵的 `Index Nested Loop` 显得廉价。PostgreSQL 10+ 的 **`CREATE STATISTICS`**（支持 `mcv` 联合高频、函数依赖 `dependencies` 与联合去重 `ndistinct`）专治单表多列相关性；但须牢记它**不跨表作用于不同表的连接谓词上**[^create-statistics]。
+实际有 1,000 行同时满足两个条件。若上层用估出的 10 行为内侧索引探测计价，嵌套循环可能显得过于便宜；这种误差会继续传向后续连接[^error-prop]。PostgreSQL 10 引入多列函数依赖和去重统计，12 起可用多列 MCV 记录高频组合。应对照同一个扫描节点改前、改后的估计行数和实际行数。PostgreSQL 18 尚不使用扩展统计估计跨表连接谓词的选择率[^create-statistics][^pg12-mcv]。
 
 ## 解读 EXPLAIN 与连接基数实验
 
@@ -386,13 +386,13 @@ Executed HashJoin on 1,000 real matches | hits=   0 | physical_reads=6000 | weig
 
 ## 总结
 
-- 执行模型围绕缓存局部性与调用开销权衡：Volcano 迭代器以单行拉取换取极低内存与 `LIMIT` 早停，向量化批处理配合 SIMD 将调用摊薄上千倍，VDBE 字节码与 JIT 代码生成则进一步收敛指令分发开销。
+- 执行模型围绕缓存局部性与调用开销权衡：Volcano 迭代器以单行拉取换取极低内存与 `LIMIT` 早停，向量化每次传递一批值，减少每行的算子调用，适用的表达式还可使用 SIMD，VDBE 字节码与 JIT 代码生成则进一步收敛指令分发开销。
 - 物理算子受制于工作内存 $B$：外部归并排序在 $1 + \lceil\log_{B-1}(\lceil N/B\rceil)\rceil$ 趟内完成超大排序；哈希聚合溢写、Grace/混合哈希连接与排序归并连接各自适配等值或预排序输入。
 - 逻辑重写以等价律把内连接选择与投影下推至扫描层，并用半连接/反半连接消除相关子查询；必须敬畏 `LEFT JOIN` 补空边界与 `NOT IN` 空值陷阱。
 - 基于 System R 动态规划（含感兴趣序与大连接数 GEQO 回退）的代价优化器依赖统计估算基数；条件独立性假定一旦出错，基数偏差会向上翻转最优连接算子。
 - 阅读 `EXPLAIN` 须从最早出现基数失真的底端节点排查，结合 `actual rows * loops` 与 `BUFFERS` 识别实际负载。
 
-至此，整套单机存储与查询执行路径都在无并发干扰下跑通。下一篇[《数据库内核（六）：事务边界、隔离级别与锁机制》](/posts/database-internals/transactions-isolation-anomalies/)引入多会话并发冲突：怎样用调度理论、锁管理器与两阶段封锁守住数据一致性。
+至此，整套单机存储与查询执行路径都在无并发干扰下跑通。下一篇[《数据库内核（六）：事务隔离、锁管理与死锁处理》](/posts/database-internals/transactions-isolation-anomalies/)引入多会话并发冲突：怎样用调度理论、锁管理器与两阶段封锁守住数据一致性。
 
 ## 延伸阅读
 
@@ -423,3 +423,4 @@ Executed HashJoin on 1,000 real matches | hits=   0 | physical_reads=6000 | weig
 [^create-statistics]: [PostgreSQL 18, CREATE STATISTICS](https://www.postgresql.org/docs/18/sql-createstatistics.html)——定义联合 MCV/依赖/去重统计的创建方式及不跨表作用域限制。
 [^explain]: [PostgreSQL 18, Using EXPLAIN](https://www.postgresql.org/docs/18/using-explain.html)——说明父节点累计代价、`actual rows * loops` 读法与 `LIMIT` 早停。
 [^explain-command]: [PostgreSQL 18, EXPLAIN](https://www.postgresql.org/docs/18/sql-explain.html)——定义 `ANALYZE`、`BUFFERS`、`TIMING OFF` 与各层缓冲区计数口径。
+[^pg12-mcv]: [PostgreSQL 10 发行说明](https://www.postgresql.org/docs/10/release-10.html)记录多列统计的引入；[PostgreSQL 12 发行说明](https://www.postgresql.org/docs/12/release-12.html)的 Optimizer 小节记录多列 MCV。

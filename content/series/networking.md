@@ -1,19 +1,19 @@
 ---
 tags: [networking]
 order:
-  - stage: 本地交付
+  - stage: 请求全貌与本地交付
     members:
       - post/networking/layered-architecture-packet-journey
       - post/networking/ip-addressing-subnet-lan-delivery
-  - stage: 转发与传输
+  - stage: 跨网转发与端到端传输
     members:
       - post/networking/routing-forwarding-nat-virtual-interfaces
       - post/networking/transport-tcp-udp-socket-quic
-  - stage: 名字与协议
+  - stage: DNS 解析与 HTTPS 通信
     members:
       - post/networking/dns-resolution-caching-encrypted-queries
       - post/networking/http-evolution-tls-handshake-https
-  - stage: 代理与诊断
+  - stage: 代理接管与路径诊断
     members:
       - post/networking/proxies-tunnels-transparent-interception
       - post/networking/network-diagnostics-performance-troubleshooting
@@ -32,3 +32,5 @@ description: "沿一次 HTTPS 访问，追踪数据从本机经路由、代理�
 ## 覆盖范围与延伸学习
 
 八篇覆盖客户端、主机协议栈、代理和端到端排障。继续学习时，可从局域网延伸到 VLAN 与 802.11，从路由延伸到 OSPF 与 BGP，从代理延伸到 IPsec 与可观测性平台。
+
+按教材对读时，Kurose 与 Ross《Computer Networking: A Top-Down Approach》第 2 章的 HTTP、DNS 对应本系列第五、六篇，第 3 章传输层对应第四篇，第 4 章网络层数据平面和第 6 章链路层分别对应第三、二篇。做实验时可对照作者的[分章讲授材料](https://gaia.cs.umass.edu/kurose_ross/lectures.php)和 [Wireshark 实验](https://gaia.cs.umass.edu/kurose_ross/wireshark.php)。

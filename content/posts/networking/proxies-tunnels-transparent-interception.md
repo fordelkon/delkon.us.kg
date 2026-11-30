@@ -32,17 +32,6 @@ tags: ["networking"]
 
 口语中的“机场”通常指提供代理服务和配置的服务商。**订阅链接**（Subscription URL）是用来拉取配置的地址，有些返回完整配置，有些只返回节点列表。以 Mihomo 为例，`proxy-providers` 可以加载节点列表，`rule-providers` 可以独立加载规则，策略组则引用可用节点。YAML 是配置表示格式，Base64 是编码，订阅 URL 中还可能带访问令牌。拿到链接的人可能获得相应配置，因此应按凭据处理含令牌的链接[^providers]。
 
-### 两段 TCP 与目标 TLS
-
-以普通 TCP CONNECT 为例，客户端先与代理建立 TCP 连接，代理再与目标建立一条独立的 TCP 连接。两段连接各自维护序号、确认与关闭状态。代理终结 TCP 不等于终止目标 TLS；若中间代理受客户端信任库认可，动态签发替代证书解密流量并另建上游连接，则属于**中间人 TLS 解密**（TLS Interception / Man-in-the-Middle，MitM），否则普通代理只做密文转发。判断中间节点能否读出 HTTP，要看谁是 TLS 对端[^1][^tls-endpoints]。
-
-| HTTPS 路径 | TLS 会话及端点 | 中间节点能看到什么 |
-| --- | --- | --- |
-| CONNECT 隧道，只转发字节 | 客户端 ↔ 源站，一条 TLS 会话跨过两段 TCP | 代理知道 CONNECT 指定的目标，转发目标 TLS 字节，但不因此看见加密的 HTTP 内容 |
-| 有意终止 TLS（反向代理或被信任的 MitM 调试代理） | 客户端 ↔ 代理；代理 ↔ 源站，两条独立 TLS 会话 | 代理解密前一段，可在重新加密前读取 HTTP；客户端验证前一段服务身份，代理独立验证回源服务身份 |
-
-即使客户端先用 TLS 连接显式代理，这层加密也只保护到代理，隧道内的目标 TLS 仍可端到端。证书校验与中间节点的可见范围，见第六篇的[服务名校验](/posts/networking/http-evolution-tls-handshake-https/#证书链可信还要检查名字)与[各参与者的可见性对照](/posts/networking/http-evolution-tls-handshake-https/#各参与者能看到什么)。
-
 ### 入站、运行模式、DNS 与出站
 
 以下字段对照 Mihomo v1.19.34 的配置类型与官方 Wiki 说明。排查本机时，用 `mihomo -v` 确认实际内核版本，再查看图形客户端最终生成的配置；客户端对订阅的覆盖也会改变生效结果[^version]。
@@ -77,13 +66,24 @@ tags: ["networking"]
 | 对比维度 | HTTP 代理（含 CONNECT） | SOCKS5 |
 | --- | --- | --- |
 | 协商方式 | 访问明文 HTTP 时直接发送 `absolute-form` 请求（如 `GET http://example.com/ HTTP/1.1`）；需要隧道时发送 `CONNECT example.com:443 HTTP/1.1` | 二进制握手、认证方法协商与连接请求 |
-| 目标地址 | authority 形式的主机与端口，可以传域名或 IP | IPv4、域名或 IPv6，类型分别为 `0x01`、`0x03`、`0x04` |
+| 目标地址 | HTTP/1.1 的普通 CONNECT 使用 `主机:端口`；代理转发普通 HTTP 请求时使用完整目标 URI[^1][^proxy-target] | IPv4、域名或 IPv6，类型分别为 `0x01`、`0x03`、`0x04` |
 | 传输支持 | 普通 `CONNECT` 只建立 TCP 字节流隧道；在 HTTP 上代理 UDP 需专用的 `CONNECT-UDP` 扩展[^connect-udp] | `CONNECT` 用于 TCP，`UDP ASSOCIATE` 先经 TCP 协商中继端点，再随包头转发 UDP 数据报[^2] |
 | 目标 DNS | 若传入域名，由代理处理；若传入 IP，代理不必再解析该目标名 | 客户端可以先解析并传 IP，也可以传域名交给代理处理 |
 
 这两种协议的地址与协商格式分别见 RFC 9110 和 RFC 1928[^1][^2]。客户端把域名交给本地代理，也不等于域名一定在远端节点解析：本地代理的规则判断或出站协议仍可能要求先取得真实 IP。
 
 使用 CONNECT 访问 HTTPS 时，客户端收到成功响应后才在隧道内发起目标 TLS 握手。[命令行实验](#实验一观察-http-connect)可以观察这两个阶段的先后顺序。
+
+#### 两段 TCP 与目标 TLS
+
+以普通 TCP CONNECT 为例，客户端先与代理建立 TCP 连接，代理再与目标建立一条独立的 TCP 连接。两段连接各自维护序号、确认与关闭状态。代理终结 TCP 不等于终止目标 TLS；若中间代理受客户端信任库认可，动态签发替代证书解密流量并另建上游连接，则属于**中间人 TLS 解密**（TLS Interception / Man-in-the-Middle，MitM），否则普通代理只做密文转发。判断中间节点能否读出 HTTP，要看谁是 TLS 对端[^1][^tls-endpoints]。
+
+| HTTPS 路径 | TLS 会话及端点 | 中间节点能看到什么 |
+| --- | --- | --- |
+| CONNECT 隧道，只转发字节 | 客户端 ↔ 源站，一条 TLS 会话跨过两段 TCP | 代理知道 CONNECT 指定的目标，转发目标 TLS 字节，但不因此看见加密的 HTTP 内容 |
+| 有意终止 TLS（反向代理或被信任的 MitM 调试代理） | 客户端 ↔ 代理；代理 ↔ 源站，两条独立 TLS 会话 | 代理解密前一段，可在重新加密前读取 HTTP；客户端验证前一段服务身份，代理独立验证回源服务身份 |
+
+即使客户端先用 TLS 连接显式代理，这层加密也只保护到代理，隧道内的目标 TLS 仍可端到端。证书校验与中间节点的可见范围，见第六篇的[服务名校验](/posts/networking/http-evolution-tls-handshake-https/#证书链可信还要检查名字)与[各参与者的可见性对照](/posts/networking/http-evolution-tls-handshake-https/#各参与者能看到什么)。
 
 ### 透明接管：TUN 提供 IP 包，域名需要额外关联
 
@@ -410,3 +410,5 @@ curl --noproxy '' --proxy socks5h://127.0.0.1:7890 \
 [^chromium-proxy]: 〔软件实现〕[Chromium：Proxy support in Chrome](https://chromium.googlesource.com/chromium/src/+/master/net/docs/proxy.md)——系统代理与浏览器自己的代理配置方式。
 
 [^proxy-groups]: 〔软件实现〕Mihomo 的[策略组配置](https://wiki.metacubex.one/config/proxy-groups/)、[`url-test`](https://wiki.metacubex.one/config/proxy-groups/url-test/)及[`fallback`](https://wiki.metacubex.one/config/proxy-groups/fallback/)——组成员、探测容差和故障切换的职责。
+
+[^proxy-target]: 〔RFC〕[RFC 9112 §3.2.2–3.2.3](https://www.rfc-editor.org/rfc/rfc9112.html#section-3.2.2)——HTTP/1.1 发给代理的 absolute-form 请求目标与 CONNECT 专用的 authority-form。

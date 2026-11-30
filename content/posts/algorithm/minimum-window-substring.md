@@ -7,11 +7,13 @@ tags: ["algorithm", "sliding-window", "python", "cpp"]
 
 [LeetCode 76. 最小覆盖子串](https://leetcode.cn/problems/minimum-window-substring/)（Hot 100，困难）给定字符串 `s`（长度 $m$）和 `t`（长度 $n$），要求在 `s` 中找出包含 `t` 所有字符（含重复频次）的**最小连续子串**；如果不存在则返回 `""`（特别地，当 $m < n$ 时可直接返回 `""`）。题目保证 $1 \le m, n \le 10^5$，字符串仅含大小写英文字母，且若存在答案则唯一。下列实现均只读输入字符串，仅在最终返回时切出一段子串拷贝。
 
-## 为什么必须用 `formed` / `missing` 计数器而不是每步比对字典
+<span id="为什么必须用-formed--missing-计数器而不是每步比对字典"></span>
+
+## 窗口何时已覆盖目标字符
 
 在[《无重复字符的最长子串：用末次下标移动窗口左端》](/posts/algorithm/longest-substring-without-repeating-characters/)中，我们扩张右指针寻找冲突、求**最长**合法窗口；本题则相反，先扩张右指针让窗口**合法**（覆盖 `t`），再不断右移左指针压缩长度，求**最短**合法窗口。
 
-如果每次移动指针后都遍历整张频次表检查“窗口是否覆盖了 `t` 的所有字符”，单次检查耗时 $O(\lvert\Sigma\rvert)$，总时间退化为 $O(m \cdot \lvert\Sigma\rvert)$。借助[《找到所有字母异位词：定长滑窗与频次差分维护》](/posts/algorithm/find-all-anagrams-in-a-string/)中的差分计数思想，只需维护一个标量 `formed`（达标字符种数）或 `missing`（尚缺字符总数）：
+如果每次移动指针后都遍历整张频次表检查“窗口是否覆盖了 `t` 的所有字符”，设目标有 $u$ 种字符，逐项检查需求表每次最多看 $u$ 项，总时间上界为 $O(n+mu)$。本题的大小写英文字母只有 52 种，固定字母表下这种做法仍是线性的；维护一个计数器可以避免每移动一次就重扫字符表。借助[《找到所有字母异位词：定长滑窗与频次差分维护》](/posts/algorithm/find-all-anagrams-in-a-string/)中的差分计数思想，只需维护一个标量 `formed`（达标字符种数）或 `missing`（尚缺字符总数）：
 
 - 预先统计 `t` 中每种字符的目标需求频次 `need[c]`，记需要达标的**不同字符种数**为 `required = len(need)`；
 - 当窗口内某字符 `c` 的频次**恰好首次达到** `need[c]` 时，`formed += 1`（**易错反例**：若写成 `window[c] >= need[c]` 就递增 `formed`，对于 `t = "AA"`、`s = "AAAB"`，第三个 `'A'` 会让 `formed` 重复加 1，导致 `formed` 与 `required` 失真）；

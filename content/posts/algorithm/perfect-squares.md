@@ -1,5 +1,5 @@
 ---
-title: "完全平方数：完全背包最值与图广度优先"
+title: "完全平方数：动态规划、最短路径与平方和定理"
 publishDate: "2026-11-04T20:00:00+08:00"
 description: "LeetCode 279 完全平方数：用动态规划和 BFS 求最少平方数数量，再结合四平方和、三平方和定理逐项判断答案，比较计算与存储成本。"
 tags: ["algorithm", "dynamic-programming", "python", "cpp"]
@@ -42,44 +42,9 @@ $$
 
 对于 $n = 10^4$，$n\sqrt{n} = 10^6$ 是内层更新次数的上界，具体耗时需在目标环境测量。辅助空间仅需一维长度为 $n + 1$ 的连续数组，为 $O(n)$；输出空间为 $O(1)$。
 
-## 图论建模：剩余和转移图上的广度优先搜索
+### Python：完全背包动态规划
 
-除了动态规划，我们亦可将问题映射为**单源最短路径**（single-source shortest path）问题：
-
-- **节点**：代表从 $n$ 逐步递减所产生的剩余目标值，节点集合为 $\{0, 1, 2, \dots, n\}$；
-- **有向边**：从节点 $u$ 向节点 $v$ 连有一条有向边，当且仅当存在正整数 $i$ 使得 $v = u - i^2 \ge 0$；
-- **边权**：所有边的权重均为 1（代表消耗了 1 个完全平方数）；
-- **起点与终点**：起点为 $n$，目标节点为 0。
-
-因为所有边的权重均为 1，BFS 按离起点的边数逐层扩展。根据无权图的最短路径性质，首次访问到节点 0 时的搜索层数即为最短路径长度（对应最少平方数数量）[^clrs-bfs]。
-
-利用一个布尔数组 `visited` 进行入队剪枝，防止相同剩余值被重复推入队列，保证每个节点至多入队一次。找到 0 后可以提前退出，但未规定输入分布时不能据此声称平均复杂度。枚举每个已访问状态的所有平方数给出 $O(n\sqrt{n})$ 时间上界；队列和标记数组共需 $O(n)$ 辅助空间，输出为 $O(1)$。
-
-## 数论对偶：拉格朗日四平方和与勒让德三平方和判据
-
-数论定理可以进一步限制答案的范围：
-
-> **拉格朗日四平方和定理**（Lagrange's Four-Square Theorem）[^lagrange-squares]：
-> 每一个正整数都可以表示为至多四个整数的平方和。
-
-该定理直接指出：本题的输出答案只可能是 1、2、3 或 4 四种取值之一。
-
-进一步，根据**勒让德三平方和定理**（Legendre's Three-Square Theorem）[^lagrange-squares]，一个正整数 $n$ 不能写成三个整数平方和的充要条件是：$n$ 可以表示为如下形式：
-
-$$
-n = 4^k (8m + 7), \qquad k, m \in \mathbb{Z}_{\ge 0}
-$$
-
-基于此，无需复杂的动态规划或图搜索，仅凭数论分支判定即可在 $O(\sqrt{n})$ 时间内得出答案：
-
-1. **答案为 1**：若 $n$ 本身即为完全平方数（即 $(\lfloor\sqrt{n}\rfloor)^2 = n$），返回 1；
-2. **答案为 4**：复制 $n$ 为 $t$，不断执行 $t \gets t/4$ 直至不再被 4 整除。若最终 $t \equiv 7 \pmod 8$，则由勒让德定理可知原数 $n$ 无法拆分为至多三个平方和，结合四平方和定理，答案必为 4。这里保留原始 $n$ 供后续步骤使用；
-3. **答案为 2**：枚举正整数 $a \in [1, \lfloor\sqrt{n}\rfloor]$（满足 $a^2 < n$），检查差值 $b^2 = n - a^2$ 是否为非零完全平方数。若存在，则 $n = a^2 + b^2$，返回 2；
-4. **答案为 3**：四平方和定理把答案限制在 $\{1,2,3,4\}$ 内。第 1、3 步排除了 1 和 2，第 2 步已用勒让德定理排除 4，因此答案为 3。
-
-## Python：完全背包动态规划
-
-下面实现完全背包自底向上递推。状态数组以 $0 \dots n$ 初始化为全 1 上界，循环升序填表：
+下面实现完全背包自底向上递推。初始令 $dp[j]=j$，对应把 $j$ 写成 $j$ 个 $1^2$ 之和；接着按 $j$ 升序改进这个上界：
 
 ```python
 class Solution:
@@ -99,7 +64,49 @@ class Solution:
         return dp[n]
 ```
 
-## Python：逐层 BFS 最短路径
+### C++：完全背包一维压缩
+
+动态规划版本空间开销为平铺的连续内存 `std::vector<int>`[^cpp-vector]，内层仅枚举不超过当前金额的完全平方数：
+
+```cpp
+#include <algorithm>
+#include <numeric>
+#include <vector>
+
+class Solution {
+public:
+    // Time complexity: O(n * sqrt(n))
+    // Space complexity: O(n) auxiliary space
+    int numSquares(int n) {
+        // State invariant: dp[j] stores the minimum square count to form sum j.
+        // Initializing with j via std::iota provides the safe upper bound (all 1s).
+        std::vector<int> dp(n + 1);
+        std::iota(dp.begin(), dp.end(), 0);
+
+        for (int j = 1; j <= n; ++j) {
+            for (int i = 1; i * i <= j; ++i) {
+                dp[j] = std::min(dp[j], dp[j - i * i] + 1);
+            }
+        }
+        return dp[n];
+    }
+};
+```
+
+## 图论建模：剩余和转移图上的广度优先搜索
+
+除了动态规划，我们亦可将问题映射为**单源最短路径**（single-source shortest path）问题：
+
+- **节点**：代表从 $n$ 逐步递减所产生的剩余目标值，节点集合为 $\{0, 1, 2, \dots, n\}$；
+- **有向边**：从节点 $u$ 向节点 $v$ 连有一条有向边，当且仅当存在正整数 $i$ 使得 $v = u - i^2 \ge 0$；
+- **边权**：所有边的权重均为 1（代表消耗了 1 个完全平方数）；
+- **起点与终点**：起点为 $n$，目标节点为 0。
+
+因为所有边的权重均为 1，BFS 按离起点的边数逐层扩展。根据无权图的最短路径性质，首次访问到节点 0 时的搜索层数即为最短路径长度（对应最少平方数数量）[^clrs-bfs]。
+
+利用一个布尔数组 `visited` 进行入队剪枝，防止相同剩余值被重复推入队列，保证每个节点至多入队一次。找到 0 后可以提前退出，但未规定输入分布时不能据此声称平均复杂度。枚举每个已访问状态的所有平方数给出 $O(n\sqrt{n})$ 时间上界；队列和标记数组共需 $O(n)$ 辅助空间，输出为 $O(1)$。
+
+### Python：逐层 BFS 最短路径
 
 将从 $n$ 逐步减去完全平方数至 0 视作无权图单源最短路径。队列保存剩余值，按层扩展保证首次触及 0 时即为最少步数；入队时标记 `visited` 防止重复搜索：
 
@@ -135,36 +142,29 @@ class Solution:
         raise AssertionError("Positive n is always reachable by subtracting 1")
 ```
 
-## C++：完全背包一维压缩
+## 数论对偶：拉格朗日四平方和与勒让德三平方和判据
 
-动态规划版本空间开销为平铺的连续内存 `std::vector<int>`[^cpp-vector]，内层仅枚举不超过当前金额的完全平方数：
+数论定理可以进一步限制答案的范围：
 
-```cpp
-#include <algorithm>
-#include <numeric>
-#include <vector>
+> **拉格朗日四平方和定理**（Lagrange's Four-Square Theorem）[^lagrange-squares]：
+> 每一个正整数都可以表示为至多四个整数的平方和。
 
-class Solution {
-public:
-    // Time complexity: O(n * sqrt(n))
-    // Space complexity: O(n) auxiliary space
-    int numSquares(int n) {
-        // State invariant: dp[j] stores the minimum square count to form sum j.
-        // Initializing with j via std::iota provides the safe upper bound (all 1s).
-        std::vector<int> dp(n + 1);
-        std::iota(dp.begin(), dp.end(), 0);
+该定理直接指出：本题的输出答案只可能是 1、2、3 或 4 四种取值之一。
 
-        for (int j = 1; j <= n; ++j) {
-            for (int i = 1; i * i <= j; ++i) {
-                dp[j] = std::min(dp[j], dp[j - i * i] + 1);
-            }
-        }
-        return dp[n];
-    }
-};
-```
+进一步，根据**勒让德三平方和定理**（Legendre's Three-Square Theorem）[^lagrange-squares]，一个正整数 $n$ 不能写成三个整数平方和的充要条件是：$n$ 可以表示为如下形式：
 
-## C++：数论常数空间判定
+$$
+n = 4^k (8m + 7), \qquad k, m \in \mathbb{Z}_{\ge 0}
+$$
+
+基于此，无需复杂的动态规划或图搜索，仅凭数论分支判定即可在 $O(\sqrt{n})$ 时间内得出答案：
+
+1. **答案为 1**：若 $n$ 本身即为完全平方数（即 $(\lfloor\sqrt{n}\rfloor)^2 = n$），返回 1；
+2. **答案为 4**：复制 $n$ 为 $t$，不断执行 $t \gets t/4$ 直至不再被 4 整除。若最终 $t \equiv 7 \pmod 8$，则由勒让德定理可知原数 $n$ 无法拆分为至多三个平方和，结合四平方和定理，答案必为 4。这里保留原始 $n$ 供后续步骤使用；
+3. **答案为 2**：枚举正整数 $a \in [1, \lfloor\sqrt{n}\rfloor]$（满足 $a^2 < n$），检查差值 $b^2 = n - a^2$ 是否为非零完全平方数。若存在，则 $n = a^2 + b^2$，返回 2；
+4. **答案为 3**：四平方和定理把答案限制在 $\{1,2,3,4\}$ 内。第 1、3 步排除了 1 和 2，第 2 步已用勒让德定理排除 4，因此答案为 3。
+
+### C++：数论常数空间判定
 
 利用勒让德三平方和定理与拉格朗日四平方和定理，先判定答案是否为 1、4、2，否则必为 3。只使用常数个局部变量，达到 $O(1)$ 辅助空间：
 
@@ -208,7 +208,9 @@ public:
 };
 ```
 
-动态规划版本空间开销为平铺的连续内存 `std::vector<int>`[^cpp-vector]；而数论判定解法将计算时间压缩至仅需枚举 $a \le \sqrt{n}$，在 $n = 10^4$ 时最多仅循环 100 次，且只使用常数个局部变量，达到 $O(1)$ 辅助空间。整数乘法和平方根判断在这里按题目固定数值范围计为常数成本。
+在固定字长、题目给定的数值范围内，每次整数乘法和平方根判断都按常数成本计；当 $n=10^4$ 时，枚举一项平方数至多检查 100 个候选。
+
+## 三种解法的适用条件
 
 例如 12 的最优分解为 $4+4+4$，答案为 3；13 为 $4+9$，答案为 2；28 除去因子 4 后得到 7，答案为 4。定理允许平方项为 0；去掉这些零项后，才得到题目所求的正平方数数量。三种解法展现了不同建模视角下的权衡：
 

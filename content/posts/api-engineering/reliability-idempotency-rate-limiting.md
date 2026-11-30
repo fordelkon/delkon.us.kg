@@ -40,11 +40,11 @@ sequenceDiagram
 
 不能永久保存所有键。比如契约规定至少保留 24 小时，客户端的自动重试窗口就必须短于它。超出窗口后，先按稳定业务编号查询或转人工对账；拿过期键当作有效凭证再发一次不能保证不重复。
 
-## 原子登记、提交与结果复用
+### 原子登记、提交与结果复用
 
 如果先查「这个键有没有出现过」，再无条件插单，两个并发请求都可能读到「没有」。另一个错误是先提交订单、再写去重记录：两者之间一旦中断，就没证据判断要不要补单。这里把订单和去重记录合并为一行：唯一约束保护租户与键，事务同时固定订单编号、原输入和回复所需的信息。服务器若在事务提交前退出，这一行不可见；若在提交后、发回复前退出，则能用这行重建同一个 `201`、`Location` 和编号。这种做法适合本例不可变的创建回执，不能用今天的订单状态冒充昨天的创建响应。
 
-下面的事务只管本地数据库。若在事务里调用外部收款，再遇到本地回滚，对方并不会陪着回滚。那时需要给外部效果单独的操作标识、可靠发出记录及对账流程；不能把数据库的一条唯一约束说成整个链路「恰好执行一次」。
+下面的事务只管本地数据库。若在事务里调用外部收款，再遇到本地回滚，对方并不会陪着回滚。那时需要给外部效果单独的操作标识、[事务性 Outbox 与对账流程](/posts/database-internals/denormalization-query-oriented-modeling/#cqrsoutbox-与变更日志投影)；不能把数据库的一条唯一约束说成整个链路「恰好执行一次」。
 
 ## 限流、配额和过载响应
 
@@ -54,7 +54,7 @@ sequenceDiagram
 
 ## 本地响应丢失和并发重试实验
 
-用 Python 3 标准库和一个临时 SQLite 文件，每个调用建立独立连接。`BEGIN IMMEDIATE` 让两个写事务排队，等待上限为一秒；如果等不到锁，示例不把异常冒充 `429`，生产适配层应退回暂不可用并给出重试策略。这里的 `now` 是测试时钟，租户每 10 秒窗口最多创建一单；它不是订单保留期，上一窗口的成功回执仍可重放[^sqlite]。
+用 Python 3 标准库和一个临时 SQLite 文件，每个调用建立独立连接。`BEGIN IMMEDIATE` 在读取幂等键之前就申请写事务，连接配置了 1 秒忙等待超时；如果等不到锁，示例不把异常冒充 `429`，生产适配层应退回暂不可用并给出重试策略。两组客户端都同时起跑：第一组重放已经提交的订单，第二组在新窗口竞争此前未使用的键。这里的 `now` 是测试时钟，租户每 10 秒窗口最多创建一单；它不是订单保留期，上一窗口的成功回执仍可重放[^sqlite]。
 
 ```python
 from concurrent.futures import ThreadPoolExecutor
@@ -65,7 +65,7 @@ from threading import Barrier
 import sqlite3
 
 def create(path, tenant, key, qty, now):
-    if not (0 < len(key) <= 64 and type(qty) is int and 1 <= qty <= 99):
+    if not (isinstance(key, str) and 0 < len(key) <= 64 and type(qty) is int and 1 <= qty <= 99):
         return 422, None
     with closing(sqlite3.connect(path, timeout=1)) as db, db:
         db.execute("BEGIN IMMEDIATE")
@@ -94,31 +94,38 @@ with TemporaryDirectory() as tmp:
         first_delivery()
     except TimeoutError:
         print("first: no receipt")
-    ready = Barrier(2)
-    def replay(_):
-        ready.wait()
-        return create(path, "A", "purchase-1", 2, 3)
-    with ThreadPoolExecutor(2) as pool:
-        replies = list(pool.map(replay, range(2)))
+    def simultaneous(key, now):
+        ready = Barrier(2)
+        def submit(_):
+            ready.wait()
+            return create(path, "A", key, 2, now)
+        with ThreadPoolExecutor(2) as pool:
+            return list(pool.map(submit, range(2)))
+
+    replies = simultaneous("purchase-1", 3)
     assert replies == [(201, "/orders/1")] * 2
     conflict = create(path, "A", "purchase-1", 3, 3)
     quota = create(path, "A", "purchase-2", 2, 3)
+    fresh = simultaneous("purchase-3", 12)
+    assert fresh == [(201, "/orders/2")] * 2
     with closing(sqlite3.connect(path)) as db:
-        rows = db.execute("SELECT id,qty FROM orders").fetchall()
-    assert (conflict, quota, rows) == ((409, None), (429, 7), [(1, 2)])
-    print("replays", replies, "rows", rows)
+        rows = db.execute("SELECT id,qty FROM orders ORDER BY id").fetchall()
+    assert (conflict, quota, rows) == ((409, None), (429, 7), [(1, 2), (2, 2)])
+    print("replays", replies)
+    print("fresh key", fresh, "rows", rows)
     print("conflict", conflict[0], "quota", quota[0], "Retry-After", quota[1])
 ```
 
 ```text
 first: no receipt
-replays [(201, '/orders/1'), (201, '/orders/1')] rows [(1, 2)]
+replays [(201, '/orders/1'), (201, '/orders/1')]
+fresh key [(201, '/orders/2'), (201, '/orders/2')] rows [(1, 2), (2, 2)]
 conflict 409 quota 429 Retry-After 7
 ```
 
-事务在 `with` 块正常退出时提交，之后才在调用侧故意丢弃回执。这和「第一次根本没有调用」是两个不同测试。最后查的是实际存储的编号和数量，不能只凭两个 `201` 就判断数据库里仅有一单。
+事务在 `with` 块正常退出时提交，之后才在调用侧故意丢弃回执。这和「第一次根本没有调用」是两个不同测试。旧键返回订单 1；两个调用者首次提交新键时也得到相同的订单 2。屏障只使两者同时起跑，具体谁先拿到写锁由 SQLite 调度。最终查询验证每个意图只落了一行；两个相同的响应本身不足以证明这一点。
 
-对第二个购买意图，服务建议至少等 7 秒；如果用户只给了总共 2 秒，现在应做的事是**不发下一次请求**。下面用逻辑时钟检查这个决定。已知本例每次尝试耗时 1 秒，真实实现则用单调时钟读取已花费的时间，把剩余预算传给底层调用。`wait` 已取本地抖动退避和服务端建议的较大值。
+回到时刻 3 的配额拒绝，当时服务建议至少等 7 秒；如果用户只给了总共 2 秒，现在应做的事是**不发下一次请求**。下面用逻辑时钟检查这个决定。已知本例每次尝试耗时 1 秒，真实实现则用单调时钟读取已花费的时间，把剩余预算传给底层调用。`wait` 已取本地抖动退避和服务端建议的较大值。
 
 ```python
 def attempts(deadline, wait, cap=3):

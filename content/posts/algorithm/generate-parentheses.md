@@ -102,7 +102,7 @@ public:
 
 ## 复杂度分析：卡特兰数与闭合分解对比
 
-$n$ 对有效括号的总数恰好是第 $n$ 个**卡特兰数**（Catalan number）[^clrs-catalan]：
+$n$ 对有效括号的总数恰好是第 $n$ 个**卡特兰数**（Catalan number）[^catalan]：
 
 $$
 C_n = \frac{1}{n + 1}\binom{2n}{n} \sim \frac{4^n}{n^{3/2}\sqrt{\pi}}.
@@ -123,4 +123,4 @@ $$
 
 [^cpp-string]: [cppreference：`std::basic_string`](https://en.cppreference.com/w/cpp/string/basic_string.html)——支持预分配固定长度缓冲区并按索引常数时间覆写。
 
-[^clrs-catalan]: [CLRS: _Introduction to Algorithms_ (4th ed.)](https://mitpress.mit.edu/9780262046305/introduction-to-algorithms/)——Problem 12-4 讨论卡特兰数 $\frac{1}{n+1}\binom{2n}{n}$ 及其渐近增长阶 $\Theta(4^n / n^{3/2})$。
+[^catalan]: [NIST DLMF §26.5，式 26.5.1 与 26.5.6](https://dlmf.nist.gov/26.5) 给出卡特兰数的闭式和渐近式。把左括号视作上升一步、右括号视作下降一步，合法括号串与从零出发、从不低于零且最终回到零的格路径一一对应。

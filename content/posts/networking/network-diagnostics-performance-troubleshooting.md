@@ -44,7 +44,7 @@ tags: ["networking"]
 
 ### 性能诊断的五个常用指标
 
-这些指标描述不同方面，但会相互影响。例如路由器或网关瓶颈处队列过长引发的**缓冲膨胀**（Bufferbloat），既可能显著推高[RTT](/posts/networking/transport-tcp-udp-socket-quic/#tcp-的序号确认与重传)和时延抖动，也可能导致丢包和吞吐剧烈波动[^bufferbloat]。实践中可用“空闲基线 RTT”对比“持续下载/上传满载期间的 RTT”识别缓冲膨胀：若平时仅数毫秒、一跑传输便跃升至数百毫秒，说明中途缓冲区积压严重，而不是链路物理距离突然变长。
+记录观测层、方向和时间窗口，才能比较下面五项指标。
 
 | 指标 | 含义与单位 | 测量时需要说明什么 |
 | --- | --- | --- |
@@ -53,6 +53,8 @@ tags: ["networking"]
 | **时延**（Latency）与 **RTT** | 单向时延是一个方向的送达时间；RTT 是一次往返耗时 | ping 的 ICMP RTT 不能直接当成 TCP、TLS 或应用请求时延，RTT 也未必等于单向时延的两倍 |
 | **时延抖动**（Jitter） | 包时延随时间的变化 | 应说明采用的统计定义与分位数；平均 RTT 相同的路径，尾部延迟可以很不一样 |
 | **丢包率**（Packet Loss） | 指定观测范围内未送达的数据包比例 | 区分业务包、ICMP 探测与本地捕获丢包；对吞吐的影响取决于算法、RTT 和丢失形态 |
+
+例如空闲时和满载时分别测同一端点的 RTT。若满载时 RTT 持续升高，应把瓶颈队列积压列为假设；保持负载与端点不变，对照队列长度或主动队列管理前后的变化，再判断是否存在**缓冲膨胀**（bufferbloat）[^bufferbloat]。
 
 例如测速工具可能以多条连接和较长传输时间测量吞吐；页面加载还受 DNS、握手、资源依赖、缓存和服务端处理影响。前者表现好，不能证明后者的每一阶段都快。实时通话则还受尾延迟、抖动、接收缓冲和解码期限约束。
 
@@ -67,8 +69,6 @@ tags: ["networking"]
 $$
 \text{TCP 载荷吞吐率} \lesssim \min\left(B, \frac{8W}{\text{RTT}}\right)
 $$
-
-除了窗口与往返时间，**随机丢包也会显著压缩高时延链路上的单流吞吐**。Mathis 稳态模型假设发送端持续有数据可发、接收窗口充足，丢包主要靠快速重传恢复，极少发生超时。在这些条件下，Reno 式拥塞避免的吞吐随丢包率 $p$ 近似按 $\text{Throughput} \propto \frac{\text{MSS}}{\text{RTT}\sqrt{p}}$ 衰减。CUBIC 在 Reno-friendly 区表现接近 Reno，在立方增长区则有不同的丢包响应。RFC 9438 表 1 中，固定 RTT 为 100 ms，丢包率从 $10^{-5}$ 降到 $10^{-6}$，Reno 的平均窗口从 379 段增至 1200 段（约 3.17 倍），CUBIC 在 $C=0.4$ 时从 1054 段增至 5926 段（约 5.62 倍）。评估一条实际连接前，要先确定使用的拥塞控制算法与恢复条件[^loss-model]。
 
 这是分析窗口约束的近似模型，忽略了头部开销、发送节奏和应用供数不足等因素，并非任意瞬间的测速预测。假设 RTT 为 150 ms，有效窗口约为 64 KiB，则窗口项约为：
 
@@ -85,6 +85,10 @@ $$
 - RTT 用该连接的传输统计或相应的报文时序，记录是空闲基线还是负载下的样本。ping 的 RTT 可用作对照，不能直接替代这条连接的 RTT；遇到[代理拆成两段 TCP](/posts/networking/proxies-tunnels-transparent-interception/#两段-tcp-与目标-tls)时更不能把两侧的数据混算。
 
 在应用持续供数时，若未确认数据长期贴近较小的窗口，才有证据追查相应限制。若瓶颈是 `rwnd`，检查窗口缩放、接收缓冲和应用消费速度；更换拥塞控制算法不能越过对端通告。若在途数据远少于两个窗口，先检查应用供数或发送节奏，不要仅凭 BDP 就判定该增大窗口。
+
+### 丢包怎样改变稳态吞吐
+
+除了窗口与往返时间，**随机丢包也会显著压缩高时延链路上的单流吞吐**。Mathis 稳态模型假设发送端持续有数据可发、接收窗口充足，丢包主要靠快速重传恢复，极少发生超时。在这些条件下，Reno 式拥塞避免的吞吐随丢包率 $p$ 近似按 $\text{Throughput} \propto \frac{\text{MSS}}{\text{RTT}\sqrt{p}}$ 衰减。CUBIC 在 Reno-friendly 区表现接近 Reno，在立方增长区则有不同的丢包响应。RFC 9438 表 1 中，固定 RTT 为 100 ms，丢包率从 $10^{-5}$ 降到 $10^{-6}$，Reno 的平均窗口从 379 段增至 1200 段（约 3.17 倍），CUBIC 在 $C=0.4$ 时从 1054 段增至 5926 段（约 5.62 倍）。评估一条实际连接前，要先确定使用的拥塞控制算法与恢复条件[^loss-model]。
 
 ## MTU、MSS 与 PMTUD 黑洞
 
@@ -386,7 +390,7 @@ sudo tcpdump -i lo0 -nn -s 0 -w networking-lab.pcap 'tcp and host 127.0.0.1'
 
 [^wireshark-filter]: 〔工具文档〕[Wireshark User's Guide: Filtering Packets While Viewing](https://www.wireshark.org/docs/wsug_html_chunked/ChWorkDisplayFilterSection.html)——显示过滤与捕获过滤的区别；[Follow Protocol Streams](https://www.wireshark.org/docs/wsug_html_chunked/ChAdvFollowStreamSection.html)说明流重组视图。
 
-[^wireshark-fields]: 〔工具文档〕Wireshark 官方字段参考：[TCP](https://www.wireshark.org/docs/dfref/t/tcp.html)、[TLS](https://www.wireshark.org/docs/dfref/t/tls.html)、[ICMP](https://www.wireshark.org/docs/dfref/i/icmp.html)与[ICMPv6](https://www.wireshark.org/docs/dfref/i/icmpv6.html)——本节显示过滤器的字段名称与版本范围；TCP 分析器的推断机制见[TCP Analysis](https://www.wireshark.org/docs/wsug_html_chunked/ChAdvTCPAnalysis.html)。
+[^wireshark-fields]: 〔工具文档〕Wireshark 官方字段参考：[TCP](https://www.wireshark.org/docs/dfref/t/tcp.html)、[TLS](https://www.wireshark.org/docs/dfref/t/tls.html)、[DNS](https://www.wireshark.org/docs/dfref/d/dns.html)、[QUIC](https://www.wireshark.org/docs/dfref/q/quic.html)、[ICMP](https://www.wireshark.org/docs/dfref/i/icmp.html)与[ICMPv6](https://www.wireshark.org/docs/dfref/i/icmpv6.html)——本节显示过滤器的字段名称与版本范围；TCP 分析器的推断机制见[TCP Analysis](https://www.wireshark.org/docs/wsug_html_chunked/ChAdvTCPAnalysis.html)。
 
 [^offload]: 〔工具文档〕[Wireshark Wiki: CaptureSetup/Offloading](https://wiki.wireshark.org/CaptureSetup/Offloading)——校验和、分段与接收聚合卸载对主机抓包视图的影响。
 

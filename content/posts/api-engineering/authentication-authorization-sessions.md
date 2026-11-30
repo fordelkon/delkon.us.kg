@@ -1,5 +1,5 @@
 ---
-title: "API 工程（四）：身份认证、PKCE 授权与访问控制"
+title: "API 工程（四）：OIDC 登录、PKCE 与订单访问控制"
 description: "跟随客服读取一张订单，区分浏览器会话、OIDC 登录结果与 API 访问令牌，用本地合成凭证对照受众错误、缺少权限和跨租户读取。"
 publishDate: "2027-01-04T12:00:00+08:00"
 tags: ["api", "networking"]
@@ -15,7 +15,7 @@ OAuth 解决委托访问。订单 API 收到 `orders:read`，含义是这次授�
 
 ## 授权码流程与 PKCE
 
-客服首次打开工作台时还没有会话。[RFC 9700](https://www.rfc-editor.org/rfc/rfc9700.html) 给出的安全基线包括精确匹配预登记的回调地址（有特定的本地应用例外），并以授权码流程配合 **授权码交换证明密钥**（Proof Key for Code Exchange，PKCE）保护换码。下面画的是使用 `S256` 的 OIDC 登录，省略了同意页面和客户端在令牌端点的身份认证细节[^bcp][^pkce]。
+客服首次打开工作台时还没有会话。授权服务器精确匹配预登记的回调地址，原生应用的回环重定向端口有特定例外。**授权码交换证明密钥**（Proof Key for Code Exchange，PKCE）把换码请求绑定到本次授权。RFC 9700 要求公共客户端使用 PKCE，也推荐本例这样的机密客户端使用。下面画的是使用 `S256` 的 OIDC 登录，省略了同意页面和客户端在令牌端点的身份认证细节[^bcp][^pkce]。
 
 ```mermaid title="授权码经过浏览器，访问令牌交给后端" description="后端保存本次事务的 verifier、state 和 nonce。浏览器带授权码回到工作台；授权服务器验证换码证明后，后端才拿到不同用途的两种令牌。"
 sequenceDiagram
@@ -56,9 +56,9 @@ ID 令牌的受众是工作台客户端。工作台用配置的签发方、可�
 
 先确认凭证可用于订单 API，再检查动作权限，最后把身份带进对象查询。角色「客服」包含读订单动作，属于**基于角色的访问控制**（RBAC）；同时要求客服当前归属和订单 `tenant` 相等，是使用主体与对象属性的 **基于属性的访问控制**（ABAC）。店铺归属用服务端可信记录取得，不能采信请求随手填的租户名。可把两个条件写成 `WHERE tenant_id = ? AND public_id = ?`，两值分别绑定来自授权上下文的租户和待查编号。详情、批量读取、导出都要做这项检查[^object]。
 
-缺少或没有有效凭证返回 `401` 并带 `WWW-Authenticate: Bearer`；有效身份缺少 `orders:read` 返回 `403`；同样具备读权限时，找不到或者不属于该租户统一返回 `404`。隐藏存在性是本接口的选择；不能一边统一状态码，一边在正文里透露另一个租户的名称[^http]。
+缺少或没有有效凭证返回 `401` 并带 `WWW-Authenticate: Bearer`；有效身份缺少 `orders:read` 返回 `403`；同样具备读权限时，找不到或者不属于该租户统一返回 `404`。例如给过期访问令牌发出 `Bearer error="invalid_token"` 质询；完全没提供凭证时，发出 Bearer 质询即可。对跨租户编号和不存在的编号，响应正文也应采用相同的公开信息[^http][^bearer]。
 
-## 本地访问决策测试
+### 本地访问决策测试
 
 下面只有本地测试账户和两条虚构订单，没有真实令牌或外部身份服务。用 Python 和 PyJWT 的 `decode` 做签名、签发方、受众和时间校验，不自己实现 JWT 解析器[^pyjwt]。示例签发器与验证器在同一进程，共享每次运行新生成的测试密钥；不把共享签名能力分发给生产中的各个资源服务。`use` 是这个小型令牌配置的专用声明，不是通用 OAuth 字段。
 
@@ -102,7 +102,7 @@ for label, token, oid, expected in [
     print(label, status)
 ```
 
-在 Python 3.12 的独立环境中安装 `PyJWT==2.10.1`，将程序保存为 `access.py`，用 `python access.py` 运行。四类访问请求应得到这些结果。
+在 Python 3.12 的独立环境中安装 `PyJWT==2.10.1`，将程序保存为 `access.py`，用 `python access.py` 运行。七组输入应得到以下结果。
 
 ```text
 own 200
@@ -124,4 +124,5 @@ purpose 401
 [^revoke]: [RFC 7009 §2](https://www.rfc-editor.org/rfc/rfc7009.html#section-2) 描述令牌撤销及传播延迟；[RFC 7662](https://www.rfc-editor.org/rfc/rfc7662.html) 定义令牌内省。
 [^object]: [OWASP API1:2023](https://owasp.org/API-Security/editions/2023/en/0xa1-broken-object-level-authorization/) 说明每个接收对象标识的操作都需要对象级授权。
 [^http]: [RFC 9110 §15.5](https://www.rfc-editor.org/rfc/rfc9110.html#section-15.5) 区分 401、403 以及用 404 隐藏资源存在性。
+[^bearer]: [RFC 6750 §§3–3.1](https://www.rfc-editor.org/rfc/rfc6750.html#section-3) 定义 Bearer 质询以及缺少凭证、令牌无效、权限不足时的错误信息。
 [^pyjwt]: [PyJWT 2.10.1 API Reference](https://pyjwt.readthedocs.io/en/2.10.1/api.html) 说明 `decode` 的算法列表、声明校验及异常类型。

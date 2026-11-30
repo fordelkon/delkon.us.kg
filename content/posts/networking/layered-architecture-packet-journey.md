@@ -151,7 +151,7 @@ bool decode_ethernet_header(const uint8_t *bytes, size_t size,
 2. IPv4 的 `Protocol` 字段指明后续协议，例如 `6` 为 TCP、`17` 为 UDP、`1` 为 ICMP[^3]。IPv6 的 `Next Header` 可以指向扩展头或上层协议；ICMPv6 使用协议号 `58`，不能直接套用 IPv4 的 `1`[^ipv6]。
 3. TCP/UDP 头部的端口号参与选择主机内的通信端点。具体选择还可能结合本地地址、远端地址与端口；已建立的 TCP 连接不能只靠目的端口区分[^2]。应用如何操作这些端点，见后文的 [Socket 接口](#操作系统边界socket-与网络接口)。
 
-一旦弄清这三步解复用链条，很多入门时容易混淆的问题就能直接分清：**域名**只出现在应用层消息（如 HTTP `Host` 头、DNS 查询载荷）或 TLS 握手的 `server_name` 扩展中，内核的 IP 层和 TCP 层并不认识域名；**IP 地址**负责定位网络中的主机接口，**端口**负责定位主机内部的通信端点。
+例如主机先通过 DNS 得到网站地址，再建立 TCP 连接。IPv4 头按地址交付，TCP 头用端口区分端点；网站名可能出现在 DNS 问题、HTTP 字段或 TLS 握手里。检查 TCP 或 IP 头时，找不到用于选路的域名字段[^2][^3]。
 
 ### TLS 记录与 TCP 报文段：两套独立的边界
 
@@ -174,7 +174,7 @@ bool decode_ethernet_header(const uint8_t *bytes, size_t size,
 
 这只是用于说明边界独立的一种切分，实际分段还受 MSS、发送时机及可用发送窗口等因素影响[^2]。HTTP 的边界也独立于它们：一条 HTTP 消息可以跨多个 TLS 记录，一条 TLS 记录也可以容纳多个 HTTP 消息或 HTTP/2 帧的字节[^tls-record]。
 
-也可以从长度预算看分段。假设已经有 10,000 字节待交给 TCP，IPv4 路径 MTU 为 1500 字节，IPv4 与 TCP 头均无选项、各占 20 字节，且对端通告的 [MSS](/posts/networking/transport-tcp-udp-socket-quic/#初始-syn-的报文布局) 没有进一步限制。在这个例子里，一个段最多承载 1460 字节。若尽量装满，前六段合计装 8760 字节，第七段装剩下的 1240 字节。这里计算的是 TCP 字节流，HTTPS 要先把 TLS 编码后的字节算进去。TCP 分段在发送端组织字节流，IPv4 分片处理的则是已形成的 IPv4 数据报。这个例子中每个 IP 包都符合 MTU，可以直接在链路上发送[^2][^3][^mss]。路径变化时怎样调整这个预算，见第八篇的 [MTU 与 MSS](/posts/networking/network-diagnostics-performance-troubleshooting/#mtumss-与-pmtud-黑洞)。
+本例刻意选了与 TLS 记录错开的分段位置。实际能装多少字节，还要扣除 IP、TCP 头部并考虑对端的 MSS；相同的 1500 字节 MTU 在不同头部条件下会留下不同的载荷空间。具体预算和算例见[包长预算与 TCP 载荷](/posts/networking/network-diagnostics-performance-troubleshooting/#包长预算与-tcp-载荷)[^mss]。
 
 **接收端怎样恢复 TLS 记录**？
 
@@ -227,7 +227,7 @@ PPP 链路的另一端就是 R2，R1 无需在这一跳通过 ARP 查询 MAC。�
 
 浏览器先从 URL 取得主机名与默认端口 `443`[^7]。系统准备发送 DNS 查询时，先按路由选出直连解析器，再补齐它的 MAC。得到网站地址后，系统为网站连接重新选路，这次选出的下一跳是网关，又需要一次 ARP。**ARP 的时机取决于下一跳和邻居缓存**，已有可用映射时，主机可以直接发出相应的帧[^arp]。
 
-### 按阶段对照报文与封装
+#### 按阶段对照报文与封装
 
 下表按本例的交换顺序排列，每行从内到外列出报文的承载协议。每行对应一组独立的协议交换，上一行留下的地址、连接或密钥会被后续阶段使用。
 

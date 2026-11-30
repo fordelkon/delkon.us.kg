@@ -86,7 +86,7 @@ HTTP/1.1 的持久连接不需要靠 `Connection: Keep-Alive` 才开启；连接
 
 `CertificateVerify` 用证书对应的私钥对握手上下文签名，证明持有该私钥，并把身份绑定到本次握手；证书链与服务名检查仍须另行完成。双方各自的 `Finished` 则校验握手记录并确认掌握相应密钥。本例客户端没发送证书，验证它的 `Finished` 不等于认证特定客户端身份。客户端发出自己的 `Finished` 后才能发送普通应用数据；服务端发出自己的 `Finished` 后可以先发送，不一定要等客户端的 `Finished` 到达[^5]。
 
-因此，在这条 TLS 1.3 连接上抓包时，读取服务端证书链需要握手流量密钥；TLS 1.2 的常见完整证书握手则会公开发送证书消息[^5]。
+因此，在这条 TLS 1.3 连接上抓包时，读取服务端证书链需要握手流量密钥；TLS 1.2 的初次完整证书握手在切换到新密码状态前发送证书消息[^5][^tls12]。
 
 - **服务器名称指示**（Server Name Indication，SNI）：客户端用 `server_name` 扩展告诉服务器要访问的名字，使同一地址上的服务可以选择配置和证书；SNI 本身不认证身份[^6]。
 - **应用层协议协商**（Application-Layer Protocol Negotiation，ALPN）：在本次握手中选定应用协议。[DNS HTTPS 记录中的 `alpn` 参数](/posts/networking/dns-resolution-caching-encrypted-queries/#域名空间与常见资源记录)可供客户端事先发现服务支持的候选协议。未启用 ECH 时，旁观者可以从 `ClientHello` 读出 `h2`、`http/1.1` 等候选。服务端的最终选择受 `EncryptedExtensions` 保护[^7]。
@@ -109,11 +109,11 @@ HTTP/1.1 的持久连接不需要靠 `Connection: Keep-Alive` 才开启；连接
 
 TLS 1.3 的服务端可以在握手后发送 `NewSessionTicket`，把票据与本次握手派生的**预共享密钥**（Pre-Shared Key，PSK）关联。客户端可在新连接的 `ClientHello` 中用票据标识该 PSK；服务端接受后，双方据此恢复会话，而不是复用原连接[^resumption]。
 
-会话恢复不等于发送早期数据。只有条件允许时客户端才尝试发送；服务端可接受恢复、却拒绝早期数据。早期数据使用从恢复会话继承的 `PSK` 密钥直接加密，尚未经过新一次的 `ECDHE` 密钥交换，因此既**不具备本次连接的前向保密**（若服务端长期票据加密密钥泄露，历史 0-RTT 数据也可被解密），也**可能被网络重放**；客户端只应发送应用层明确允许重放的操作（不能只凭 `GET` 方法名作判断），随后的 1-RTT 应用数据在重新完成 `key_share` 后才恢复前向保密。HTTP 可用 `425` 表明服务端不愿承担重放风险，QUIC 的恢复与早期数据另见第四篇的 [TLS 握手、应用数据与 0-RTT 说明](/posts/networking/transport-tcp-udp-socket-quic/#tls-握手应用数据与-0-rtt)[^early]。
+服务端可以接受会话恢复，同时拒绝早期数据。0-RTT 数据的密钥来自 PSK；本次握手中新协商的共享秘密尚未参与，因此早期数据缺少前向保密，也有被重放的风险。后续 1-RTT 数据是否具备前向保密取决于恢复模式：PSK 结合新鲜的临时密钥交换时具备，仅用 PSK 时不具备[^early][^psk-mode]。客户端只应发送应用层允许重放的操作，服务端可用 HTTP `425` 要求客户端稍后重试。QUIC 的时序见[握手与 0-RTT](/posts/networking/transport-tcp-udp-socket-quic/#tls-握手应用数据与-0-rtt)[^early]。
 
 ## HTTPS 在线上如何承载握手与应用数据
 
-回到[同一次 HTTPS 访问的阶段对照](/posts/networking/layered-architecture-packet-journey/#按阶段对照报文与封装)。在 HTTP/1.1 over TLS 的完整握手示例里，TCP 先建立字节流，TLS 随后在其中传送握手消息，客户端验证服务身份并发送 `Finished` 后，才把 HTTP 请求交给记录层保护[^5]。从封装看，握手消息和 HTTP 字节都通过 TLS 记录占用这条 TCP 流，但内容及用于保护它们的密钥阶段不同。HTTP/2 over TLS 也使用这套承载关系。改用 HTTP/3 时，握手消息和应用数据则走 QUIC 的两种帧。
+在[前文的握手顺序](#握手消息与协议协商)上加一层抓包视角：同一个 `ClientHello` 在 TCP 和 QUIC 上怎样找到，握手完成后的 HTTP 字节又出现在哪里？
 
 ### HTTP/3 怎样把 TLS 放进 QUIC
 
@@ -341,3 +341,7 @@ HTTP 的语义与消息传输版本分别演进；HTTP/1.1 允许流水线但要
 [^resumption]: 〔RFC〕[RFC 9846 §2.2](https://www.rfc-editor.org/rfc/rfc9846.html#section-2.2)与 [§4.7.1](https://www.rfc-editor.org/rfc/rfc9846.html#section-4.7.1)——TLS 1.3 会话恢复、票据与派生 PSK 的关联。
 
 [^early]: 〔RFC〕[RFC 9846 §4.3.10](https://www.rfc-editor.org/rfc/rfc9846.html#section-4.3.10)定义服务端对早期数据的处理；[§8](https://www.rfc-editor.org/rfc/rfc9846.html#section-8)与 [RFC 8470 §5.2](https://www.rfc-editor.org/rfc/rfc8470.html#section-5.2)分别说明重放风险及 HTTP 425。
+
+[^tls12]: 〔RFC〕[RFC 5246 §7.3](https://www.rfc-editor.org/rfc/rfc5246.html#section-7.3)——TLS 1.2 完整握手中 Certificate 与 ChangeCipherSpec 的先后顺序。
+
+[^psk-mode]: 〔RFC〕[RFC 9846 附录 F.1](https://www.rfc-editor.org/rfc/rfc9846.html#appendix-F.1)——仅使用 PSK 与结合新鲜非对称密钥交换时的前向保密条件。

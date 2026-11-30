@@ -61,7 +61,7 @@ class Solution:
         return n + 1
 ```
 
-C++ 版本中短路与 `nums[i] >= 1 && nums[i] <= n` 保证了 `nums[i] - 1` 一定落在 `[0, n - 1]`，不会对 `INT_MIN` 执行减 1 触发有符号整数下溢[^cpp-swap]：
+C++ 版本中短路与 `nums[i] >= 1 && nums[i] <= n` 保证了 `nums[i] - 1` 一定落在 `[0, n - 1]`，不会对 `INT_MIN` 执行减 1 触发有符号整数下溢；交换由 `std::swap` 完成[^cpp-swap]。
 
 ```cpp
 #include <utility>
@@ -99,7 +99,7 @@ public:
 
 本题与[《寻找重复数：下标映射与环入口》](/posts/algorithm/find-the-duplicate-number/)都利用了数组下标与值域 $[1, n]$ 的映射关系：区别在于本题允许原地修改数组，因而可以直接做置换归位；而 287 题要求只读数组，只能把 `i -> nums[i]` 视为隐式函数图并借助[《环形链表 II：快慢指针相遇后为什么能找到入口》](/posts/algorithm/linked-list-cycle-ii/)的快慢指针定位环入口。
 
-[^pigeonhole]: [Wikipedia：Pigeonhole principle](https://en.wikipedia.org/wiki/Pigeonhole_principle)——鸽巢原理：将多于 $n$ 个元素放入 $n$ 个槽位必有碰撞，反之 $n$ 个槽位至多覆盖 $1 \dots n$ 中的 $n$ 个不同正整数。
+[^pigeonhole]: [Lehman、Leighton 与 Meyer，Mathematics for Computer Science，§14.8，Rule 14.8.1](https://ocw.mit.edu/courses/6-042j-mathematics-for-computer-science-spring-2015/mit6_042js15_textbook.pdf) 给出有限集合间映射的鸽巢原理。
 
 [^python-assign]: [Python 文档：7. Simple statements（Assignment statements）](https://docs.python.org/3/reference/simple_stmts.html)——规定赋值语句先求值右侧表达式，再按从左到右顺序绑定左侧目标。
 

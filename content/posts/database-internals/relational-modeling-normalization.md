@@ -119,7 +119,7 @@ $$
 
 对宽表 $R(o, n, b, \text{buyer}, s, \text{name}, \text{price})$ 逐步求解候选键：
 
-1. **分类筛选核心属性**：只在左部出现的 `L` 类属性必属于**每一个**候选键（无外力能推出它们）；只在右部出现的 `R` 类属性不进入任何候选键；左右均现为 `B` 类。这里 `L = {o, n}`、`B = {b, s}`、`R = {buyer, name, price}`。
+1. **分类筛选核心属性**：从未出现在任何依赖右部的属性（包括两侧都未出现的属性）必属于**每一个**候选键（无外力能推出它们）；只在右部出现的 `R` 类属性不进入任何候选键；左右均现为 `B` 类。这里把必选属性记为 `L = {o, n}`、`B = {b, s}`、`R = {buyer, name, price}`。
 2. **逐步计算 $(o, n)^+$**：初始 `{o, n}` $\xrightarrow{o \to b}$ `{o, n, b}` $\xrightarrow{b \to \text{buyer}}$ `{o, n, b, buyer}` $\xrightarrow{(o,n) \to (s, \text{price})}$ `{o, n, b, buyer, s, price}` $\xrightarrow{s \to \text{name}}$ `{o, n, b, buyer, s, name, price} = R`。
 3. **得出结论**：必选核心 `{o, n}` 的闭包已覆满 $R$，故 `{o, n}` 是宽表唯一的候选键[^design]。
 
@@ -129,7 +129,7 @@ $$
 
 ### 第一范式（1NF）与原子域边界
 
-**第一范式**（1NF）要求每个属性域不可再分，排除同一行里的重复组（如 `sku1, sku2, ...` 或逗号拼串）[^codd]。将一单里的商品列表拆成“一行一项明细”，关系操作与外键约束才有了落脚点。PostgreSQL 虽然提供了数组和 `JSONB` 列类型，允许把变长结构存入单列，但外键与行内约束无法直接深入数组元素或 JSON 内部字段，因此核心业务交易应守住 1NF，只在需要动态扩展属性时再结合[JSONB 写放大权衡](/posts/database-internals/denormalization-query-oriented-modeling/#jsonb半结构化文档与物理写放大)做取舍[^pg-json][^pg-arrays]。
+**第一范式**（1NF）要求属性在所用关系模型中取原子值。订单的每一项商品都需独立查询、计数并引用商品目录时，可以拆成“一行一项明细”[^codd]。PostgreSQL 允许在数组或 `jsonb` 列中保存结构化值，也允许 `CHECK` 用表达式检查其中的内容，例如对 `payload jsonb NOT NULL` 声明 `CHECK (jsonb_typeof(payload) = 'object')`。需要逐项保证商品号存在于另一张表时，把商品号放到明细列才能直接声明逐项外键；文档字段的读取代价见[JSONB 写放大权衡](/posts/database-internals/denormalization-query-oriented-modeling/#jsonb半结构化文档与物理写放大)[^pg-constraints][^pg-json][^pg-arrays]。
 
 ### 第二范式（2NF）与部分依赖
 

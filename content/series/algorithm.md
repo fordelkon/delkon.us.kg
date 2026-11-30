@@ -15,8 +15,8 @@ order:
   - post/algorithm/trapping-rain-water
   - post/algorithm/longest-palindromic-substring
   # 滑动窗口
-  - post/algorithm/longest-substring-without-repeating-characters
   - post/algorithm/find-all-anagrams-in-a-string
+  - post/algorithm/longest-substring-without-repeating-characters
   - post/algorithm/minimum-window-substring
   - post/algorithm/sliding-window-maximum
   # 区间
@@ -74,12 +74,12 @@ order:
   - post/algorithm/palindrome-partitioning
   - post/algorithm/word-search
   - post/algorithm/n-queens
-  # 图论
+  # 图遍历与前缀树
   - post/algorithm/number-of-islands
   - post/algorithm/rotting-oranges
   - post/algorithm/course-schedule
   - post/algorithm/implement-trie-prefix-tree
-  # 二分查找
+  # 有序查找
   - post/algorithm/find-first-and-last-position-of-element-in-sorted-array
   - post/algorithm/search-a-2d-matrix
   - post/algorithm/search-a-2d-matrix-ii
@@ -135,10 +135,10 @@ sections:
     title: 回溯
     route: 搜索与决策
   - tag: graph
-    title: 图论
+    title: 图遍历与前缀树
     route: 链表、树与图
   - tag: binary-search
-    title: 二分查找
+    title: 有序查找：二分与阶梯搜索
     route: 查找与进阶技巧
   - tag: stack
     title: 栈
@@ -153,10 +153,12 @@ sections:
     title: 矩阵与数组
     route: 数组与扫描
   - tag: tricks
-    title: 技巧
+    title: 抵消、划分、排列与判环
     route: 查找与进阶技巧
 title: "算法题解与思考"
 description: "从两数之和到动态规划，按解题方法选读 LeetCode Hot 100 及相关题解。"
 ---
 
-示例主要使用 Python 和 C++。初读递归与回溯，可以先从[调用栈与状态恢复](/posts/understanding-recursion/)入手。读完链表的快慢指针，再试试用同一思路解[《寻找重复数》](/posts/algorithm/find-the-duplicate-number/)；比较贪心与动态规划时，可以从[《零钱兑换》](/posts/algorithm/coin-change/)看局部选择何时失效。
+示例主要使用 Python 和 C++。遇到长得相似的题，可以先比较输入保证。两篇有序矩阵查找相邻排列：[行与行也有序](/posts/algorithm/search-a-2d-matrix/)时能展平二分，[只保证各行各列有序](/posts/algorithm/search-a-2d-matrix-ii/)时，右上角的一次比较能排除一行或一列。
+
+初读递归与回溯，可以先从[调用栈与状态恢复](/posts/understanding-recursion/)入手。读完链表的快慢指针，再试试用同一思路解[《寻找重复数》](/posts/algorithm/find-the-duplicate-number/)；比较贪心与动态规划时，可以从[《零钱兑换》](/posts/algorithm/coin-change/)看局部选择何时失效。

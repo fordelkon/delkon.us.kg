@@ -71,24 +71,24 @@ MongoDB 8.0 在评估分片键时总结了三条决定集群能否水平扩展�
 决定数据如何从键映射到分片时，工程界主要有四种演进机制：
 
 - **范围分片**（range sharding）：按连续有序区间划分（例如租户 `[0, 50)` 归 A，`[50, 100)` 归 B）。它保留了相邻键的物理局部性，支持高效的跨键区间扫描，但容易受到单调键尾写热点和范围倾斜的影响[^key][^routing]。
-- **哈希取模**（modular hashing）：按 `hash(key) % N` 把键打散到 $N$ 个分片，彻底消除了单调写入热点，但破坏了原始键序上的范围扫描能力；更严重的是节点数 $N$ 变化时，取模结果几乎全盘改写，引发接近 $100\%$ 数据迁移。
-- **一致性哈希与虚拟节点**（consistent hashing with virtual nodes）：将哈希空间首尾相连成圆环，每个物理节点在环上挂载多个虚拟节点（vnodes）分散分布，键顺时针落入首个遇到的节点[^karger]。扩容增删一台物理节点时，期望只需迁移 $\approx 1 / (N+1)$ 的键，不再全局洗牌；虚拟节点还能抹平物理节点分布不均与异构硬件权重差异[^karger]。
+- **哈希取模**（modular hashing）：在键哈希近似均匀、节点同权时，`hash(key) % N` 能把连续到来的不同键分散到 $N$ 个分片，但同一热键仍落在一处。由 $N$ 扩为 $N+1$、保留原节点编号并假设哈希均匀时，原映射保持的比例约为 $1/(N+1)$，其余键都要改换归属。
+- **一致性哈希与虚拟节点**（consistent hashing with virtual nodes）：键顺时针交给环上首个节点。假设键与虚拟节点按哈希均匀放置、物理节点同权，从 $N$ 台新增一台时，新节点期望接管 $1/(N+1)$ 的键；从 $N$ 台移除一台时，只需迁移该节点原有的份额，期望为 $1/N$。这些是平均份额，实际迁移字节数还受对象大小与虚拟节点位置影响[^karger]。
 - **固定逻辑槽位**（fixed logical slots / virtual buckets）：集群预先划分固定数量（例如 1024 或 16384 个）的逻辑槽位，`slot = crc16(key) % 16384` 的哈希算法永远不变；路由器只维护一张极小的「槽位 $\to$ 物理分片」映射表。重平衡只把若干整槽位从旧分片迁往新分片，既彻底解耦了键哈希与节点数，又避免了范围分裂对热点边界的复杂计算。
 
-针对「单个超大租户吃满九成流量」的极端偏斜场景，可以把单键改为复合分片键 `(tenant_id, bucket)`，其中 `bucket = hash(order_id) % B`（例如将大租户拆进 $B = 8$ 个虚拟桶）[^key]。写入流量被均匀摊派到 8 个分片，代价是按 `tenant_id` 拉取全量订单列表时，路由器不再只需联系 1 个所有者，而是并发扇出查询这 $B$ 个桶。
+针对「单个超大租户吃满九成流量」的极端偏斜场景，可以把单键改为复合分片键 `(tenant_id, bucket)`，其中 `bucket = hash(order_id) % B`（例如将大租户拆进 $B = 8$ 个虚拟桶）[^key]。这些订单可分布到 8 个逻辑桶；实际能分担写入的物理分片数取决于桶的放置和负载分布，代价是按 `tenant_id` 拉取全量订单列表时，路由器不再只需联系 1 个所有者，而是并发扇出查询这 $B$ 个桶。
 
 ### 文档分区本地索引与词项分区全局索引
 
-一旦客服仅凭非分片键 `order_id = 501` 发起检索，如何在分片集群中建立二级索引？这里存在两条结构截然相反的路径，代表写入开销与读取扇出之间的硬权衡[^ddia7][^dynamodb]：
+一旦客服仅凭非分片键 `order_id = 501` 发起检索，如何在分片集群中建立二级索引？这里存在两条结构截然相反的路径，代表写入开销与读取扇出之间的硬权衡[^ddia7]：
 
-| 对比维度 | 文档分区本地索引（LSI，Local Secondary Index） | 词项分区全局索引（GSI，Global Secondary Index） |
+| 对比维度 | 按源数据分片维护的本地索引 | 按索引键重新分片的全局索引 |
 | --- | --- | --- |
 | 索引存放位置 | 按主键/分片键与源行放在**同一个分片内** | 按**二级索引列本身**重新分片（例如按 `hash(order_id)` 路由至索引分片） |
 | 写入路径代价 | 纯本地原子更新：修改主行与更新本地索引在同一本地事务内完成 | **跨节点更新**：改写分片 B 的主行时，必须同步或异步修改其他索引分片上的条目 |
 | 非分片键查询方式 | **散射汇集**（scatter-gather）：路由器广播询问所有分片并归并结果 | 定向单分片查找：直接定位包含 `order_id=501` 的索引分片（有时需再回表主分片） |
-| 读取尾延迟与一致边界 | 查询延迟由集群中**最慢的那一个分片**（长尾 $p_{99}$）决定；局部强一致 | 点查极快且可水平扩展；但若索引走异步更新，则存在过期读取或悬空索引项 |
+| 读取尾延迟与一致边界 | 查询延迟由集群中**最慢的那一个分片**决定；局部强一致 | 点查极快且可水平扩展；但若索引走异步更新，则存在过期读取或悬空索引项 |
 
-采用本地索引时，给分片 A 和分片 B 各自加上 `order_id` 的 B-树索引只能降低每台机器内部扫描页数，**不能帮路由器免掉向全部分片广播的动作**[^routing]。若改用全局索引（如 DynamoDB GSI 常见的异步流投影），写入主分片返回成功时，远端索引分片可能仍在追赶变更日志；若追求强一致全局索引，则每笔带索引列的写入都要付出下文讨论的跨分片分布式事务成本[^dynamodb][^ddia7]。
+采用本地索引时，给分片 A 和分片 B 各自加上 `order_id` 的 B-树索引只能降低每台机器内部扫描页数，**不能帮路由器免掉向全部分片广播的动作**[^routing]。DynamoDB 的 LSI 是更具体的产品契约：其分区键与基表相同，`Query` 必须给定该分区键的值；只知道排序键不能直接发起上述定向查询[^dynamodb]。若改用全局索引（如 DynamoDB GSI 常见的异步流投影），写入主分片返回成功时，远端索引分片可能仍在追赶变更日志；若追求强一致全局索引，则每笔带索引列的写入都要付出下文讨论的跨分片分布式事务成本[^dynamodb][^ddia7]。
 
 ## 在线重平衡与路由目录一致切换
 
@@ -432,8 +432,8 @@ saga_compensated: COMP_CANCELLED COMP_RELEASED COMP_IDEMPOTENT_SKIP final_stock=
 [^key]: [MongoDB 8.0 Manual: Choose a Shard Key](https://www.mongodb.com/docs/v8.0/core/sharding-choose-a-shard-key/)——从键基数、取值频率分布与单调性三个维度分析分片键热点与巨型块问题。
 [^routing]: [MongoDB 8.0 Manual: Sharded Cluster Query Router (`mongos`)](https://www.mongodb.com/docs/v8.0/core/sharded-cluster-query-router/)——区分携带分片键的定向查询与广播查询，以及路由元数据的代次缓存刷新。
 [^karger]: [David Karger 等: Consistent Hashing and Random Trees (STOC 1997)](https://www.cs.princeton.edu/courses/archive/fall09/cos518/papers/chash.pdf)——提出一致性哈希环模型并给出增删节点时 $O(1/N)$ 级别的数据迁移界。
-[^ddia7]: [Martin Kleppmann: Designing Data-Intensive Applications（第 6 章分区）](https://dataintensive.net/)——全面对比文档分区本地索引（scatter-gather）与词项分区全局索引的读写权衡。
-[^dynamodb]: [Amazon DynamoDB Developer Guide: Secondary Indexes](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/SecondaryIndexes.html)——对比本地二级索引（LSI）与全局二级索引（GSI）的跨分区同步模型与一致性边界。
+[^ddia7]: [Martin Kleppmann，《Designing Data-Intensive Applications》第一版第 6 章](https://www.oreilly.com/library/view/designing-data-intensive-applications/9781491903063/ch06.html)——全面对比文档分区本地索引（scatter-gather）与词项分区全局索引的读写权衡。
+[^dynamodb]: [DynamoDB 本地二级索引](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/LSI.html)与 [Query](https://docs.aws.amazon.com/amazondynamodb/latest/APIReference/API_Query.html) 定义分区键和可选排序键条件；[二级索引对照](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/SecondaryIndexes.html)列出 GSI 的读取一致性边界。
 [^migrate]: [MongoDB 8.0 Manual: Sharded Cluster Balancer Administration](https://www.mongodb.com/docs/v8.0/core/sharding-balancer-administration/) 与 [Data Partitioning](https://www.mongodb.com/docs/v8.0/sharding/)——说明块迁移中的快照拷贝、增量追赶、提交目录变更与异步清理流程。
 [^prepare]: [PostgreSQL 18: `PREPARE TRANSACTION`](https://www.postgresql.org/docs/18/sql-prepare-transaction.html)——说明外部 XA/2PC 事务管理器接口、持久化准备状态、禁止临时表限制与持锁等待恢复代价。
 [^maxprep]: [PostgreSQL 18: `max_prepared_transactions`](https://www.postgresql.org/docs/18/runtime-config-resource.html#GUC-MAX-PREPARED-TRANSACTIONS)——说明该参数默认值为 `0` 的防资源泄露初衷，以及对备库查询配置与 `VACUUM` 推进的影响。

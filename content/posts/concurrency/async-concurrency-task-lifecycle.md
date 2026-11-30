@@ -133,15 +133,15 @@ Wake 是调度请求，内层 `Ready` 表示子计算完成，外层 `Ready` 才
 
 第一篇[协作式并发示例中的 `yield_now()`](/posts/concurrency/parallelism-execution-units/#协作式并发) 会主动请求再次调度，但不保证下一次一定运行其他任务。尤其 `join!` 的多个分支仍属于同一个任务，不能把分支让出理解成创建了新的调度单位[^6]。
 
-## I/O 就绪与完成通知
+### I/O 就绪与完成通知
 
 网络 Future 等待数据时，运行时的 I/O 驱动把操作系统事件连接到 Waker，执行器负责接下来的任务调度。对同一次读操作，**就绪通知**（readiness）说明现在可以尝试非阻塞读（若返回 `WouldBlock` 仍需继续等待）；**完成通知**（completion）则先提交异步读请求，再报告该次读取的结果[^7][^8][^9]。
 
 Linux 的 `epoll`（在 `EPOLLET` 模式下）与 BSD / macOS 的 `kqueue`（启用 `EV_CLEAR` 时）可以提供**边沿触发**（edge-triggered）或相近的就绪通知。仅处理一部分就返回等待时，描述符上剩余的工作未必会触发新的通知。以 Mio 为例，在一次就绪通知后，如果还要等待下一次同类事件，应先推进非阻塞 I/O 直到返回 `WouldBlock`。如果已经读到 EOF、发完数据或遇到终止错误，就结束当前操作。Mio 也允许虚假的就绪事件，第一次尝试就返回 `WouldBlock` 时可以重新等待[^7]。对应的操作系统结果可参照 [Socket 的短读短写与暂不可用](/posts/networking/transport-tcp-udp-socket-quic/#短读短写eof-与暂不可用)。
 
-Windows IOCP 可以报告已提交的异步 I/O 操作完成，Mio 在 Windows 上仍对外提供就绪抽象。应按调用接口定义的语义处理通知[^7][^8]。
+Windows IOCP 把与完成端口关联的异步 I/O 的完成包加入队列，工作线程可以从端口取包；Mio 在 Windows 上仍对调用者呈现就绪接口。处理通知时应先辨明自己调用的是哪一层 API[^7][^8]。
 
-Linux 的 `io_uring` 与 IOCP 等基于完成通知的模型通过提交队列和完成队列报告结果，同时带来关键的所有权约束：异步读请求已经把缓冲区指针交给内核后台（DMA 或内核拷贝），如果对应的 Rust `Future` 在完成前被提前丢弃或取消，内核依然可能继续写入那块内存，因此缓冲区不能只是借用自短命栈帧的 `&mut [u8]`，而必须把具备独立生命周期的所有权缓冲区（如 `tokio-uring` 中的 `IoBuf`）连同操作一起交给运行时托管，直到完成队列项收回所有权。此外还要看提交的操作类型：`IORING_OP_POLL_ADD` 的完成项只报告描述符就绪，并未替程序读取数据。收到通知不代表读写成功，更不等于上文整个 Future 返回 `Poll::Ready`[^9]。
+Linux `io_uring` 用提交队列描述具体操作，用完成队列返回该操作的结果。一次读请求完成前，内核可能仍在写入目标缓冲区。`tokio-uring` 的 `File::read_at` 因而按值接收实现 `BoundedBufMut` 的缓冲区，等待正常完成会一起得到读取结果和原缓冲区；调用方中途丢弃 Future，也不能提前释放在途操作仍在使用的内存。提交 `IORING_OP_POLL_ADD` 则只查询就绪状态，它的完成项不包含一次已完成的读取。判断数据是否读到，要看提交了什么操作及其具体结果[^9]。
 
 ## 取消与超时
 
@@ -353,24 +353,25 @@ Tokio 为这些约束提供了现成接口：`try_join!` 在某个分支返回 `
 
 下面的教学状态图把取消请求和结束分开。正常完成与取消之间可能发生竞争，调用方要用句柄或任务集合来观察结果[^12][^21]。
 
-```mermaid title="Tokio 异步任务的推进与结束" description="这是外层 Future 的简化生命周期。Pending 后由已有或后续的 wake 请求再次调度。abort 发出请求，运行时取得控制权后才能析构；请求到达时也可能已正常完成。"
+```mermaid title="Tokio 异步任务的推进与结束" description="外层 Future 返回 Pending 时，若这次 poll 中已有 wake，任务可直接再次就绪；否则等待后续 wake。abort 请求与最后一次 poll 可能竞争，等待句柄才能确认任务结果。"
 stateDiagram-v2
  state "就绪" as Scheduled
  state "轮询中" as Polling
  state "等待唤醒" as Pending
  state "正常完成" as Completed
  state "已请求取消" as CancelRequested
- state "已析构" as Dropped
+ state "中止结束" as Dropped
  [*] --> Scheduled: spawn
  Scheduled --> Polling: poll
- Polling --> Pending: Pending
- Pending --> Scheduled: 记录 wake
+ Polling --> Pending: 返回 Pending，尚无 wake
+ Polling --> Scheduled: 返回 Pending，已有 wake
+ Pending --> Scheduled: 收到 wake
  Polling --> Completed: Ready
  Scheduled --> CancelRequested: abort
  Pending --> CancelRequested: abort
  Polling --> CancelRequested: abort
- CancelRequested --> Dropped: 运行时接手
- CancelRequested --> Completed: 正常完成在先
+ CancelRequested --> Dropped: 运行时丢弃未完成的 Future
+ CancelRequested --> Completed: 当前 poll 先返回 Ready
  Completed --> [*]
  Dropped --> [*]
 ```
@@ -520,7 +521,9 @@ async fn main() {
 
 `select!` 默认随机选择先检查的分支，`join!` 默认轮换先轮询的分支，以避免某一分支长期占先。使用 `biased;` 时则由调用方负责顺序，例如把关停信号放在繁忙消息流前面。与[《并发编程（四）：死锁、活锁与并发程序的正确性》](/posts/concurrency/deadlock-livelock-correctness/#活锁与饥饿)对公平性的提醒一致，这些策略不能为任意程序提供等待时间上界[^14][^20]。
 
-对于循环反复操作持续就绪通道或套接字的任务，Tokio 还会借助**协作式任务预算**（cooperative task budget，`tokio::task::coop`）自动限流：每次任务开始轮询时分配固定预算（当前为 128 个单位），Tokio 自身的通道、`time`、网络等叶子操作每次在即将返回 `Ready` 时都会消耗预算；一旦本轮预算耗尽，后续叶子操作即使底层的 I/O 或消息已就绪也会返回 `Pending` 并触发让出，避免紧循环饿死同线程上的其他任务[^24]。如果一段长计算不经过 Tokio 叶子资源，却想在适当时机让出，应显式调用 `tokio::task::coop::consume_budget().await`（仅当预算确实耗尽时才挂起），也可以用 `yield_now().await` 显式请求让出，无须先耗尽预算。如果它位于 `select!` 的一个分支，而另一个分支在同一次轮询中完成，这次让出可能不会传播到执行器。即使交回了控制，执行器也可能立即再次轮询当前任务（[Tokio 1.53.3 的保证边界](https://docs.rs/tokio/1.53.3/tokio/task/fn.yield_now.html#non-guarantees)）。Tokio 的调度公平性保证本身也有条件，包括任务数量有界、每次 `poll` 在有界时间内返回；它不保证任务严格轮流运行[^24]。是否需要拆分计算或迁移阻塞工作，应根据任务耗时和服务延迟目标判断；Tokio 团队成员的文章曾以两次 `.await` 之间 10–100 微秒作为参考预算[^25]，但它同样不是所有应用都能直接套用的统一规范。
+反复读取持续就绪的 Tokio 通道时，部分 Tokio 操作会参与**协作式任务预算**（cooperative task budget）。当前预算用尽后，这些操作可暂时返回 `Pending`，让任务有机会交回执行权。纯计算循环不会自动参与；可以在每批工作后调用 `consume_budget().await`，或用 `yield_now().await` 主动请求让出。即使让出，执行器也可能立即再次轮询当前任务；若 `select!` 的另一个分支在同轮完成，让出请求也可能没有传到执行器[^6][^24]。
+
+Tokio 的公平性保证有前提，包括任务数量有界、每次 `poll` 在有界时间内返回。应用可以按延迟目标测量每批工作耗时。Alice Ryhl 提出的两次 `.await` 间隔 10–100 微秒是经验参考，具体预算要结合工作负载确定[^24][^25]。
 
 ### 持锁跨 `.await` 的等待依赖
 
@@ -575,7 +578,7 @@ Tokio 的阻塞线程池默认上限为 512 个线程，主要面向有限时长
 
 [^8]: [Microsoft: I/O Completion Ports](https://learn.microsoft.com/en-us/windows/win32/fileio/i-o-completion-ports)——Windows 完成端口与已完成异步 I/O 的通知。
 
-[^9]: [Linux `io_uring(7)`](https://man7.org/linux/man-pages/man7/io_uring.7.html)、[`io_uring_prep_poll_add(3)`](https://man7.org/linux/man-pages/man3/io_uring_prep_poll_add.3.html)与[`tokio_uring::buf::IoBuf`](https://docs.rs/tokio-uring/latest/tokio_uring/buf/trait.IoBuf.html)——提交队列、完成队列、操作类别差异，以及完成后回收所有权的异步 DMA 缓冲区约定。
+[^9]: [Linux `io_uring(7)`](https://man7.org/linux/man-pages/man7/io_uring.7.html)与[`io_uring_prep_poll_add(3)`](https://man7.org/linux/man-pages/man3/io_uring_prep_poll_add.3.html)分别说明提交/完成队列及就绪查询；[`tokio-uring` 0.5.0 `File::read_at`](https://docs.rs/tokio-uring/0.5.0/tokio_uring/fs/struct.File.html#method.read_at)给出读操作的缓冲区约束与返回值。
 
 [^10]: [Rust `Drop`](https://doc.rust-lang.org/std/ops/trait.Drop.html)——析构契约与同步的 `drop` 接口。
 
@@ -605,7 +608,7 @@ Tokio 的阻塞线程池默认上限为 512 个线程，主要面向有限时长
 
 [^23]: [Tokio 1.53.3 `LocalSet`](https://docs.rs/tokio/1.53.3/tokio/task/struct.LocalSet.html)与[`spawn_local`](https://docs.rs/tokio/1.53.3/tokio/task/fn.spawn_local.html)——同线程非 `Send` 任务、本地上下文和 `'static` 约束。
 
-[^24]: [Tokio 1.53.3 runtime：Detailed runtime behavior](https://docs.rs/tokio/1.53.3/tokio/runtime/#detailed-runtime-behavior)与[`tokio::task::coop`](https://docs.rs/tokio/1.53.3/tokio/task/coop/index.html)——调度公平性前提与 128 单位协作式任务预算的自动限流机制。
+[^24]: [Tokio 1.53.3 runtime：Detailed runtime behavior](https://docs.rs/tokio/1.53.3/tokio/runtime/#detailed-runtime-behavior)说明调度公平性的前提；[`tokio::task::coop`](https://docs.rs/tokio/1.53.3/tokio/task/coop/index.html)与[Tokio 的协作式让出设计说明](https://tokio.rs/blog/2020-04-preemption)介绍参与预算的操作以及纯计算的限制。
 
 [^25]: [Async: What is blocking?](https://ryhl.io/blog/async-what-is-blocking/)——两次 `.await` 之间 10–100 微秒的参考预算，及其“取决于应用”的限定。
 

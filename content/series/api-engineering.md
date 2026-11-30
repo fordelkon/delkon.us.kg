@@ -8,16 +8,18 @@ order:
       - post/api-engineering/boundaries-design-principles
       - post/api-engineering/contracts-schema-openapi
       - post/api-engineering/pagination-filtering-batch-queries
-  - stage: 身份与调用方式
+  - stage: 访问控制与流式调用
     members:
       - post/api-engineering/authentication-authorization-sessions
       - post/api-engineering/rpc-grpc-protobuf-http2-contracts
-  - stage: 兼容与失败处理
+  - stage: 版本迁移与故障重试
     members:
       - post/api-engineering/versioning-backward-compatibility
       - post/api-engineering/reliability-idempotency-rate-limiting
 ---
 
-一个订单请求怎样才算成功？前两章从状态码和条件写入读懂服务的承诺，第三章把问题扩展到多次请求：翻下一页时，即使有新订单插入，游标还能从哪里接着走？
+前两章界定一次写请求的结果：创建和接纳返回不同的状态码，修改已有备注还要验证客服读到的版本。第三章把同一问题放到列表上：两次读取之间有人插单，客户端靠什么继续翻页？
 
-从中间读也可以。拿着游标不等于有权查看下一页，权限判断放在[认证与授权](/posts/api-engineering/authentication-authorization-sessions/)；客户端超时也不等于服务端撤销了订单，见[幂等重试与限流](/posts/api-engineering/reliability-idempotency-rate-limiting/)。如果想知道列表查询究竟扫了多少行，再看[数据库的执行计划](/posts/database-internals/query-processing-execution/)。
+续页令牌只标记读到哪里，每次取数仍要检查[调用者能否读取这张订单](/posts/api-engineering/authentication-authorization-sessions/#对象级访问控制)。持续订阅把一次读取延长成一串消息，[收到第一条更新和整个调用成功](/posts/api-engineering/rpc-grpc-protobuf-http2-contracts/#调用生命周期流与截止时间)也有不同的判据。
+
+最后两章都从客户端验证服务承诺：升级之后，旧收银台还能否[开出相同金额的小票](/posts/api-engineering/versioning-backward-compatibility/#多版本客户端回归实验)？创建成功却丢了回执，再提交时能否[找回同一笔订单](/posts/api-engineering/reliability-idempotency-rate-limiting/#本地响应丢失和并发重试实验)？

@@ -51,7 +51,7 @@ class Solution:
 
 ## C++：压入期望右括号与 `std::string` 轻量栈
 
-在 C++ 中，用 `std::string`（或 `std::vector<char>`）充当字符栈比默认以 `std::deque` 为底层的 `std::stack<char>` 更紧凑且缓存局部性更好[^cpp-stack]。下面采用压入期望右括号的写法，无需构造任何哈希表：
+C++ 的 `std::stack` 默认以 `std::deque` 为底层容器[^cpp-stack]。这里只需在末尾读写一个字符，可直接用 `std::string` 保存期望的右括号：
 
 ```cpp
 #include <string>
@@ -91,7 +91,7 @@ public:
 
 ## 复杂度分析与括号家族串联
 
-每个字符至多入栈一次、出栈一次，结合列表或 `std::string` 尾部的均摊 $O(1)$ 追加与弹出[^python-list-complexity]，时间复杂度为 $O(n)$；当输入全为左括号时栈深达 $n$，最坏辅助空间为 $O(n)$。
+每个字符至多入栈一次、出栈一次，结合列表或 `std::string` 尾部的均摊 $O(1)$ 追加与弹出[^python-list-complexity][^cpp-string-ends]，时间复杂度为 $O(n)$；当输入全为左括号时栈深达 $n$，最坏辅助空间为 $O(n)$。
 
 | 题目 | 括号种类 | 核心问题 | 栈内保存内容 |
 | :--- | :------- | :------- | :----------- |
@@ -104,4 +104,6 @@ public:
 
 [^python-list-complexity]: [Python Wiki：TimeComplexity](https://wiki.python.org/moin/TimeComplexity)——CPython 列表末尾追加与弹出的均摊时间复杂度为 $O(1)$。
 
-[^cpp-stack]: [cppreference：`std::stack`](https://en.cppreference.com/w/cpp/container/stack.html)——`std::stack` 是容器适配器，默认底层为 `std::deque`；对纯字符栈直接使用连续存储的 `std::string` 或 `std::vector<char>` 可避免分段块分配。
+[^cpp-stack]: [cppreference：`std::stack`](https://en.cppreference.com/w/cpp/container/stack.html)——`std::stack` 是容器适配器，默认底层为 `std::deque`。
+
+[^cpp-string-ends]: cppreference 的 [basic_string::push_back](https://en.cppreference.com/w/cpp/string/basic_string/push_back) 与 [basic_string::pop_back](https://en.cppreference.com/w/cpp/string/basic_string/pop_back) 分别给出字符追加和删除的复杂度。

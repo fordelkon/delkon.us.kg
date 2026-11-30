@@ -246,6 +246,12 @@ fn main() {
 
 预防之外，还可以做**死锁避免**（deadlock avoidance）：根据当前分配与声明的最大资源需求，只批准保持安全状态的请求；银行家算法是这类方法的例子。也可以采用**检测与恢复**（detection and recovery），按资源模型确认死锁后，选择事务回滚或终止等恢复动作。它们都要求掌握相应资源信息，不能把任意线程杀掉再释放锁当成通用恢复办法[^5]。
 
+### 等待不只发生在锁上
+
+等待对象还可以是消息或执行机会。若两个任务都先向对方的无缓冲通道发送，再去接收，双方会等对方先接收。若固定大小的[任务池](/posts/concurrency/message-passing-workers-backpressure/#任务池复用执行单元)里所有 worker 都在等待重新投递到同一池内的子任务，即使队列无界，子任务也无人领取。这两种等待都可画出依赖关系；要把它们套进资源型死锁的四个条件，必须先说明消息、容量或执行机会如何分配和释放。
+
+后续两篇会用到这个视角。第五篇的[背压](/posts/concurrency/message-passing-workers-backpressure/#背压与队列容量)限制积压，却也可能引入发送等待；退出与断连协议为等待提供终止路径，设计时应检查能否解除持有并等待或循环依赖，不能把容量有界当成等待时间有界。第六篇的[持锁跨 `.await` 的等待依赖](/posts/concurrency/async-concurrency-task-lifecycle/#持锁跨-await-的等待依赖)区分两种情况：持锁任务等待的操作又需要同一把锁，形成循环依赖；同步锁阻塞执行器线程，让负责解除等待的任务无法运行。仍需分别检查依赖与调度条件。
+
 ## 活锁、饥饿与优先级反转
 
 ### 活锁与饥饿
@@ -264,21 +270,17 @@ fn main() {
 
 整进程的 CPU 利用率不能区分三者：死锁的线程可能阻塞，也可能忙等；活锁带退避时未必占用很多 CPU；饥饿甚至可能与很高的总吞吐量同时出现。排查时，应观察同一批任务的等待关系、重试次数和完成数；一小段时间的停滞还不能证明不会恢复。
 
-把前一篇的[非阻塞进展分级](/posts/concurrency/atomics-memory-model/#原子操作的进展保证)对应到这里：只有 **wait-free** 才能同时保证不会发生个体饥饿；**lock-free** 保证系统整体始终推进（排除全局死锁与全局活锁），但个别线程在 CAS 重试中仍可能长期**饥饿**；至于仅满足 **obstruction-free** 的算法，一旦多个线程持续互相干扰，连系统整体也可能陷入**活锁**。
+前一篇的[非阻塞进展分级](/posts/concurrency/atomics-memory-model/#原子操作的进展保证)把观察范围限定为正在调用并发对象的线程：wait-free 保证持续获得执行机会的每个调用能在有限个自身步骤内完成；lock-free 允许个别调用一直重试，只要求系统整体有调用推进；obstruction-free 则只保证在没有其他调用干扰、独自执行足够多步时完成。运行时若一直不调度某个线程，算法的进展性质无法替它争取执行机会。
 
 公平排队可以避免某些反复插队，缩短临界区和限制竞争也可以减少等待，但 CPU 调度公平不等于锁获取公平，随机退避也不等于等待时间有上界。Rust 标准库的 `RwLock` 不承诺固定的优先策略；等待中的写者会不会阻止新读者，取决于底层实现[^11]。
 
 ### 优先级反转与优先级继承
 
-**优先级反转**（priority inversion）发生在高优先级任务因资源依赖而等待低优先级任务时。例如，低优先级任务持锁，高优先级任务等锁；若无关的中优先级任务持续抢占持锁者，高优先级任务的等待还可能被无界地延长。这是**无界优先级反转**（unbounded priority inversion）的典型情形[^12]。1997 年火星探路者（Mars Pathfinder）着陆器的周期性系统复位事故，正是气象任务持有总线共享互斥锁时被中等优先级通信任务反复抢占，导致高优先级总线调度任务超时触发看门狗；工程团队最终远程开启底层实时操作系统的优先级继承开关才解决了该故障[^13]。
+**优先级反转**（priority inversion）发生在高优先级任务因资源依赖而等待低优先级任务时。若无关的中优先级任务持续抢占低优先级持锁者，高优先级任务的等待可能被无界地延长[^12]。
 
-为缓解这种问题，**优先级继承协议**（Priority Inheritance Protocol, PIP）让持锁者临时获得等待者的较高优先级，以便尽快释放资源。Linux 内核提供了 `FUTEX_LOCK_PI` 与实时互斥锁（支持多级依赖的优先级传播），但在通用场景下维护等待链与调整调度优先级会带来额外系统调用与内核开销，因此普通的 `pthread_mutex_t`（默认未开启 `PTHREAD_PRIO_INHERIT`）与标准互斥锁接口通常不默认提供优先级继承[^12]。更严格的**优先级天花板协议**（Priority Ceiling Protocol, PCP）则会把资源关联到会使用它的最高优先级；需要注意的是，优先级继承只能缩短单锁等待时间，既不能完全消除多锁嵌套下的链式阻塞，也不能防止加锁成环导致的死锁[^12][^13]。
+火星探路者的故障记录区分了阻塞者和报错者：低优先级的气象任务 ASI/MET 持有 VxWorks `select()` 保护文件描述符等待列表的互斥信号量，中优先级任务随后抢占了它。总线数据分发任务 `bc_dist` 向管道写入时被同一信号量阻塞；下一周期，优先级更高的 `bc_sched` 检测到 `bc_dist` 未按期完成，报告错误并触发复位。工程团队随后为相关互斥信号量启用优先级继承[^13]。
 
-## 等待不只发生在锁上
-
-等待的对象不限于锁，还可能是条件变量保护的状态、`join` 等待的任务完成，或通道对端的操作：两个任务若都先向对方接收的无缓冲通道阻塞发送，再执行接收，就会互相等待；两个线程若在完成前互相 `join` 对方的 `JoinHandle`，同样会卡死；如果固定容量的[任务池](/posts/concurrency/message-passing-workers-backpressure/#任务池复用执行单元)把所有工作线程都占满用来等待自己重新投递到同一个池中的子任务，即使队列无界，也会因为没有空闲执行单元消费子任务而发生**线程池自死锁**。分析这类协议仍应追踪等待依赖；只有把消息、容量或执行机会建模为资源并明确分配规则后，才能对应检查四个条件，不能直接把所有事件等待都当成锁的占有。
-
-后续两篇会用到这个视角。第五篇的[背压](/posts/concurrency/message-passing-workers-backpressure/#背压与队列容量)限制积压，却也可能引入发送等待；退出与断连协议为等待提供终止路径，设计时应检查能否解除持有并等待或循环依赖，不能把容量有界当成等待时间有界。第六篇的[持锁跨 `.await` 的等待依赖](/posts/concurrency/async-concurrency-task-lifecycle/#持锁跨-await-的等待依赖)区分两种情况：持锁任务等待的操作又需要同一把锁，形成循环依赖；同步锁阻塞执行器线程，让负责解除等待的任务无法运行。仍需分别检查依赖与调度条件。
+**优先级继承**（priority inheritance）让持锁者临时获得等待者的较高优先级，使它有机会运行并解锁；Linux 实时互斥锁还支持沿依赖链传播继承优先级。继承本身不能解除循环等待。**优先级天花板协议**（priority ceiling protocol）进一步按资源使用者的最高优先级设置天花板，并以系统天花板约束资源获取；其阻塞上界和避免死锁的结论依赖论文所分析的任务与锁协议[^12][^ceiling]。
 
 ## 并发缺陷的排查
 
@@ -329,13 +331,15 @@ fn two_increments_preserve_both_updates() {
 loom 可以探索到这样的交错：A 读到 0，B 也读到 0，A 写入 1，B 再写入 1；两个线程都结束后，断言看到的是 1。所有访问都使用 `SeqCst`，没有数据竞争，但两次访问之间仍能插入另一线程的操作。修复是把加一变成一次不可拆分的读—改—写：
 
 ```diff lang="rust"
-                     // Keep the entire increment in one atomic operation.
+-                    // BUG: reading and writing in two separate atomic operations leaves an
+-                    // interleaving window where both threads observe 0 and overwrite to 1.
 -                    let value = count.load(SeqCst);
 -                    count.store(value + 1, SeqCst);
++                    // Keep the entire increment in one atomic operation.
 +                    count.fetch_add(1, SeqCst);
 ```
 
-将原测试中的两行替换为 `count.fetch_add(1, SeqCst);`，再运行同一条测试命令，预期通过。差异块展示替换关系，复制时只保留上下文与新增代码。
+应用上面的替换后，再运行同一条测试命令，预期通过。
 
 修复后，同一测试检查两个更新都被保留；`SeqCst` 无需改变，错误来自操作拆分。余额不能为负、任务不能重复领取、退出后不能继续提交，也都需要写成相应检查。工具无法替开发者决定哪些交错结果才算正确。
 
@@ -436,7 +440,9 @@ fn close_preserves_accepted_work() {
 
 [^12]: [Linux kernel: RT-mutex implementation design](https://docs.kernel.org/locking/rt-mutex-design.html#unbounded-priority-inversion)、[RT-mutex subsystem with PI support](https://docs.kernel.org/locking/rt-mutex.html)与 [`futex(2)`](https://man7.org/linux/man-pages/man2/futex.2.html)——无界优先级反转、优先级继承（`FUTEX_LOCK_PI`）、等待链传播与普通互斥锁不会免费附带的限制。
 
-[^13]: Glenn E. Reeves, [What Really Happened on Mars?](https://www.cs.unc.edu/~anderson/teach/comp790/papers/mars_pathfinder_long_version.html)——1997 年火星探路者（Mars Pathfinder）因共享总线互斥锁优先级反转触发系统复位并远程启用优先级继承的故障复盘。
+[^13]: Glenn E. Reeves，[What Really Happened on Mars?](https://www.cs.unc.edu/~anderson/teach/comp790/papers/mars_pathfinder_long_version.html)——飞行软件团队对 ASI/MET、`bc_dist` 与 `bc_sched` 的等待和检测顺序、`select()` 等待列表及修正配置的记录。
+
+[^ceiling]: Lui Sha、Ragunathan Rajkumar、John P. Lehoczky，[Priority Inheritance Protocols: An Approach to Real-Time Synchronization](https://research.ibm.com/publications/priority-inheritance-protocols-an-approach-to-real-time-synchronization)，1990——比较基本优先级继承与优先级天花板协议的阻塞性质。
 
 [^14]: [Clang: ThreadSanitizer](https://clang.llvm.org/docs/ThreadSanitizer.html)——插桩方式、数据竞争检测与工具限制。
 

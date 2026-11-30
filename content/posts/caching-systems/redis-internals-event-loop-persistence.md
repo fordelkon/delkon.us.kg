@@ -1,5 +1,5 @@
 ---
-title: "缓存系统（五）：Redis 数据结构、执行与持久化"
+title: "缓存系统（五）：Redis 对象编码、命令执行与持久化"
 description: "从商品字段的读法选择 Redis 类型，在固定版本观察 Hash 编码转换，再用后台保存与重启对照区分命令延迟、内存占用和可恢复的数据。"
 publishDate: "2027-01-21T12:00:00+08:00"
 tags: [caching, database]
@@ -59,21 +59,25 @@ flowchart TB
  loop --> exec["执行命令，生成回复"]
  exec --> loop
  exec -->|BGSAVE 触发 fork| child["子进程读取快照并写 RDB"]
- exec -->|父进程继续写| cow["已共享的脏页需要额外物理页"]
+ exec -->|父进程继续写| cow["首次改写仍共享的页<br/>触发复制"]
  child --> disk["磁盘带宽"]
 ```
 
 一条普通命令在主线程上执行时，其他普通命令不能同时在它旁边执行一半。为网络读写配置 I/O 线程也不意味着同一节点可以并行执行两条任意命令。若一次 `HGETALL` 要遍历几十万项，别的顾客只想 `GET` 一个价格，也得先排队；若命令本身很快、客户却慢慢接收大回复，瓶颈又可能在输出缓冲和网络。一次 [TCP 读取不等于一条消息](/posts/networking/transport-tcp-udp-socket-quic/)，测客户端往返也不能只看命令本身的执行时间[^latency]。
 
-用上面的 socket，在一次写负载中插入 `BGSAVE`。先跑一轮写，填出足够大的数据集，再在同样的键空间覆盖它。每行观测都要带时间；比较两轮写负载的 CSV，并看第二轮里子进程是否真的与写重叠。
+### 对照实验：后台保存期间的写延迟
+
+先预热键空间，再比较两轮同参数的覆盖写。对照轮单独运行，实验轮插入 `BGSAVE`，同时记录子进程是否与负载重叠。两轮都使用单机 Unix socket。
 
 ```bash
 writes() { redis-benchmark -s "$sock" -t set -n 100000 -r 20000 -d 2048 -c 8 -P 1 --csv; }
-writes
+writes >/dev/null  # Warm up the key space before measuring either run.
+writes            # Baseline without a background save.
 writes & load=$!
-r BGSAVE
+[[ $(r BGSAVE) == "Background saving started" ]] || { wait "$load"; exit 1; }
 for i in {1..20}; do
   date +%s.%N
+  r INFO stats | grep '^latest_fork_usec:'
   r INFO memory | grep -E '^used_memory(_rss)?:'
   r INFO persistence | grep -E '^(rdb_bgsave_in_progress|current_cow_size|rdb_last_cow_size):'
   sleep 0.05
@@ -81,7 +85,7 @@ done
 wait "$load"
 ```
 
-`fork` 本身会暂停父进程一段时间；之后父子最初共享物理页，父进程改写旧页才触发**写时复制**（copy-on-write，COW）。不是每写 2 KiB 就多占 2 KiB，也不要把父子 RSS 相加当作独占内存。`current_cow_size` 是子进程工作期间的采样，完成后看 `rdb_last_cow_size`；与 `latest_fork_usec`、写延迟分位数一起读。第一轮含新分配，不能把两轮延迟之差全归因于保存；要估计保存本身的作用，应在已预热数据上再做一轮无 `BGSAVE` 的覆盖写。数据集太小可能采不到进行中的保存；没有重叠样本就不报告峰值，更不能断言 COW 为零[^info][^persist]。
+`fork` 本身会暂停父进程一段时间；之后父子最初共享物理页，父进程改写旧页才触发**写时复制**（copy-on-write，COW）。不是每写 2 KiB 就多占 2 KiB，也不要把父子 RSS 相加当作独占内存。`current_cow_size` 是子进程工作期间的采样，完成后看 `rdb_last_cow_size`；与 `latest_fork_usec`、写延迟分位数一起读。预热和两轮测量在同一键空间随机取键，各轮实际写到的页仍可能不同。重复两轮并记录命令数、数据集大小及后台保存时间，才能判断延迟差是否稳定。数据集太小可能采不到进行中的保存；没有重叠样本就不报告峰值，更不能断言 COW 为零[^info][^persist]。
 
 ## 重启究竟恢复哪一次调价
 

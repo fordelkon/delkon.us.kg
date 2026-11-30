@@ -21,7 +21,7 @@ order:
     members:
       - post/database-internals/replication-ha-consensus-foundations
       - post/database-internals/partitioning-sharding-distributed-txn
-  - stage: 关联应用专题 · 读模型
+  - stage: 应用专题 · 反规范化与读模型
     members:
       - post/database-internals/denormalization-query-oriented-modeling
 ---
@@ -42,16 +42,9 @@ flowchart TB
   class storage resource
 ```
 
-沿主线读到第十章，就能从 SQL 的结果语义一路追到跨分片提交。做应用架构取舍时，还有一条短路线：读完[关系设计与规范化](/posts/database-internals/relational-modeling-normalization/)，直接打开[反规范化、CDC 与查询驱动读模型](/posts/database-internals/denormalization-query-oriented-modeling/)，比较一份事实和两份副本各自需要维护哪些约束。若尚不熟悉 CDC 位点和提交日志，先回读第八章的 WAL 与第九章的复制进度，再阅读专题中的投影及对账实验；再回到[查询处理与优化](/posts/database-internals/query-processing-execution/)估算读取代价，到[复制与共识](/posts/database-internals/replication-ha-consensus-foundations/)和[分区与分布式事务](/posts/database-internals/partitioning-sharding-distributed-txn/)检查跨节点读取的新鲜度与路由成本。
+## 选读应用专题
 
-```mermaid title="哪些章节支撑第⑪章的读模型设计" description="第⑪章用规范化识别事实源，用查询计划估算读取代价，再用复制进度和分片路由判断读模型能提供多新的数据、需要访问哪些节点。"
-flowchart LR
-  norm["② ER 与规范化"] --> readm["⑪ 反规范化<br/>与读模型"]
-  qp["⑤ 查询执行与优化<br/>也用到③的数据页"] --> readm
-  repl["⑨ 复制与共识"] --> readm
-  shard["⑩ 分片与分布式事务"] --> readm
-  class readm result
-```
+要设计订单看板，先用[第②章的函数依赖](/posts/database-internals/relational-modeling-normalization/#函数依赖公理与属性闭包)确定一笔金额应在哪里更正，再到[第⑪章的读模型预算](/posts/database-internals/denormalization-query-oriented-modeling/#什么时候用冗余换读取建模与预算)比较每次重算和维护汇总的成本。核对账目时会用到两个不同的边界：源库上一次已提交的更改进入哪段[WAL](/posts/database-internals/wal-aries-crash-recovery/#wal-先写规则日志格式与组提交)，异步消费者又已[处理到哪个位置](/posts/database-internals/denormalization-query-oriented-modeling/#对账基准新鲜度与恢复路径)。
 
 ## 实验与复现
 
@@ -59,4 +52,9 @@ flowchart LR
 
 ## 配套教材与延伸阅读
 
-配套阅读可按问题选章。《Database System Concepts》第七版第 2–4、6–7 章对应关系语言和设计，第 13–19 章覆盖存储、查询和事务，第 20–24 章对应并行分布式与 LSM 索引。要动手实现缓冲池、B+ 树与并发控制，可对照 CMU 15-445 课程讲义与实验项目；另可对读 Petrov《Database Internals》的存储引擎与分布式系统部分，以及 Kleppmann《Designing Data-Intensive Applications》第一版第 3、5–9、11 章关于存储结构、复制、分区、共识与派生数据的讨论。[教材作者的分章讲义](https://db-book.com/slides-dir/index.html) · [CMU 2025 秋课程与实验](https://15445.courses.cs.cmu.edu/fall2025/schedule.html)
+| 阅读目标 | 对应章节与材料 |
+| --- | --- |
+| 从关系语义到执行计划（①–⑤） | 《Database System Concepts》第七版第 2–4、6–7 章讲关系语言与设计，第 12–14 章讲页与索引，第 15–16 章讲执行与优化，第 24 章补充高级索引。[分章讲义](https://db-book.com/slides-dir/index.html) |
+| 实现缓冲池、索引与事务（③–⑧） | CMU 15-445 将缓冲池、B+ 树、查询执行与并发控制分成不同项目。讲义与作业可以按实现部件选读。[2025 秋课程表](https://15445.courses.cs.cmu.edu/fall2025/schedule.html) |
+| 对照单节点引擎与分布式系统（③–④、⑨–⑩） | Petrov《Database Internals》上半部从 B 树布局、并发与日志结构型引擎切入，下半部转入故障检测、复制与共识。[作者的章节介绍](https://www.databass.dev/) |
+| 从日志走到跨节点派生状态（⑧–⑪） | 《Database System Concepts》第 20–23 章讲系统架构及并行、分布式存储和事务。《Designing Data-Intensive Applications》第一版第 3 章补充引擎设计，第 5–9、11 章可对照复制、分区、事务、协调与流处理。[教材目录](https://db-book.com/slides-dir/index.html) · [DDIA 第一版目录](https://www.oreilly.com/library/view/designing-data-intensive-applications/9781491903063/) |

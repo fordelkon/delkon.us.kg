@@ -14,9 +14,9 @@ tags: ["algorithm", "tricks", "python", "cpp"]
 把下标 `i` 看作链表节点，把 `nums[i]` 看作它的 `next` 指针，定义一步转移函数 $f(i) = \text{nums}[i]$：
 
 - 由于值域是 $[1, n]$，下标 `0` **永远不可能成为任何元素的指针目标**（没有节点的 `next` 指向 `0`），因此 `0` 一定是位于环外、入度为 0 的起点；
-- 由于共有 $n + 1$ 个下标却只有 $n$ 个有效目标值，根据**鸽巢原理**（pigeonhole principle）[^pigeonhole]，从 `0` 出发不断迭代 $i \mapsto \text{nums}[i]$ 必然进入一个有向环；而环入口节点 `d` 至少同时被环外前驱与环内尾节点两条不同边指向，意味着存在两个不同下标 `a != b` 满足 `nums[a] == nums[b] == d`——`d` 正是唯一重复的数字。
+- 从下标 0 出发，后续每一步只可能到达 $1,\dots,n$ 这 $n$ 个下标。观察后续 $n+1$ 步，按**鸽巢原理**（pigeonhole principle）必有一个下标重复[^pigeonhole]。每个下标只有唯一后继，重访后就会沿同一段循环。由于 0 在环外，首次入环的节点同时有一个环外前驱和一个环内前驱；这两个不同下标的数组值都等于入口。题目保证重复数字唯一，入口就是答案。
 
-于是问题与[《环形链表 II：快慢指针相遇后为什么能找到入口》](/posts/algorithm/linked-list-cycle-ii/)完全同构，可直接复用 Floyd 龟兔判圈算法[^knuth-floyd]：
+于是问题与[《环形链表 II：快慢指针相遇后为什么能找到入口》](/posts/algorithm/linked-list-cycle-ii/)完全同构，可直接复用 Floyd 龟兔判圈算法[^cycle-entry]：
 
 1. **第一阶段（快慢追及）**：`slow = nums[0]`，`fast = nums[nums[0]]`（注意必须先各走一步再进入 `while slow != fast`，否则两者同在 `0` 会立刻结束循环），此后每次 `slow = nums[slow]`、`fast = nums[nums[fast]]`，直到在环内相遇；
 2. **第二阶段（同速定位入口）**：将 `slow` 重置回起点 `0`，两指针每次各走 1 步（`slow = nums[slow]`、`fast = nums[fast]`），再次相遇的位置就是环入口——即唯一重复的数字 `d`。
@@ -80,6 +80,6 @@ public:
 
 本题还存在另一条满足“不改数组 + $O(1)$ 空间”的思路——**按值域 $[1, n]$ 二分查找**（统计数组中 $\le \text{mid}$ 的元素个数，若数量 $> \text{mid}$ 则重复数必在 $[1, \text{mid}]$ 内），时间复杂度为 $O(n \log n)$；而 Floyd 判环利用函数图同构直接把时间压到了严格线性 $O(n)$。
 
-[^pigeonhole]: [Wikipedia：Pigeonhole principle](https://en.wikipedia.org/wiki/Pigeonhole_principle)——鸽巢原理：$n + 1$ 个下标映射到 $[1, n]$ 必存在重复目标值，从而在有限状态函数图中必然形成有向环。
+[^pigeonhole]: [Lehman、Leighton 与 Meyer，Mathematics for Computer Science，§14.8，Rule 14.8.1](https://ocw.mit.edu/courses/6-042j-mathematics-for-computer-science-spring-2015/mit6_042js15_textbook.pdf) 给出有限集合间映射的鸽巢原理。
 
-[^knuth-floyd]: [arXiv:1901.01926（引用 Knuth _TAOCP_ Vol. 2, Section 3.1, Exercise 6）](https://arxiv.org/pdf/1901.01926)——记载 Robert W. Floyd 的龟兔快慢指针判圈算法及其环入口定位证明。
+[^cycle-entry]: [CP-Algorithms：Tortoise and Hare Algorithm](https://cp-algorithms.com/others/tortoise_and_hare.html) 分两阶段说明快慢指针相遇及从起点同速推进定位入口的距离证明。

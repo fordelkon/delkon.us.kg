@@ -1,6 +1,6 @@
 ---
 title: "数据库内核（一）：关系模型、SQL 语义与系统架构"
-description: "梳理关系模型与数据独立性、关系代数与 SQL 逻辑求值顺序、三值逻辑与视图权限边界，并通过 SQLite 实验对照两种引擎的进程模型和查询生命周期。"
+description: "跟踪一条订单查询，先用关系代数、三值逻辑和视图区分哪些结果合法，再对照 PostgreSQL 的查询处理阶段与 SQLite 的字节码执行轨迹。"
 publishDate: "2026-12-30T12:00:00+08:00"
 tags: ["database", "python"]
 ---
@@ -29,7 +29,7 @@ $$
 
 每个元素 $t \in r(R)$ 是**元组**（tuple），总数 $\lvert r(R) \rvert$ 为**基数**（cardinality）。纯关系模型里元组是“属性名到原子域值”的无序映射，不允许在单元格内嵌套重复列表——这一前提也是[第一范式设计约束](/posts/database-internals/relational-modeling-normalization/#从第一范式到第四范式)的出发点[^codd][^algebra]。
 
-落到具体引擎，域约束转为列类型，但严格程度各异：PostgreSQL 在编译与绑定阶段严格校验类型（如 `INTEGER`、`TEXT`、`NUMERIC`）[^pg-constraints]；SQLite 默认使用动态**类型亲和**（type affinity），允许把文本存入 `INTEGER` 列，唯有自 3.37 起建表时附带 `STRICT` 关键字才会在写入时严格拒绝不匹配的类型[^sqlite-types]。
+落到具体引擎，域约束转为列类型，但严格程度各异：PostgreSQL 在编译与绑定阶段严格校验类型（如 `INTEGER`、`TEXT`、`NUMERIC`）[^pg-constraints]；SQLite 默认使用动态**类型亲和**（type affinity），允许把文本存入 `INTEGER` 列，自 3.37.0 起可声明 `STRICT` 表。对其中的 `INTEGER` 列，文本 `'123'` 可无损转换并以整数存储，`'abc'` 则触发类型约束错误[^sqlite-types]。
 
 此外，纯关系模型与 SQL 在**集合语义**（set semantics）和**多重集语义**（multiset / bag semantics）上存在一处根本分叉：
 
@@ -88,7 +88,7 @@ Codd 区分了两级数据独立性（对应 ANSI/SPARC 内、概念、外三层
 | 除法 | $R \div S$ | 找出在 $R$ 中与 $S$ 全部元组皆配对的键 | 双重 `NOT EXISTS` 或分组计数相等 |
 | 广义聚合 | ${}_G\gamma_F(R)$ | 按 $G$ 分组并计算聚合函数 $F$ | `GROUP BY G` + `COUNT/SUM` |
 
-**关系除法**（relational division）$R \div S$ 尤为紧凑。设 $R(\text{customer\_id}, \text{sku})$ 为已购清单，要找出买齐礼包 $S(\text{sku})$ 全部商品的客户，可用两次集合差表达[^algebra]：
+**关系除法**（relational division）$R \div S$ 尤为紧凑。设 $R(\text{customer\_id}, \text{sku})$ 为已购清单，要找出买齐礼包 $S(\text{sku})$ 全部商品的客户，可用两次集合差表达[^derived-algebra]：
 
 $$
 R \div S = \pi_{\text{customer\_id}}(R) - \pi_{\text{customer\_id}}\bigl((\pi_{\text{customer\_id}}(R) \times S) - R\bigr)
@@ -470,13 +470,13 @@ Python 3.11 之前的版本会回退输出 `IntegrityError`。以 SQLite 3.54.0 
 
 [^codd]: [A Relational Model of Data for Large Shared Data Banks](https://research.ibm.com/publications/a-relational-model-of-data-for-large-shared-data-banks)——提出关系的集合抽象、无序性以及物理与逻辑数据独立性的划分。
 
-[^algebra]: [Database System Concepts 第七版第 2 章讲义](https://www.db-book.com/slides-dir/PDF-dir/ch2.pdf)——定义关系模式、实例、超键、候选键与关系代数基本及导出算子（$\sigma, \pi, \times, \rho, \bowtie, \div, \gamma$）。
+[^algebra]: [Database System Concepts 第七版第 2 章讲义](https://db-book.com/slides-dir/PDF-dir/ch2.pdf)介绍关系模式、键、选择、投影、笛卡尔积与集合运算。
 
 [^pg-select]: [PostgreSQL 18: SELECT](https://www.postgresql.org/docs/18/sql-select.html)——定义 `ALL`/`DISTINCT` 多重集行为、`FROM/JOIN` 补空、逻辑求值阶段、`GROUP BY` 空值等价归组及 `ORDER BY` 排序契约（相关细节另见 [Table Expressions](https://www.postgresql.org/docs/18/queries-table-expressions.html) 与 [Sorting Rows](https://www.postgresql.org/docs/18/queries-order.html)）。
 
 [^pg-constraints]: [PostgreSQL 18: Constraints](https://www.postgresql.org/docs/18/ddl-constraints.html)——阐明 `PRIMARY KEY`、`UNIQUE`（含 `NULLS NOT DISTINCT`）、`CHECK` 放行 `UNKNOWN` 的语义，以及参照动作与 `DEFERRABLE` 时机。
 
-[^sqlite-types]: [SQLite: Datatypes In SQLite](https://www.sqlite.org/datatype3.html)——说明动态类型亲和（type affinity）机制以及 `CREATE TABLE ... STRICT` 表的强类型检查（建表语法另见 [CREATE TABLE](https://www.sqlite.org/lang_createtable.html)）。
+[^sqlite-types]: [SQLite: Datatypes In SQLite](https://www.sqlite.org/datatype3.html)——说明动态类型亲和（type affinity）机制以及 `CREATE TABLE ... STRICT` 表的强类型检查（建表语法另见 [CREATE TABLE](https://www.sqlite.org/lang_createtable.html)）。 [STRICT Tables §2](https://sqlite.org/stricttables.html)说明无损类型转换条件。
 
 [^sqlite-fk]: [SQLite: Foreign Key Support](https://sqlite.org/foreignkeys.html)——说明外键约束默认按连接关闭、须由 `PRAGMA foreign_keys = ON` 启用及参照动作行为。
 
@@ -509,3 +509,4 @@ Python 3.11 之前的版本会回退输出 `IntegrityError`。以 SQLite 3.54.0 
 [^pg-memory]: [PostgreSQL 18: Resource Consumption](https://www.postgresql.org/docs/18/runtime-config-resource.html#RUNTIME-CONFIG-RESOURCE-MEMORY)——定义集群共享的 `shared_buffers` 与按单个排序/哈希算子分配的 `work_mem` 预算语义。
 
 [^sqlite-opcode]: [SQLite: The SQLite Bytecode Engine](https://www.sqlite.org/opcode.html)——说明 VDBE 寄存器与游标指令集；`EXPLAIN` 格式随版本演进的兼容性声明见 [EXPLAIN](https://www.sqlite.org/lang_explain.html)。
+[^derived-algebra]: [Georgia Tech CS 4420，Relational Model，第 48 页](https://faculty.cc.gatech.edu/~jarulraj/courses/4420-f21/slides/02-relational-model.pdf#page=48)列出除法与聚合；本文的双重差集由除法的“对所有商品都成立”条件推得。

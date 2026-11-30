@@ -9,18 +9,6 @@ tags: ["api"]
 
 这里把备注作为可独立替换的资源 `/orders/ord_1001/note`。我们用 OpenAPI 写下它接受的字段、响应的状态码和[问题详情](/posts/api-engineering/boundaries-design-principles/#rfc-9457机器可读的错误契约)，再让两个客户端读同一版本、依次写入。关键的检查在最后：乙收到错误后，甲写下的内容还在不在？
 
-```mermaid title="两次写请求如何检验 If-Match 契约" description="测试让两个客户端带同一旧版本提交合法备注。第一次应收到 204，第二次应收到 412；最后再读取备注，核对保存的是第一次提交的内容。"
-flowchart TB
- input["PUT 备注<br/>校验 JSON 输入"] --> match{"If-Match 与<br/>当前版本一致？"}
- match -->|是| save["原子地替换备注<br/>并推进版本"]
- match -->|否| stale["412<br/>保留已有备注"]
- save --> ok["204<br/>写入成功"]
- class input resource
- class match state
- class ok result
- class stale risk
-```
-
 ## 用 OpenAPI 描述可观察行为
 
 从客户端看，这份**接口契约**（interface contract）有两半。先看读取操作：读备注成功时，正文是 JSON，响应头里有 `ETag`。再看替换操作：替换备注要交哪种正文、带哪个请求头，成功有没有正文，失败又是什么格式？OpenAPI 把操作写在 `paths` 下，用 `parameters` 描述参数，用 `requestBody.content` 和 `responses` 描述收发的媒体类型与数据。3.1 的 Schema Object 采用基于 JSON Schema Draft 2020-12 的 OpenAPI 方言[^oas]。
@@ -44,7 +32,7 @@ put:
   responses:
     '204': { description: Note replaced }
     '412':
-      description: The supplied tag is stale
+      description: The If-Match condition evaluated to false
       content:
         application/problem+json:
           schema:
@@ -70,7 +58,7 @@ put:
 }
 ```
 
-## 可选、可空与未知字段
+### 可选、可空与未知字段
 
 `required` 回答「字段能否不出现」，`type` 回答「出现时能填什么」。用同一份 `Note` 结构约束来校验下面几份请求，区别就很清楚[^json]：
 
@@ -89,7 +77,7 @@ Schema 适合形状、长度和取值范围。订单能否编辑、调用方能�
 
 ## 条件写把版本带到更新点
 
-**实体标签**（entity tag，ETag）标识选定表述的特定版本。服务器为这份备注的不同表述分配不同的强标签。客户端从 `GET` 取得 `ETag: "v1"` 后，在写请求中发送 `If-Match: "v1"`。HTTP 对 `If-Match` 使用强比较。即使两个标签的字符串主体相同，`W/"v1"` 也不能通过强比较。HTTP 也定义了标签列表和 `*` 通配符。本 API 的输入范围更窄：只接收本服务格式的单个强标签，弱标签、列表和 `*` 都在参数校验阶段返回 `400`。这是应用的限制，不是 HTTP 把这些值判成语法错误[^if-match]。
+**实体标签**（entity tag，ETag）标识选定表述的特定版本。服务器为这份备注的不同表述分配不同的强标签。客户端从 `GET` 取得 `ETag: "v1"` 后，在写请求中发送 `If-Match: "v1"`。HTTP 对 `If-Match` 使用强比较。即使两个标签的字符串主体相同，`W/"v1"` 也不能通过强比较。`If-Match` 可以列出多个标签，其中任何一个与当前强标签匹配，条件就成立。`*` 单独使用时只检查资源是否有当前表述；要防止覆盖别人刚改过的备注，编辑客户端应带上自己读到的具体标签[^if-match]。
 
 服务端先完成常规请求校验，再检查前置条件。如果请求有效但标签已过期，本例返回 `412 Precondition Failed`。如果标记前置条件的请求头缺失，本例按接口策略返回 `428 Precondition Required`。相比之下，读缓存常用 `If-None-Match` 和 `304 Not Modified`，见网络系列的 [HTTP 缓存](/posts/networking/http-evolution-tls-handshake-https/#http-缓存与-cookie)[^if-match][^precondition]。
 
@@ -112,9 +100,11 @@ sequenceDiagram
 
 RFC 9110 对 `PUT` 还有一条约束。成功响应发送新 ETag 的前提是服务端原样保存请求表述，且标签对应保存后的版本。若服务端重新排序字段、改变编码或补上缺省字段，这次成功的 `PUT` 响应就不能带校验器，客户端可再次 `GET` 取得当前标签。下面的示例保留请求的原始字节，不再解析后重新序列化[^put]。版本号只在这一轮内存实验中有效；长期运行的服务若用计数器生成强标签，就不能在重启后让同一个标签指向不同内容。
 
-## 实验：错在版本，还是错在内容？
+<span id="实验错在版本还是错在内容"></span>
 
-下面的 Node.js 程序只模拟一个已经存在的备注。不启动 HTTP 服务，也不重新实现 JSON Schema 校验器：两个输入都是符合上面 Schema 的 UTF-8 字节，区别只在它们依据的版本。保存为 `note.cjs`，运行 `node note.cjs`。
+### 实验：过期写入是否改变了备注？
+
+下面的 Node.js 程序只模拟一个已经存在的备注。不启动 HTTP 服务，也不重新实现 JSON Schema 校验器：两个输入都是符合上面 Schema 的 UTF-8 字节。函数参数接收 HTTP 层已经解析的标签列表（保留弱标记和引号），或单独的通配符。保存为 `note.cjs`，运行 `node note.cjs`。
 
 ```js title="note.cjs"
 const assert = require('node:assert/strict');
@@ -123,8 +113,13 @@ let version = 1;
 let body = Buffer.from('{"text":"Original"}');
 const tag = () => '"v' + version + '"';
 
-function replace(ifMatch, bytes) {
-  if (ifMatch !== tag()) return 412;
+function matchesCurrent(condition) {
+  // This resource exists and its current tag is always strong.
+  return condition === '*' || condition.includes(tag());
+}
+
+function replace(condition, bytes) {
+  if (!matchesCurrent(condition)) return 412;
   body = Buffer.from(bytes);
   version++;
   return 204;
@@ -133,8 +128,11 @@ function replace(ifMatch, bytes) {
 const a = tag();
 const b = tag();
 const first = Buffer.from('{ "text": "Leave at door" }');
-assert.equal(replace(a, first), 204);
-assert.equal(replace(b, Buffer.from('{"text":"Call me"}')), 412);
+assert.equal(matchesCurrent(['W/"v1"']), false);
+assert.equal(matchesCurrent(['"older"', a]), true);
+assert.equal(matchesCurrent('*'), true);
+assert.equal(replace([a], first), 204);
+assert.equal(replace([b], Buffer.from('{"text":"Call me"}')), 412);
 assert.deepEqual(body, first);
 assert.equal(tag(), '"v2"');
 console.log(tag(), body.toString());
@@ -144,7 +142,7 @@ console.log(tag(), body.toString());
 "v2" { "text": "Leave at door" }
 ```
 
-把 `if (ifMatch !== tag())` 那一行去掉再运行，第二次写入就会返回 `204`，原本预期 `412` 的断言会失败。反过来，如果先覆盖正文再返回 `412`，状态码看起来没错，比较 `body` 的断言却会失败。两个断言各防一种错。这里验证的是更新逻辑；实际 HTTP 接口还要让第二个客户端重新 `GET`，核对响应头和正文。
+把 `if (!matchesCurrent(condition)) return 412;` 去掉再运行，第二次写入就会返回 `204`，原本预期 `412` 的断言会失败。反过来，如果先覆盖正文再返回 `412`，状态码看起来没错，比较 `body` 的断言却会失败。两个断言各防一种错。这里验证的是更新逻辑；实际 HTTP 接口还要让第二个客户端重新 `GET`，核对响应头和正文。
 
 ## 总结
 
@@ -160,7 +158,7 @@ console.log(tag(), body.toString());
 
 [^http]: [RFC 9110 §15.5](https://www.rfc-editor.org/rfc/rfc9110.html#section-15.5)给出 `400`、`415` 和 `422` 的通用语义。
 
-[^if-match]: [RFC 9110 §8.8.3.2](https://www.rfc-editor.org/rfc/rfc9110.html#section-8.8.3.2) 定义实体标签的强弱比较；[§13](https://www.rfc-editor.org/rfc/rfc9110.html#section-13) 说明 `If-Match`、`If-None-Match` 的前置条件和判断顺序。
+[^if-match]: [RFC 9110 §8.8.3.2](https://www.rfc-editor.org/rfc/rfc9110.html#section-8.8.3.2) 定义实体标签的强弱比较；[§13.1.1](https://www.rfc-editor.org/rfc/rfc9110.html#section-13.1.1) 给出标签列表、通配符及条件失败的语义，[§13.2](https://www.rfc-editor.org/rfc/rfc9110.html#section-13.2) 规定何时求值。
 
 [^precondition]: [RFC 6585 §3](https://www.rfc-editor.org/rfc/rfc6585.html#section-3)定义服务端要求条件请求时的 `428` 响应。
 

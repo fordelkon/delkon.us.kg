@@ -55,13 +55,14 @@ class Solution:
 
 ```cpp
 #include <cstddef>
+#include <utility>
 #include <vector>
 
 class Solution {
 public:
     std::vector<std::vector<int>> subsets(const std::vector<int>& nums) const {
         // Time complexity: O(n * 2^n)
-        // Space complexity: O(1) auxiliary space (excluding output)
+        // Space complexity: O(n) peak temporary space while the current subset grows
         const int n = static_cast<int>(nums.size());
         const std::size_t total = std::size_t{1} << n;
 
@@ -96,13 +97,13 @@ $$
 因此仅构造并输出全部子集就需要 $\Theta(n \cdot 2^n)$ 的时间与输出空间。
 
 - **起始下标回溯**：每次进入节点复制当前 `path`，所有拷贝的元素总数为 $n \cdot 2^{n-1}$，总时间为 $O(n \cdot 2^n)$；除返回结果外，递归栈与 `path` 共占 $O(n)$ 辅助空间[^python-list-complexity]。
-- **二进制位掩码**：外层循环 $2^n$ 次，内层固定检查 $n$ 个比特位，总时间为 $O(n \cdot 2^n)$；不含输出时仅使用常数个循环变量，辅助空间为 $O(1)$。但位掩码方式局限于元素个数不超过机器字长（通常 $n \le 63$），且难以像回溯那样在搜索中途根据业务约束（如总和上限、重复元素去重）提前剪枝。
+- **二进制位掩码**：外层循环 $2^n$ 次，内层固定检查 $n$ 个比特位，总时间为 $O(n \cdot 2^n)$；位掩码和下标占 $O(1)$。当前局部 `subset` 最多暂存 $n$ 个整数，扩容也可能短暂保留旧缓冲；把这一工作区计入时，峰值辅助空间为 $O(n)$。移入结果后，该缓冲计入输出。计算 `std::size_t{1} << n` 还要求 $n$ **严格小于**该类型的位宽[^shift]。
 
 | 方案 | 时间复杂度 | 辅助空间（不含输出） | 适用边界与扩展性 |
 | :--- | :--------- | :------------------- | :--------------- |
 | 起始下标回溯 | $O(n \cdot 2^n)$ | $O(n)$ | 通用模板，易于扩展为带剪枝或去重的组合问题 |
 | 逐元素选/不选回溯 | $O(n \cdot 2^n)$ | $O(n)$ | 决策树为满二叉树，叶子统一收集结果 |
-| 二进制位掩码迭代 | $O(n \cdot 2^n)$ | $O(1)$ | 无递归栈开销，但受限于整型位宽且不便中途剪枝 |
+| 二进制位掩码迭代 | $O(n \cdot 2^n)$ | $O(n)$（当前子集） | 无递归栈开销，但受限于整型位宽且不便中途剪枝 |
 
 [^clrs-combinatorics]: [_Introduction to Algorithms_ (4th ed., Appendix C.1)](https://mitpress.mit.edu/9780262046305/introduction-to-algorithms/)——Appendix C.1 讨论集合的幂集规模 $2^n$ 及二项式系数计数恒等式。
 
@@ -111,3 +112,5 @@ $$
 [^cpp-reserve]: [cppreference：`std::vector::reserve`](https://en.cppreference.com/w/cpp/container/vector/reserve.html)——预先为已知规模的 $2^n$ 个子集分配外层容量。
 
 [^cpp-move]: [cppreference：`std::move`](https://en.cppreference.com/w/cpp/utility/move.html)——将局部构造的 `subset` 转为右值以触发移动语义，避免深拷贝。
+
+[^shift]: [C++ 工作草案：Shift operators](https://eel.is/c++draft/expr.shift) 规定移位计数须小于经整型提升后的左操作数位宽。

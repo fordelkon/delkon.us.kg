@@ -51,7 +51,7 @@ class Solution:
 
 ## C++：防溢出下标与列宽映射
 
-在 C++ 中，当矩阵规模扩大时 `rows * cols` 与 `lo + hi` 都应注意整型范围。使用 `std::size_t` 计算 `total = rows * cols` 和 `mid = lo + (hi - lo) / 2` 可以避免有符号溢出[^cpp-size-t]：
+本题的行、列数都不超过 100，`rows * cols` 至多为 10,000，可以用 `std::size_t` 表示。`lo + (hi - lo) / 2` 的结果始终在当前区间内。如果把算法推广到更大的虚拟矩阵，列数非零时还要检查 `rows <= SIZE_MAX / cols`，无符号乘积超过上限会按模回绕[^cpp-size-t][^unsigned]。
 
 ```cpp
 #include <cstddef>
@@ -101,3 +101,5 @@ public:
 [^cpp-size-t]: [cppreference：`std::size_t`](https://en.cppreference.com/w/cpp/types/size_t.html)——无符号尺寸类型，与 `std::vector::size()` 返回类型匹配，适合表示容器下标与虚拟展平偏移。
 
 [^clrs-binary-search]: [CLRS: _Introduction to Algorithms_ (4th ed.)](https://mitpress.mit.edu/9780262046305/introduction-to-algorithms/)——Exercise 2.3-6 讨论有序序列上的二分查找及其对数级时间界。
+
+[^unsigned]: [C++ 工作草案：Fundamental types](https://eel.is/c++draft/basic.fundamental#2) 规定无符号整数算术按类型宽度取模。

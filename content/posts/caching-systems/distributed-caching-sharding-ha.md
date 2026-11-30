@@ -40,7 +40,7 @@ assert [crc_hqx(tag, 0) % 16384 for tag in (b'A17', b'B09')] == [6797, 4386]
 
 本地断言通过。把整个店铺都标为 `{shop}` 虽然方便多键读写，却会把该店的所有货品锁在一个槽里。如果只需同一商品内的原子操作，把标签缩小到商品，比希望迁槽能拆开一家热店更合理。
 
-## 在六节点实验里分清 MOVED 与 ASK
+### 在六节点实验里分清 MOVED 与 ASK
 
 以下步骤用于在隔离的 Linux 测试环境中搭建 Redis Open Source 7.2.4 集群。准备同版本的 Redis 工具和 Bash，并确保回环端口 7100–7105 与集群总线端口 17100–17105 可用。各进程在同一个测试环境中通信，分别使用新建的工作目录。实验完成后可销毁整个环境。
 
@@ -107,13 +107,13 @@ sequenceDiagram
 
 Sentinel 面向非 Cluster 的主从复制组：监视主节点、协调提升副本，客户端通过 Sentinel 发现当前主节点。它不维护 16384 个槽，也不替一组主节点分片。Cluster 自己处理槽路由及副本选举；副本要满足提升条件并得到足够主节点投票，不能把“还有一台机器活着”当作随时可写的保证[^sentinel][^spec]。
 
-两者都绕不开异步复制窗口：`SET v2` 的 `OK` 来自主节点，副本可能只收到 `v1`。在上面的隔离集群里，确认 B 有在线副本、拓扑稳定后做下面的阶段。先在同一连接写入并 `WAIT 1`，确认输出为 `OK`、`1` 才继续，这给对照组 `v1` 建立了基线。第二笔只取普通确认；停机仅针对本实验的 B。`NOW` 跳过关机时等待副本赶上的步骤，仍不能保证一定制造丢写[^shutdown]。
+两者都绕不开异步复制窗口：`SET v2` 的 `OK` 来自主节点，副本可能只收到 `v1`。在上面的隔离集群里，确认 B 有在线副本、拓扑稳定后做下面的阶段。先在同一连接写入并 `WAIT 1`，确认输出为 `OK`、`1` 才继续[^wait]，这给对照组 `v1` 建立了基线。第二笔只取普通确认；停机仅针对本实验的 B。`NOW` 跳过关机时等待副本赶上的步骤，仍不能保证一定制造丢写[^shutdown]。
 
 ```bash
 baseline=$(printf 'SET %s v1\nWAIT 1 5000\n' "$key" | redis-cli --raw -p "$b")
 printf '%s\n' "$baseline"
 [[ $baseline == $'OK\n1' ]] || { echo "Replica baseline not confirmed" >&2; exit 1; }
-c "$b" SET "$key" v2
+[[ $(c "$b" SET "$key" v2) == OK ]] || { echo "Primary did not confirm v2" >&2; exit 1; }
 c "$b" SHUTDOWN NOSAVE NOW
 printf 'v2\n' > "$root/origin-price"
 hits=0; misses=0; errors=0; origins=0
@@ -132,7 +132,7 @@ c 7100 CLUSTER NODES
 redis-cli --raw -c -p 7100 GET "$key"
 ```
 
-这个小客户端每次从健康入口重新寻路，用读本地文件代替真正查商品库；遇错或空值才回源，但故意不回填，以免覆盖新主上的证据。连接失败、`CLUSTERDOWN` 和空值分开记；`v1` 是命中旧值，不是 miss。对照 `CLUSTER NODES` 确认原副本已提升，再把最后的 `GET` 与停机前已确认的 `v2` 比较。可能仍读到 `v2`，也可能退回到 `v1`，一次无丢失不能证明强一致。`WAIT` 降低丢写概率，不是任意故障下的提交协议[^repl]。单机六进程也不模拟跨机架故障或真实网络延迟。
+这个小客户端每次从健康入口重新寻路，用读本地文件代替真正查商品库；遇错或空值才回源，但故意不回填，以免覆盖新主上的证据。空值只在命令成功且没有返回内容时计作缺失，本实验的两个合法价格串都非空。`errors` 汇总连接失败、`CLUSTERDOWN` 等错误，逐次的 `reply` 保留具体原因；`v1` 是旧值命中。对照 `CLUSTER NODES` 确认原副本已提升，再把最后的 `GET` 与停机前已确认的 `v2` 比较。可能仍读到 `v2`，也可能退回到 `v1`，一次无丢失不能证明强一致。`WAIT` 降低丢写概率，不是任意故障下的提交协议[^repl]。单机六进程也不模拟跨机架故障或真实网络延迟。
 
 ## 按恢复时的回源量决定能否切流
 
@@ -142,5 +142,6 @@ redis-cli --raw -c -p 7100 GET "$key"
 [^spec]: Redis，[Cluster specification](https://redis.io/docs/latest/operate/oss_and_stack/reference/cluster-spec/)，定义哈希槽、哈希标签、重定向和副本选举。
 [^move]: Redis，[CLUSTER SETSLOT](https://redis.io/docs/latest/commands/cluster-setslot/)，说明迁入、迁出、同槽多键部分存在和最终宣布归属的语义。
 [^sentinel]: Redis，[High availability with Redis Sentinel](https://redis.io/docs/latest/operate/oss_and_stack/management/sentinel/)，说明非分片复制组的故障转移与客户端发现。
+[^wait]: Redis，[WAIT](https://redis.io/docs/latest/commands/wait/)，返回已确认当前连接先前写入的副本数；达到超时也会返回实际数量。
 [^shutdown]: Redis，[SHUTDOWN](https://redis.io/docs/latest/commands/shutdown/)，说明 `NOSAVE` 与 `NOW` 控制的是不同的退出步骤。
 [^repl]: Redis，[Replication](https://redis.io/docs/latest/operate/oss_and_stack/management/replication/)，说明复制进度、异步确认及 `WAIT` 的保证边界。
