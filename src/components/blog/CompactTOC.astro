@@ -1,0 +1,144 @@
+---
+import type { TocItem } from "@/utils/generateToc";
+import TOCHeading from "./TOCHeading.astro";
+
+interface Props {
+	items: TocItem[];
+}
+
+const { items } = Astro.props;
+---
+
+<button class="directory-trigger min-h-11 items-center gap-2 font-mono text-xs font-medium text-printer-ink" type="button" popovertarget="article-directory">
+	<span aria-hidden="true">☰</span> 本文目录
+</button>
+<article-directory id="article-directory" class="block text-printer-ink">
+	<header class="flex items-center justify-between gap-4 border-b border-dashed border-(--receipt-rule) px-4">
+		<h2 class="font-serif text-base font-semibold">本文目录</h2>
+		<button class="directory-trigger min-h-11 min-w-11 items-center justify-center text-xl" aria-label="关闭目录" type="button" popovertarget="article-directory" popovertargetaction="hide">×</button>
+	</header>
+	<nav aria-label="本文目录" class="min-h-0 overflow-y-auto overscroll-contain p-3">
+		<ol>
+			{items.map((heading) => <TOCHeading heading={heading} />)}
+		</ol>
+	</nav>
+</article-directory>
+
+<style>
+	.directory-trigger {
+		display: none;
+	}
+
+	.directory-trigger:has(+ article-directory[popover]),
+	article-directory[popover] .directory-trigger {
+		display: inline-flex;
+	}
+
+	article-directory[popover]:not(:popover-open) {
+		display: none;
+	}
+
+	article-directory:popover-open {
+		position: fixed;
+		inset: auto max(1rem, env(safe-area-inset-right)) max(1rem, env(safe-area-inset-bottom)) auto;
+		display: flex;
+		flex-direction: column;
+		margin: 0;
+		inline-size: min(23rem, calc(100% - 2rem - env(safe-area-inset-left) - env(safe-area-inset-right)));
+		max-block-size: min(34rem, 74dvh);
+		overflow: hidden;
+		border: 1px solid var(--receipt-rule);
+		border-radius: 0.5rem;
+		background: var(--color-printer-paper);
+		box-shadow: 0 0.5rem 2rem color-mix(in srgb, var(--color-printer-ink) 18%, transparent);
+	}
+
+	article-directory header {
+		flex: none;
+	}
+
+	@media (prefers-reduced-motion: no-preference) {
+		article-directory:popover-open {
+			animation: directory-in 140ms ease-out;
+		}
+
+		@keyframes directory-in {
+			from {
+				opacity: 0;
+				translate: 0 0.375rem;
+			}
+		}
+	}
+
+	article-directory :global(ol ol) {
+		gap: 0;
+		margin-block-start: 0;
+		border-inline-start: 1px dashed var(--receipt-rule);
+	}
+
+	article-directory :global(a) {
+		display: flex;
+		align-items: center;
+		min-block-size: 2.75rem;
+		padding-inline: 0.75rem;
+		font-size: 0.875rem;
+	}
+
+	article-directory :global(a[aria-current]) {
+		background: color-mix(in srgb, var(--color-printer-link) 8%, transparent);
+		box-shadow: inset 2px 0 var(--color-printer-link);
+	}
+</style>
+
+<script>
+	class ArticleDirectory extends HTMLElement {
+		connectedCallback() {
+			if (!("showPopover" in HTMLElement.prototype)) return;
+			this.popover = "auto";
+			this.addEventListener("toggle", this.onToggle);
+			this.addEventListener("click", this.onClick);
+			this.wide.addEventListener("change", this.onResize);
+		}
+
+		disconnectedCallback() {
+			this.removeEventListener("toggle", this.onToggle);
+			this.removeEventListener("click", this.onClick);
+			this.wide.removeEventListener("change", this.onResize);
+		}
+
+		private wide = window.matchMedia("(min-width: 80rem)");
+
+		private onResize = () => {
+			if (this.wide.matches && this.matches(":popover-open")) this.hidePopover();
+		};
+
+		private onToggle = () => {
+			if (!this.matches(":popover-open")) return;
+			const line = (document.querySelector(".printer-sticky")?.getBoundingClientRect().bottom ?? 0) + 32;
+			const links = [...this.querySelectorAll<HTMLAnchorElement>("nav a")];
+
+			const current = links.findLast((link) => {
+				const heading = document.getElementById(decodeURIComponent(link.hash.slice(1)));
+
+				return heading && heading.getBoundingClientRect().top <= line;
+			});
+
+			this.querySelector("[aria-current]")?.removeAttribute("aria-current");
+			current?.setAttribute("aria-current", "location");
+			(current ?? links[0])?.focus();
+		};
+
+		private onClick = (event: MouseEvent) => {
+			if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+			const link = event.target instanceof Element && event.target.closest("a");
+
+			if (!link || !this.matches(":popover-open")) return;
+			this.hidePopover();
+			const heading = document.getElementById(decodeURIComponent(link.hash.slice(1)));
+			heading?.setAttribute("tabindex", "-1");
+			heading?.focus({ preventScroll: true });
+		};
+	}
+
+	customElements.define("article-directory", ArticleDirectory);
+</script>

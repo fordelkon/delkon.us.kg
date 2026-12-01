@@ -14,6 +14,7 @@
 	--pf-outline-focus: var(--color-printer-link);
 	--pf-outline-offset: 2px;
 	--pf-border-radius: 2px;
+	--pf-result-title-font-size: 1rem;
 	--pf-modal-backdrop: rgb(0 0 0 / 55%);
 	--pf-font: var(--font-mono);
 }
@@ -52,7 +53,11 @@ dialog.pf-modal .pf-modal-header[tabindex="-1"]:focus {
 
 dialog.pf-modal .pf-input {
 	height: 44px;
-	font-size: 1rem;
+	font-size: max(16px, 1rem);
+}
+
+dialog.pf-modal .pf-input-wrapper:has(.pf-input-clear:not([data-pf-suppressed])) .pf-input {
+	padding-inline-end: 3.5rem;
 }
 
 dialog.pf-modal .pf-modal-footer {
@@ -60,7 +65,36 @@ dialog.pf-modal .pf-modal-footer {
 }
 
 dialog.pf-modal::backdrop {
-	backdrop-filter: blur(8px);
+	backdrop-filter: blur(3px);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+	dialog.pf-modal[open] {
+		animation: search-panel-in 160ms cubic-bezier(0.22, 1, 0.36, 1);
+	}
+
+	dialog.pf-modal[open]::backdrop {
+		animation: search-backdrop-in 100ms ease-out;
+	}
+}
+
+@keyframes search-panel-in {
+	from {
+		opacity: 0;
+		transform: translateY(-4px);
+	}
+	60% {
+		opacity: 1;
+	}
+	to {
+		transform: translateY(0);
+	}
+}
+
+@keyframes search-backdrop-in {
+	from {
+		opacity: 0;
+	}
 }
 
 .pf-modal-body {
@@ -68,6 +102,20 @@ dialog.pf-modal::backdrop {
 
 	&:has(.pf-summary:empty):has(.pf-results:empty) {
 		display: none;
+	}
+
+	.pf-summary,
+	.pf-result-title,
+	.pf-heading-link {
+		overflow-wrap: anywhere;
+	}
+
+	&:has(.pf-results:empty) .pf-summary:not(:empty) {
+		margin: 0;
+		padding-block: 0.5rem;
+		color: var(--color-printer-ink);
+		font-size: 0.875rem;
+		line-height: 1.6;
 	}
 
 	.pf-result-card:has([data-pf-selected]),
@@ -120,14 +168,23 @@ dialog.pf-modal::backdrop {
 
 @media (max-width: 640px), (pointer: coarse) {
 	pagefind-modal > dialog:modal {
-		--search-panel-gap: calc(var(--search-view-height, 100dvh) * 0.1);
-		inset: calc(var(--search-view-top, 0px) + var(--search-panel-gap)) auto auto
+		--search-panel-top: max(
+			env(safe-area-inset-top),
+			min(2.5rem, var(--search-view-height, 100dvh) * 0.05)
+		);
+		--search-panel-bottom: max(0.5rem, env(safe-area-inset-bottom));
+		--search-panel-side: max(0.625rem, env(safe-area-inset-left), env(safe-area-inset-right));
+		inset: calc(var(--search-view-top, 0px) + var(--search-panel-top)) auto auto
 			var(--search-view-center, 50%);
 		translate: -50% 0;
-		width: calc(var(--search-view-width, 100vw) * 0.9);
+		width: calc(var(--search-view-width, 100vw) - 2 * var(--search-panel-side));
 		height: auto;
 		max-width: var(--pf-modal-max-width);
-		max-height: calc(var(--search-view-height, 100dvh) - 2 * var(--search-panel-gap));
+		max-height: calc(
+			var(--search-view-height, 100dvh) -
+			var(--search-panel-top) -
+			var(--search-panel-bottom)
+		);
 		margin: 0;
 		border-radius: 2px;
 	}
@@ -136,6 +193,10 @@ dialog.pf-modal::backdrop {
 		display: flex;
 		width: 44px;
 		height: 44px;
+	}
+
+	pagefind-modal .pf-input-clear {
+		height: 100%;
 	}
 
 	pagefind-modal .pf-modal-footer {

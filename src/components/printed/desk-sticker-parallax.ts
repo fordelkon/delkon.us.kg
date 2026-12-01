@@ -15,6 +15,7 @@ export function bindStickerParallax(
 	let button: HTMLButtonElement | undefined;
 	let rotation = new DOMMatrixReadOnly();
 	let frame = 0;
+	let hoverTimer = 0;
 	let x = 0;
 	let y = 0;
 	let targetX = 0;
@@ -24,9 +25,10 @@ export function bindStickerParallax(
 	let loaded: { renderer: StickerRenderer; artwork: Texture; relief: Texture } | undefined;
 
 	function reset(): void {
+		window.clearTimeout(hoverTimer);
 		cancelAnimationFrame(frame);
 		frame = 0;
-		x = y = lastTime = 0;
+		x = y = targetX = targetY = lastTime = 0;
 
 		if (button && canvas.parentElement === button) canvas.remove();
 		loaded = undefined;
@@ -103,7 +105,8 @@ export function bindStickerParallax(
 					reset();
 					button = sticker;
 					rotation = new DOMMatrixReadOnly(getComputedStyle(sticker).transform);
-					void load(sticker);
+					// A pointer crossing the desk shouldn't start the GPU and decode two textures.
+					hoverTimer = window.setTimeout(() => void load(sticker), 180);
 				}
 
 				leaving = false;
@@ -119,7 +122,8 @@ export function bindStickerParallax(
 				if (targetX === nextX && targetY === nextY) return;
 				targetX = nextX;
 				targetY = nextY;
-				schedule();
+
+				if (loaded) schedule();
 			},
 			options,
 		);

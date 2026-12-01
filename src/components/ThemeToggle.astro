@@ -11,8 +11,10 @@ const cluster = size === "cluster";
 	<button
 		class="printer-keycap"
 		type="button"
+		role="switch"
+		aria-checked="false"
 	>
-		<span class="sr-only">Dark Theme</span>
+		<span class="sr-only">深色模式</span>
 		<svg
 			aria-hidden="true"
 			class="absolute inset-s-1/2 top-1/2 h-[1.125rem] w-[1.125rem] -translate-x-1/2 -translate-y-1/2 scale-100 opacity-100 transition-all dark:scale-0 dark:opacity-0"
@@ -65,37 +67,29 @@ const cluster = size === "cluster";
 </theme-toggle>
 
 <script>
-	// Note that if you fire the theme-change event outside of this component, it will not be reflected in the button's aria-checked attribute. You will need to add an event listener if you want that.
 	import { rootInDarkMode } from "@/utils/domElement";
 
 	class ThemeToggle extends HTMLElement {
-		constructor() {
-			super();
+		private observer?: MutationObserver;
+
+		connectedCallback() {
 			const button = this.querySelector<HTMLButtonElement>("button");
 
-			if (button) {
-				// set aria role value
-				button.setAttribute("role", "switch");
-				button.setAttribute("aria-checked", String(rootInDarkMode()));
+			if (!button) return;
 
-				// button event
-				button.addEventListener("click", () => {
-					// invert theme
-					let themeChangeEvent = new CustomEvent("theme-change", {
-						detail: {
-							theme: rootInDarkMode() ? "light" : "dark",
-						},
-					});
+			const syncState = () => button.setAttribute("aria-checked", String(rootInDarkMode()));
+			syncState();
+			this.observer = new MutationObserver(syncState);
+			this.observer.observe(document.documentElement, { attributeFilter: ["data-theme"] });
+			button.onclick = () => {
+				document.dispatchEvent(new CustomEvent("theme-change", {
+					detail: { theme: rootInDarkMode() ? "light" : "dark" },
+				}));
+			};
+		}
 
-					// dispatch event -> ThemeProvider.astro
-					document.dispatchEvent(themeChangeEvent);
-
-					// set the aria-checked attribute
-					button.setAttribute("aria-checked", String(rootInDarkMode()));
-				});
-			} else {
-				console.warn("Theme Toggle: No button found");
-			}
+		disconnectedCallback() {
+			this.observer?.disconnect();
 		}
 	}
 

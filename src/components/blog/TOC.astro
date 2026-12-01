@@ -5,21 +5,18 @@ import TOCHeading from "./TOCHeading.astro";
 
 interface Props {
 	items: TocItem[];
-	inline?: boolean;
 }
 
-const { items, inline = false } = Astro.props;
+const { items } = Astro.props;
 ---
 
-<PostDisclosure title="本文目录" open={!inline}>
-	<nav aria-label="本文目录" class="relative w-full" data-toc={inline ? undefined : ""}>
-		{!inline && (
-			<div
-				aria-hidden="true"
-				class="pointer-events-none absolute top-0 start-0 h-2 w-0.5 origin-top rounded-xs bg-printer-accent opacity-0 transition-[transform,opacity] duration-300 motion-reduce:transition-none"
-				data-toc-marker
-			/>
-		)}
+<PostDisclosure title="本文目录" open>
+	<nav aria-label="本文目录" class="relative w-full" data-toc>
+		<div
+			aria-hidden="true"
+			class="pointer-events-none absolute top-0 start-0 h-2 w-0.5 origin-top rounded-xs bg-printer-accent opacity-0 transition-[transform,opacity] duration-300 motion-reduce:transition-none"
+			data-toc-marker
+		/>
 		<ol class="post-disclosure-list">
 			{items.map((heading) => (
 				<TOCHeading heading={heading} />
@@ -108,7 +105,7 @@ const { items, inline = false } = Astro.props;
 			if (link === current) return;
 
 			current?.removeAttribute("aria-current");
-			link.setAttribute("aria-current", "true");
+			link.setAttribute("aria-current", "location");
 			current = link;
 			scheduleMeasure();
 		};

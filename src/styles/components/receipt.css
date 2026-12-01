@@ -97,7 +97,7 @@
 }
 
 .receipt-section-link {
-	@apply inline-flex min-h-6 items-center font-mono text-xs text-printer-ink-light underline-offset-4 hover:text-printer-link hover:underline focus-visible:outline-2 focus-visible:outline-printer-link;
+	@apply inline-flex min-h-6 items-center font-mono text-xs text-printer-ink-light underline-offset-4 hover:text-printer-link hover:underline focus-visible:outline-2 focus-visible:outline-printer-link pointer-coarse:min-h-11;
 }
 
 .receipt-list > li + li {

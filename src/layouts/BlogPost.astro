@@ -1,6 +1,7 @@
 ---
 import type { CollectionEntry } from "astro:content";
 import type { MarkdownHeading } from "astro";
+import CompactTOC from "@/components/blog/CompactTOC.astro";
 import Explainer from "@/components/blog/explainer/Explainer.astro";
 import { getScene } from "@/components/blog/explainer/scenes";
 import Masthead from "@/components/blog/Masthead.astro";
@@ -71,8 +72,8 @@ const stylesheets = contentStyles(contentFrontmatter, {
 		>
 			<Masthead content={post} readingTime={readingTime} series={series} />
 			{!!toc.length && (
-				<div class="mt-5 border-y border-dashed border-(--receipt-rule) xl:hidden print:hidden [&_details[open]]:pb-3 [&_summary]:min-h-11 [&_summary]:py-3 [&_summary]:text-xs [&_summary]:font-medium [&_summary]:text-printer-ink" data-pagefind-ignore>
-					<TOC items={toc} inline />
+				<div class="mt-5 border-y border-dashed border-(--receipt-rule) xl:hidden print:hidden" data-pagefind-ignore>
+					<CompactTOC items={toc} />
 				</div>
 			)}
 		</div>
@@ -108,28 +109,74 @@ const stylesheets = contentStyles(contentFrontmatter, {
 			<TOC items={toc} />
 		</Fragment>
 	)}
-	<button
+	<div
 		slot="floating-controls"
-		class="printer-keycap fixed inset-e-4 bottom-8 z-90 translate-y-28 opacity-0 transition-[translate,opacity,visibility,transform,box-shadow,color,background-color] transition-discrete duration-200 motion-reduce:transition-none data-[show=true]:visible data-[show=true]:translate-y-0 data-[show=true]:opacity-100 data-[show=false]:invisible sm:inset-e-8"
+		class="article-tools fixed z-90 flex items-center gap-2 print:hidden"
 		data-show="false"
-		id="to-top-btn"
-		type="button"
+		id="article-tools"
 	>
-		<span class="sr-only">回到顶部</span>
-		<svg
-			aria-hidden="true"
-			class="h-5 w-5"
-			fill="none"
-			focusable="false"
-			stroke="currentColor"
-			stroke-width="2"
-			viewBox="0 0 24 24"
-			xmlns="http://www.w3.org/2000/svg"
-		>
-			<path d="M4.5 15.75l7.5-7.5 7.5 7.5" stroke-linecap="round" stroke-linejoin="round" />
-		</svg>
-	</button>
+		{!!toc.length && (
+			<button class="printer-btn directory-shortcut" type="button" popovertarget="article-directory">本文目录</button>
+		)}
+		<button class="printer-keycap" id="to-top-btn" type="button">
+			<span class="sr-only">回到顶部</span>
+			<svg
+				aria-hidden="true"
+				class="h-5 w-5"
+				fill="none"
+				focusable="false"
+				stroke="currentColor"
+				stroke-width="2"
+				viewBox="0 0 24 24"
+				xmlns="http://www.w3.org/2000/svg"
+			>
+				<path d="M4.5 15.75l7.5-7.5 7.5 7.5" stroke-linecap="round" stroke-linejoin="round" />
+			</svg>
+		</button>
+	</div>
 </BaseLayout>
+
+<style>
+	.receipt-reading-copy > :global(:is(h2, h3)) {
+		text-wrap: balance;
+	}
+
+	.receipt-reading-copy > :global(p) {
+		text-wrap: pretty;
+	}
+
+	.article-tools {
+		inset-inline-end: max(1rem, env(safe-area-inset-right));
+		inset-block-end: max(1rem, env(safe-area-inset-bottom));
+	}
+
+	.article-tools[data-show="false"] {
+		visibility: hidden;
+		opacity: 0;
+	}
+
+	.directory-shortcut {
+		display: none;
+	}
+
+	@supports selector(:popover-open) {
+		@media (width < 80rem) {
+			.directory-shortcut {
+				display: inline-flex;
+			}
+		}
+	}
+
+	@media (prefers-reduced-motion: no-preference) {
+		.article-tools {
+			transition: opacity 150ms, translate 150ms ease-out, visibility 150ms;
+		}
+		.article-tools[data-show="false"] {
+			pointer-events: none;
+			translate: 0 0.375rem;
+		}
+	}
+</style>
 
 <script>
 	// Under the ClientRouter this module runs once per session, but each
@@ -138,8 +185,8 @@ const stylesheets = contentStyles(contentFrontmatter, {
 	let observer: IntersectionObserver | null = null;
 
 	function initToTop() {
-		// SAFETY: These ids are rendered by this layout whenever the button is present.
-		const scrollBtn = document.getElementById("to-top-btn") as HTMLButtonElement | null;
+		const scrollBtn = document.getElementById("to-top-btn");
+		const controls = document.getElementById("article-tools");
 		const targetHeader = document.getElementById("blog-hero");
 
 		// Navigating away from a post swaps in a page without them.
@@ -147,23 +194,21 @@ const stylesheets = contentStyles(contentFrontmatter, {
 
 		observer = null;
 
-		if (!scrollBtn || !targetHeader) return;
+		if (!scrollBtn || !controls || !targetHeader) return;
 
-		const button = scrollBtn;
-
-		function callback(entries: IntersectionObserverEntry[]) {
+		const callback: IntersectionObserverCallback = (entries) => {
 			entries.forEach((entry) => {
-				// only show the scroll to top button when the heading is out of view
-				button.dataset.show = (!entry.isIntersecting).toString();
+				// Show the reading controls once the masthead has left the viewport.
+				controls.dataset.show = (!entry.isIntersecting).toString();
 			});
-		}
+		};
 
 		// Respect the user's reduced-motion preference when scrolling back to the top.
-		const prefersReducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+		const motion = window.matchMedia("(prefers-reduced-motion: reduce)");
 
 		scrollBtn.addEventListener("click", () => {
 			document.documentElement.scrollTo({
-				behavior: prefersReducedMotion ? "instant" : "smooth",
+				behavior: motion.matches ? "instant" : "smooth",
 				top: 0,
 			});
 		});
@@ -171,8 +216,6 @@ const stylesheets = contentStyles(contentFrontmatter, {
 		observer = new IntersectionObserver(callback);
 		observer.observe(targetHeader);
 	}
-
-	initToTop();
 
 	document.addEventListener("astro:page-load", initToTop);
 </script>

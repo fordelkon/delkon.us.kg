@@ -1,6 +1,7 @@
 ---
 import EntryList from "@/components/EntryList.astro";
 import FormattedDate from "@/components/FormattedDate.astro";
+import SeriesIllustration from "@/components/SeriesIllustration.astro";
 import SocialList from "@/components/SocialList.astro";
 import WorkList from "@/components/work/WorkList.astro";
 import { getPublishedNotes, getPublishedPosts } from "@/data/entries";
@@ -51,7 +52,13 @@ const meta = { title: "Home" };
 				<a class="receipt-section-link" href="/series/">系列目录</a>
 			</header>
 			<article class="receipt-group-rule">
-				<a class="receipt-row receipt-row-link gap-2 pt-4" href={entryUrl(featuredPost)}>
+				<a class="receipt-row receipt-row-link gap-2 py-4 sm:flow-root" href={entryUrl(featuredPost)}>
+					{featuredSeries && (
+						<SeriesIllustration
+							series={featuredSeries.group.id}
+							class="float-end ms-6 mt-3 hidden w-28 sm:block"
+						/>
+					)}
 					<div class="flex flex-wrap items-center gap-x-2 print-label text-printer-ink-light tabular-nums">
 						{featuredSeries && (
 							<>
@@ -68,7 +75,7 @@ const meta = { title: "Home" };
 						)}
 						<FormattedDate date={featuredPost.data.publishDate} />
 					</div>
-					<h3 class="font-serif text-xl leading-snug font-semibold wrap-anywhere sm:text-2xl">
+					<h3 class="font-serif text-xl leading-snug font-semibold text-balance wrap-anywhere sm:my-2 sm:text-2xl">
 						{featuredPost.data.title}
 					</h3>
 					<p class="font-serif text-sm leading-relaxed text-pretty text-printer-ink-light">
