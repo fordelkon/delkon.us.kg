@@ -1,7 +1,7 @@
 ---
 
 name: site-writing
-description: Write or review this site's posts, notes, mathematics, and algorithm articles. Excludes other repositories.
+description: Write or review posts, notes and tags on this site, including math and algorithm articles. Excludes other repositories.
 ---
 
 # Site Writing

@@ -2,10 +2,12 @@
 
 ## Entry points and prerequisites
 
-Start with [AGENTS.md](../AGENTS.md) and follow its task-specific document links.
-`CLAUDE.md` points to that same file. Project skills live under `.agents/skills/`,
-with Claude aliases under `.claude/skills/`. The repository's working contracts
-are available without installing any contributor's personal skills or plugins.
+[AGENTS.md](../AGENTS.md) is the task index; `.agents/skills/` holds the project skills.
+Git tracks `CLAUDE.md` and the two `.claude/skills/` aliases as symbolic links.
+On Windows with `core.symlinks=false`, a checkout can contain plain files holding
+only the target paths. Seeing `AGENTS.md` as text is not proof the client loaded
+its body, and a plain skill alias is not a directory. Use the [manual fallback](#manual-fallback)
+in that case. No personal skills or plugins are required.
 
 The optional Claude Code hook is registered in [project settings](../.claude/settings.json)
 and implemented in [context.mjs](../.claude/hooks/context.mjs). It requires Node.js
@@ -64,11 +66,10 @@ This applies independently of the current size of the writing contract.
 
 ## Manual fallback
 
-For shell reads and clients without this hook, follow the root task index in
-[AGENTS.md](../AGENTS.md) or [CLAUDE.md](../CLAUDE.md) and explicitly read the linked
-contracts relevant to the task. If skill discovery is unavailable, read the
-applicable `SKILL.md` directly under `.agents/skills/` and follow its referenced
-contracts. For instruction, skill, or hook maintenance, explicitly read this
+For shell reads, inactive hooks or a path-only `CLAUDE.md`, open [AGENTS.md](../AGENTS.md)
+and read the matching contracts. When skills are not discovered, open the canonical
+[engineering](../.agents/skills/site-engineering/SKILL.md) or [writing](../.agents/skills/site-writing/SKILL.md)
+entry directly and follow its references. For instruction, skill, or hook maintenance, explicitly read this
 document and the agent guide; read the testing contract when changing tests.
 These fallback reads do not depend on automatic hook or skill discovery.
 

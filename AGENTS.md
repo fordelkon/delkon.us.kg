@@ -18,15 +18,10 @@ Before handing off changes, apply [the verification contract](docs/agent-guide.m
 
 ## Task context
 
-- Task planning and execution: [working method](docs/agent-guide.md#working-method).
-- Source or configuration changes: [agent guide](docs/agent-guide.md).
-- UI behavior or layout changes: [UI verification](.agents/skills/site-engineering/references/ui-verification.md).
-- Routes, visibility, feeds, search, canonical URLs, or social metadata: [production output](.agents/skills/site-engineering/references/production-output.md).
-- Writing, changing, reviewing, or deleting tests: [testing principles](docs/testing.md).
-- Posts, notes, or tags: [writing conventions](docs/writing.md).
-- Documentation or user-facing errors: [documentation contract](.agents/skills/site-engineering/references/documentation.md).
-- Starting or managing the development server: [background server commands](docs/agent-guide.md#development).
-- Locating source owners or consulting Astro guidance: [source map and Astro references](docs/agent-references.md).
-- Maintaining agent instructions, skills, or context hooks: [context loading](docs/agent-context-loading.md).
+- [Planning and execution](docs/agent-guide.md#working-method) · [Source or config changes](docs/agent-guide.md)
+- [UI behavior or layout](.agents/skills/site-engineering/references/ui-verification.md) · [Routes, visibility, feeds, search, canonical URLs or social metadata](.agents/skills/site-engineering/references/production-output.md)
+- [Write, change, review or delete tests](docs/testing.md) · [Posts, notes or tags](docs/writing.md)
+- [Documentation or user-facing errors](.agents/skills/site-engineering/references/documentation.md) · [Start or manage the dev server](docs/agent-guide.md#development)
+- [Source owners or Astro guidance](docs/agent-references.md) · [Maintain instructions, skills or context hooks](docs/agent-context-loading.md)
 
-When project hooks are enabled, Claude Code can load matching context through [.claude/hooks/context.mjs](.claude/hooks/context.mjs). Other clients use the task links above; documents in `docs/` do not load merely because they exist.
+Follow the matching links unless the [Claude Code project hook](.claude/hooks/context.mjs) has supplied the full contract. Shell reads and clients without hooks need the links; `docs/` does not load itself.

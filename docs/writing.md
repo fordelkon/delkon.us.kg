@@ -39,7 +39,7 @@ A tag is a reusable category that aggregates posts and notes for retrieval, not 
 
 - The theme renders strong text with a highlighter band, so every bold is visually loud: reserve bold for term definitions and genuine key claims.
 - At the first substantive definition, bold the Chinese term and place its English name and abbreviation outside the bold span. Use the established term or abbreviation in later mentions. Use inline code for literal fields, flags, commands, and configuration keys.
-- Keep the English gloss outside the bold Chinese term. Follow the [emphasis examples](../content/TEMPLATE-post.md#emphasis-and-cross-references) to avoid ambiguous Markdown boundaries.
+- Follow the [emphasis examples](../content/TEMPLATE-post.md#emphasis-and-cross-references) to avoid ambiguous Markdown boundaries.
 
 ## Cross-references
 

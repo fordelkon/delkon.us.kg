@@ -68,15 +68,11 @@ Before Astro tasks, consult the corresponding [Astro reference](agent-references
 
 ## Working method
 
-1. **Read context**: Read the repository README and any README in the target directory or its parents. Follow the task-specific references below. Verify paths and commands against source and configuration when documentation disagrees with them.
+Read the root README, any READMEs from the target directory up to the root, and the [task references](../AGENTS.md#task-context). Resolve conflicting paths or commands against source and configuration.
 
-2. **Define done**: Identify the intended outcome and state material assumptions and acceptance criteria. For multi-step tasks, give a brief plan with a verification check for each step.
+State the outcome, material assumptions and acceptance criteria; for multi-step work, pair each step of a brief plan with a check. Deliver the smallest complete in-scope change: reuse local conventions and capabilities, remove code it makes obsolete, and keep new features or restructuring within authorization.
 
-3. **Implement**: Make the smallest complete change that meets the acceptance criteria. Match local conventions and reuse existing capabilities. Remove code made obsolete by the task; keep additional features and architectural changes within the authorized scope.
-
-4. **Verify**: Run focused checks during iteration, inspect failures, fix their causes, and rerun the affected checks. Apply the completion requirements under Verification before handing off.
-
-5. **Report**: Explain the resulting behavior, checks performed, and remaining gaps. Prefer fixing reusable failures at the owning boundary or enforcing constraints with tooling; add agent instructions for stable conventions that tooling cannot express.
+Run focused checks as you work; diagnose failures, fix their causes and rerun affected checks. Before handoff, apply [Verification](#verification) and report behavior, results and gaps. Prefer owner-level fixes or tooling for recurring failures; reserve instructions for stable conventions tooling cannot enforce.
 
 ## Context loading
 
