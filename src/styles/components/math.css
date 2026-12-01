@@ -1,3 +1,8 @@
+/* Leave room between inline math and adjacent CJK punctuation. */
+.not-prose > .katex {
+	padding-inline: 0.14em;
+}
+
 .math-block {
 	margin-block: 1.5em;
 	overflow-x: auto;
