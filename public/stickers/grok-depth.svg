@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="130" height="195" viewBox="0 0 130 195">
+  <title>Axe blade, shaft and gripping hand</title>
+  <defs>
+    <filter id="soft" x="-15%" y="-15%" width="130%" height="130%" color-interpolation-filters="sRGB">
+      <feGaussianBlur stdDeviation="3"/>
+    </filter>
+  </defs>
+  <rect width="130" height="195" fill="#777"/>
+  <g filter="url(#soft)">
+    <path fill="#272727" d="M58 79 L102 61 127 153 114 181 90 160 74 120 47 165 9 167Z"/>
+    <ellipse fill="#aaa" cx="77" cy="44" rx="18" ry="19"/>
+    <path fill="#ddd" d="M27 36 L44 36 50 195 31 195Z"/>
+    <path fill="#ddd" d="M5 11 L28 20 35 2 45 20 64 4 61 45 48 61 34 43 13 61 3 43Z M24 69 L42 64 53 70 45 82 29 82Z"/>
+  </g>
+</svg>

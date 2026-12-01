@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="130" height="195" viewBox="0 0 130 195">
+  <title>Crossed forearm, forward knee and trailing purple hair</title>
+  <defs>
+    <filter id="soft" x="-15%" y="-15%" width="130%" height="130%" color-interpolation-filters="sRGB">
+      <feGaussianBlur stdDeviation="3"/>
+    </filter>
+  </defs>
+  <rect width="130" height="195" fill="#777"/>
+  <g filter="url(#soft)">
+    <path fill="#222" d="M7 71 Q29 60 42 44 L48 92 24 132 3 120Z M82 42 Q118 55 127 81 L123 122 89 104Z"/>
+    <ellipse fill="#aaa" cx="66" cy="33" rx="19" ry="20"/>
+    <ellipse fill="#c8c8c8" cx="66" cy="130" rx="14" ry="23"/>
+    <path fill="#e5e5e5" d="M44 72 L62 53 80 54 83 63 58 83 45 86Z"/>
+  </g>
+</svg>

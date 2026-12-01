@@ -58,8 +58,8 @@ when their viewport gutters are visible. Reduced motion keeps dragging
 without the peel or snap animations. Drag and arrow-key moves are saved in the
 browser across reloads. Escape resets a decal and clears its saved position;
 Enter previews the snap and return. `public/stickers/` contains the transparent
-WebP artwork; see [sticker asset naming](docs/sticker-assets.md) for the density
-and width variants. The desk sticker face and WebGPU curl use the same candidates.
+WebP artwork and the depth maps that give each desk sticker its hover parallax.
+See the [sticker guide](docs/sticker.md) for image variants and rendering details.
 
 ## Content
 

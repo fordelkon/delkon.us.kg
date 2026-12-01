@@ -1,4 +1,4 @@
-# Sticker Asset Naming
+# Stickers
 
 Use a lowercase sticker ID followed by an explicit variant suffix in `public/stickers/`. Keep the ID stable when renaming or replacing artwork: it identifies the sticker in saved positions.
 
@@ -14,3 +14,15 @@ Use a lowercase sticker ID followed by an explicit variant suffix in `public/sti
 | Housing stickers | `chatgpt-44w.webp`, `chatgpt-64w.webp`, `chatgpt-112w.webp`                      | Intrinsic pixel width. The same image can cover different effective densities as CSS changes the displayed decal size, so a fixed `x` suffix would be misleading. CSS media queries still decide which file to load. |
 
 Existing artwork was renamed without re-encoding. When replacing artwork, keep the same dimensions and transparency; if dimensions or the intended density change, update the filename and the matching candidate or media rule together.
+
+## Desk sticker depth maps
+
+The desk stickers use a hand-authored grayscale relief map named `<id>-depth.svg` for each transparent WebP. The map and artwork share a 2:3 coordinate system. Gray (#777) anchors the torso, lighter regions advance with the pointer, and darker regions recede. Keep a held prop and its gripping hand at similar depths. Soften their boundaries to distribute the small displacement across several pixels. [Relief maps](../public/stickers/) · [Hover shader](../src/components/printed/sticker-depth.wgsl)
+
+### Upstream rendering reference
+
+The upstream image mode samples a nearness map and resolves occlusions as the viewpoint moves. Its foreground mode selects a plane by a depth threshold. Its flat mode moves the entire image as one plane. The default image shader reads RGB and returns opaque pixels inside the image rectangle. A transparent WebP therefore needs an explicit alpha-preserving rendering path to retain its original cutout with that algorithm. [Layer definitions](https://github.com/antfu/img-auto-parallax/blob/main/packages/img-auto-parallax/src/element.ts) · [Fragment shader](https://github.com/antfu/img-auto-parallax/blob/main/packages/img-auto-parallax/src/shaders/parallax.wgsl)
+
+### Interaction
+
+Pointer offsets are measured on the stationary hit target. Hover and peel share the GPU surface and artwork cache. Pressing the button hands control back to dragging or peeling. A reduced-motion preference, touch input, or an unavailable GPU leaves the normal printed face visible. [Pointer handling](../src/components/printed/desk-sticker-parallax.ts) · [GPU renderer](../src/components/printed/sticker-peel-gpu.ts)

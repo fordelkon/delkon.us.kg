@@ -195,6 +195,21 @@ const stickers = [
 			}
 		}
 
+		.desk-sticker:has(> :global(canvas))::before {
+			opacity: 0;
+		}
+
+		.desk-sticker > :global(canvas) {
+			inset: 0;
+			width: 100%;
+			height: 100%;
+			filter: drop-shadow(0 2px 2px rgb(0 0 0 / 27%));
+		}
+
+		:global(html[data-theme="dark"]) .desk-sticker > :global(canvas) {
+			filter: brightness(0.95) contrast(0.98) saturate(0.95) drop-shadow(0 4px 7px rgb(0 0 0 / 58%));
+		}
+
 		@supports (background-image: image-set(url("") 1x)) {
 			.desk-sticker {
 				--sticker-image: var(--sticker-image-set);

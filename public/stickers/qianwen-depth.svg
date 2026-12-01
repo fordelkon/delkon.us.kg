@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="130" height="195" viewBox="0 0 130 195">
+  <title>Open fan and holding hand over robe</title>
+  <defs>
+    <filter id="soft" x="-15%" y="-15%" width="130%" height="130%" color-interpolation-filters="sRGB">
+      <feGaussianBlur stdDeviation="3"/>
+    </filter>
+  </defs>
+  <rect width="130" height="195" fill="#777"/>
+  <g filter="url(#soft)">
+    <path fill="#303030" d="M76 38 L96 58 116 97 104 119 82 91 74 68Z M82 83 L100 81 122 139 104 155 85 117Z"/>
+    <ellipse fill="#aaa" cx="62" cy="35" rx="18" ry="19"/>
+    <path fill="#acacac" d="M42 66 L58 65 62 89 50 112 32 104Z"/>
+    <path fill="#efefef" d="M14 48 Q29 33 51 46 L53 55 42 68 50 73 42 79 30 68Z"/>
+  </g>
+</svg>

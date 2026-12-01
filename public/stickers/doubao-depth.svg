@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="130" height="195" viewBox="0 0 130 195">
+  <title>Panda and supporting sleeve</title>
+  <defs>
+    <filter id="soft" x="-15%" y="-15%" width="130%" height="130%" color-interpolation-filters="sRGB">
+      <feGaussianBlur stdDeviation="3"/>
+    </filter>
+  </defs>
+  <rect width="130" height="195" fill="#777"/>
+  <g filter="url(#soft)">
+    <path fill="#303030" d="M54 77 L81 71 115 146 82 125 65 114 13 154 27 99Z"/>
+    <ellipse fill="#aaa" cx="59" cy="25" rx="20" ry="20"/>
+    <path fill="#bbb" d="M36 52 L58 54 72 73 49 88 23 94 14 81Z"/>
+    <path fill="#f2f2f2" d="M13 52 Q21 39 39 46 Q53 47 55 64 L61 74 46 85 23 88 Q6 82 13 52Z"/>
+  </g>
+</svg>

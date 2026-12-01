@@ -1,4 +1,5 @@
 import type { Texture } from "vgpu";
+import { bindStickerParallax } from "./desk-sticker-parallax";
 import {
 	clipFold,
 	dot,
@@ -212,12 +213,8 @@ export function bindDeskPeel(root: HTMLElement): () => void {
 		schedule();
 	}
 
-	async function prepare(peel: Peel): Promise<void> {
-		const srcset = peel.button.dataset.stickerSrcset;
-
-		if (!srcset || gpuUnavailable || peel.artwork) return;
-
-		active = { ...peel, artwork: "loading" };
+	async function getRenderer(): Promise<StickerRenderer | undefined> {
+		if (gpuUnavailable || listeners.signal.aborted) return;
 
 		try {
 			rendererJob ??= import("./sticker-peel-gpu").then(({ createStickerRenderer }) =>
@@ -237,8 +234,21 @@ export function bindDeskPeel(root: HTMLElement): () => void {
 			return;
 		}
 
+		return renderer;
+	}
+
+	async function prepare(peel: Peel): Promise<void> {
+		const srcset = peel.button.dataset.stickerSrcset;
+
+		if (!srcset || gpuUnavailable || peel.artwork) return;
+
+		active = { ...peel, artwork: "loading" };
+		const current = await getRenderer();
+
+		if (!current) return;
+
 		try {
-			const artwork = await renderer.load(srcset);
+			const artwork = await current.loadCurl(srcset);
 
 			if (active?.kind !== "peel" || active.button !== peel.button) return;
 			active = { ...active, artwork };
@@ -485,6 +495,13 @@ export function bindDeskPeel(root: HTMLElement): () => void {
 	}
 
 	const options = { signal: listeners.signal };
+	bindStickerParallax(
+		root,
+		listeners.signal,
+		canvas,
+		getRenderer,
+		() => !active && !gpuUnavailable,
+	);
 
 	reducedMotion.addEventListener("change", syncMotion, options);
 	window.addEventListener(
