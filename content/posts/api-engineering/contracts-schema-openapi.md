@@ -1,104 +1,172 @@
 ---
 title: "API 工程（二）：OpenAPI 契约、Schema 校验与条件写"
-description: "用 OpenAPI 3.1 和 JSON Schema 描述订单备注，再让两个客户端拿同一 ETag 修改它：检查第一次写入的 204、过期写入的 412，以及最终留下的字节。"
+description: "用 OpenAPI 3.1 和 JSON Schema 描述订单备注，再用 ETag 和 If-Match 防止两个合法请求互相覆盖。"
 publishDate: "2026-12-29T12:00:00+08:00"
 tags: ["api"]
 ---
 
-两名客服读到同一张订单的备注。甲把它改成「放在门口」，乙还停在旧页面上，输入「到货打电话」后也点了保存。这两份 JSON 都合法。服务器该把谁的内容留下来，光看 JSON 能判断吗？
+两名客服同时打开订单 `"ord_1001"` 的备注。甲把备注改成「放在门口」并保存。乙还在旧页面上，输入「到货打电话」也点了保存。两份 JSON 都有合法的 `text` 字段，服务器怎样判断乙看到的版本已经过期？
 
-这里把备注作为可独立替换的资源 `/orders/ord_1001/note`。我们用 OpenAPI 写下它接受的字段、响应的状态码和[问题详情](/posts/api-engineering/boundaries-design-principles/#rfc-9457机器可读的错误契约)，再让两个客户端读同一版本、依次写入。关键的检查在最后：乙收到错误后，甲写下的内容还在不在？
+[第一篇的订单资源](/posts/api-engineering/boundaries-design-principles/#写入哪些字段读取哪些字段)可以继续细分为可独立替换的备注 `/orders/ord_1001/note`。OpenAPI 描述请求、响应和[问题详情](/posts/api-engineering/boundaries-design-principles/#客户端错误分层与-rfc-9457-问题详情)，`If-Match` 则把乙读取时的版本带回服务器。
 
-## 用 OpenAPI 描述可观察行为
+<span id="用-openapi-描述可观察行为"></span>
 
-从客户端看，这份**接口契约**（interface contract）有两半。先看读取操作：读备注成功时，正文是 JSON，响应头里有 `ETag`。再看替换操作：替换备注要交哪种正文、带哪个请求头，成功有没有正文，失败又是什么格式？OpenAPI 把操作写在 `paths` 下，用 `parameters` 描述参数，用 `requestBody.content` 和 `responses` 描述收发的媒体类型与数据。3.1 的 Schema Object 采用基于 JSON Schema Draft 2020-12 的 OpenAPI 方言[^oas]。
+## 用 OpenAPI 3.1 描述可观察行为
 
-如果先写这份文档再实现服务，就是**契约先行**（contract-first）：客户端可以先根据 `412` 设计冲突提示。反过来，从处理函数和注解生成文档，是**代码先行**（code-first）：可在 CI 重新生成并审查差异。两种做法都要说明哪份是源文件；两种做法也都不能仅凭「文档已生成」证明服务真的会保留先提交的改动。
+**接口契约**（interface contract）约定调用方实际能观察到的行为。读取备注时返回 JSON 正文和强 `ETag`。替换备注时，客户端要发送合法 JSON 和 `If-Match`。成功响应是带新 `ETag` 的 `204`，失败响应用 `application/problem+json` 说明原因[^problem]。
 
-下面摘出 OpenAPI 3.1 文档中最有用的两处，不是一份可独立部署的描述文件。第一处是 `paths` 下备注资源的写操作：接受 JSON，需要 `If-Match`，返回 `204` 就没有响应体。旧标签得到 `412`，错误正文沿用前一篇的 `application/problem+json`。本接口承诺错误包含 `type`、`title` 和值为 412 的 `status`；这些必填项由服务自己约定。下面只列成功与标签过期两种响应[^problem]。
+OpenAPI 3.1 的 `Schema Object` 基于 JSON Schema Draft 2020-12。可空字符串写成 `type: ["string", "null"]`，这是从 OpenAPI 3.0 的 `nullable: true` 迁移时需要调整的地方[^oas]。
+
+**契约先行**（contract-first）先评审 OpenAPI 文档，双方据此开发和联调。**代码先行**（code-first）从处理器生成文档，并在 CI 中检查差异。两种流程都要指定哪份定义是准则，再用测试核查服务行为。
+
+下面是替换备注的 OpenAPI 片段。留意 `204` 响应的 `ETag` 定义，以及网关将缺少 `If-Match` 的请求转发给应用的约定。
 
 ```yaml
-put:
-  parameters:
-    - name: If-Match
-      in: header
-      required: true
-      schema: { type: string }
-  requestBody:
-    required: true
-    content:
-      application/json:
-        schema: { $ref: '#/components/schemas/Note' }
-  responses:
-    '204': { description: Note replaced }
-    '412':
-      description: The If-Match condition evaluated to false
-      content:
-        application/problem+json:
-          schema:
-            type: object
-            required: [type, title, status]
-            properties:
-              type: { type: string, format: uri-reference }
-              title: { type: string }
-              status: { type: integer, const: 412 }
+paths:
+  /orders/{id}/note:
+    put:
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+        - name: If-Match
+          in: header
+          # Kept false in OpenAPI so generic gateway validators do not preempt
+          # with 400 before the handler can return RFC 6585 428.
+          required: false
+          description: Strong ETag required for optimistic concurrency; omitting returns 428.
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/Note' }
+      responses:
+        '204':
+          description: Note replaced without response body
+          headers:
+            ETag:
+              description: Updated strong entity tag for the stored representation
+              required: true
+              schema: { type: string }
+        '400':
+          description: Malformed JSON or invalid syntax
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+        '412':
+          description: The If-Match condition evaluated to false
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+        '422':
+          description: Valid JSON that violates Note schema
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+        '428':
+          description: Missing required If-Match precondition header
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
 ```
 
-第二处是上面引用的 `components.schemas.Note`。注意 `required` 里只有一个字段名。
+`204` 没有正文，更新后的标签放在 `ETag` 响应头。RFC 9110 §15.3.5 允许在 `204` 中携带操作后的资源元数据，RFC 5789 §2.1 也给出了含新标签的例子[^if-match]。把它写在 `headers` 下，生成客户端时才有依据暴露这个值。
+
+RFC 6585 §3 用 `428 Precondition Required` 表示缺少服务端要求的条件[^precondition]。如果网关按 `required: true` 拦截缺少 `If-Match` 的请求并返回 `400`，应用便没有机会返回 `428`。示例让网关放行，再由处理器返回文档声明的 `428`。也可以让网关直接按同一契约映射到 `428`。
+
+## JSON Schema Draft 2020-12 的三个隐蔽陷阱
+
+下面是 `components.schemas.Note` 的定义。看似简单的几行 JSON Schema，在 OpenAPI 3.1（Draft 2020-12）下有三处常见误区值得单独拆开：
 
 ```json
 {
   "type": "object",
   "required": ["text"],
   "properties": {
-    "text": { "type": "string" },
-    "label": { "type": ["string", "null"] }
+    "text": { "type": "string", "minLength": 1, "maxLength": 200 },
+    "label": { "type": ["string", "null"] },
+    "updated_at": { "type": "string", "format": "date-time" }
   },
   "additionalProperties": false
 }
 ```
 
-### 可选、可空与未知字段
+### 1. 可选、可空与默认值的边界
 
-`required` 回答「字段能否不出现」，`type` 回答「出现时能填什么」。用同一份 `Note` 结构约束来校验下面几份请求，区别就很清楚[^json]：
+`required` 只回答「键能否省略」，`type` 只回答「键出现时允许什么类型」[^json]：
 
 | 提交的完整备注 | 是否通过 | 原因 |
-| --- | --- | --- |
-| `{"text":"Leave at door"}` | 是 | 未要求 `label`，替换后的表述没有这个字段。 |
-| `{"text":"Leave at door","label":null}` | 是 | `label` 出现了，显式空值是允许的类型。 |
-| `{"label":"urgent"}` | 否 | 缺少必填的 `text`。 |
-| `{"text":"Leave at door","lable":"urgent"}` | 否 | `lable` 拼错了，它属于未声明字段。 |
+| :--- | :--- | :--- |
+| `{"text":"Leave at door"}` | 是 | `label` 未列入 `required`，省略合法。 |
+| `{"text":"Leave at door","label":null}` | 是 | `label` 显式存在且 `null` 在联合类型中。 |
+| `{"label":"urgent"}` | 否 | 缺少必填 `text`，返回 `422`。 |
+| `{"text":"Leave at door","lable":"urgent"}` | 否 | 拼写错误触发未声明属性拒绝，返回 `422`。 |
 
-把 `label` 加入 `required`，第一行就会失败，第二行不受影响。反过来，写一个 `default` 只提供注解，不保证校验时补上缺失值[^json]。`additionalProperties: false` 可以在写入时发现拼写错误，但旧客户端若拿同样严格的规则检查响应，将来也会拒绝服务端新增加的字段。本例读写共用一份 Schema，因为 `PUT` 存入的正是 `GET` 读出的完整表述；实际服务可以分别定义读和写的结构，让响应更容易扩展。
+同时要留意 `default` 关键字在 JSON Schema 中仅作为注解，校验器不会替你把缺失字段补进请求对象[^json]。
 
-`oneOf` 适合互斥的结构变体，它要求恰好一个分支匹配。多个分支共用同样的必填形状时，输入可能同时匹配而失败。用稳定的类型字段配合各分支的 `const` 可以消除重叠。OpenAPI 的 `discriminator` 提供分支选择提示，校验结果仍由各个 Schema 决定[^oas][^json]。
+### 2. `format` 默认是注解（Annotation），不是断言（Assertion）
 
-Schema 适合形状、长度和取值范围。订单能否编辑、调用方能否访问它、更新是否基于当前版本，都取决于运行时状态。编码、解析和业务验证也各有独立失败分支。本例选择 `415` 表示不支持的媒体类型，`413` 表示内容超过 4096 字节，`400` 表示无法解析的 JSON，`422` 表示已解析但不符合备注 Schema 的文档。这些是示例的接口约定[^http]。
+很多团队在 OpenAPI 3.1 里写了 `"format": "date-time"` 或 `"format": "email"`，就以为运行时校验器会自动拦截 `"not-a-date"`。实际上，JSON Schema Draft 2020-12 将 `format` 拆分为 `format-annotation`（默认启用）与 `format-assertion`（可选）两个词汇表，明确规定默认模式下 `format` 仅作非校验注解，断言行为必须默认关闭[^json][^oas]。
 
-## 条件写把版本带到更新点
+:::caution[写下 `format` 不等于开启运行时拦截]
+OpenAPI 3.1.2 沿用这一默认行为。若业务必须强校验日期、邮箱或 URI 格式，必须在校验器中显式开启 format assertion（如 Ajv 加载 `ajv-formats`），或同时提供 `pattern` 并用非法格式测试兜底。
+:::
 
-**实体标签**（entity tag，ETag）标识选定表述的特定版本。服务器为这份备注的不同表述分配不同的强标签。客户端从 `GET` 取得 `ETag: "v1"` 后，在写请求中发送 `If-Match: "v1"`。HTTP 对 `If-Match` 使用强比较。即使两个标签的字符串主体相同，`W/"v1"` 也不能通过强比较。`If-Match` 可以列出多个标签，其中任何一个与当前强标签匹配，条件就成立。`*` 单独使用时只检查资源是否有当前表述；要防止覆盖别人刚改过的备注，编辑客户端应带上自己读到的具体标签[^if-match]。
+### 3. `allOf` 组合下的 `additionalProperties` vs `unevaluatedProperties`
 
-服务端先完成常规请求校验，再检查前置条件。如果请求有效但标签已过期，本例返回 `412 Precondition Failed`。如果标记前置条件的请求头缺失，本例按接口策略返回 `428 Precondition Required`。相比之下，读缓存常用 `If-None-Match` 和 `304 Not Modified`，见网络系列的 [HTTP 缓存](/posts/networking/http-evolution-tls-handshake-https/#http-缓存与-cookie)[^if-match][^precondition]。
+`additionalProperties: false` 可以拒绝拼错的字段。它只认同一子 Schema 中的 `properties` 和 `patternProperties`，因此在基类里使用它，会拒绝 `allOf` 中另一子 Schema 引入的字段[^json]。
 
-```mermaid title="两个调用方基于同一份备注写入" description="A 和 B 都读到 v1。A 的条件写推进到 v2，随后 B 带 v1 的写入收到 412。B 可以重新读取并核对两次改动。"
+`unevaluatedProperties: false` 可以放在组合的外层。它会参考成功分支已评估的属性，仅拒绝尚未评估的属性[^json]。写端可用它及早发现拼写错误。读端是否接受新响应字段，参见[第六篇的宽容读取器](/posts/api-engineering/versioning-backward-compatibility/)。
+
+<span id="条件写把版本带到更新点"></span>
+
+## 条件写：把版本号带到原子更新点
+
+**实体标签**（entity tag，ETag）标识资源选定表述的特定版本。客户端先 `GET` 拿到强标签 `ETag: "v1"`，更新时带上 `If-Match: "v1"`。RFC 9110 §8.8.3.2 规定 **`If-Match` 必须采用强比较函数**：哪怕弱标签 `W/"v1"` 与强标签 `"v1"` 的主体字符相同，强比较也一律判定不匹配[^if-match]。`If-Match` 也可以列出多个标签，其中任一个与当前强标签匹配即可。`*` 单独使用时只检查资源是否有当前表述。要避免覆盖其他客服刚保存的备注，应发送读取时取得的具体标签。读缓存常用的 `If-None-Match` 与 `304 Not Modified` 则采用弱比较，见[HTTP 缓存与 Cookie](/posts/networking/http-evolution-tls-handshake-https/#http-缓存与-cookie)。
+
+```mermaid title="两名客服基于同一 ETag 发起并发写" description="甲和乙都读到 v1。甲携带 If-Match v1 成功写入并推进到 v2；乙随后携带旧的 v1 提交，服务端返回 412 而不覆盖甲的备注。"
 sequenceDiagram
- participant A as 客户端 A
+ participant A as 客服甲
  participant S as 备注服务
- participant B as 客户端 B
+ participant B as 客服乙
  A->>S: GET /orders/ord_1001/note
- S-->>A: 200，ETag v1
+ S-->>A: 200 OK, ETag: "v1"
  B->>S: GET /orders/ord_1001/note
- S-->>B: 200，ETag v1
- A->>S: PUT，If-Match v1
- S-->>A: 204，ETag v2
- B->>S: PUT，If-Match v1
- S-->>B: 412，已有较新版本
+ S-->>B: 200 OK, ETag: "v1"
+ A->>S: PUT /orders/ord_1001/note, If-Match: "v1"
+ S-->>A: 204 No Content, ETag: "v2"
+ B->>S: PUT /orders/ord_1001/note, If-Match: "v1"
+ S-->>B: 412 Precondition Failed (Problem Details)
 ```
 
-如果把「比较版本」和「写入备注」拆成两个互不保护的步骤，两个请求都可能通过检查：甲查到 `v1` 后暂时让出执行权，乙也查到了 `v1`。要防的是这段间隙。比较与替换必须像[同一个不可分割的操作](/posts/concurrency/deadlock-livelock-correctness/#线性化点完整操作何时生效)一样生效。下面的单进程示例在这两步之间没有 `await`；多进程服务则可以让数据库执行一条带版本条件的 `UPDATE notes SET body = ?, version = version + 1 WHERE id = ? AND version = ?`，并检查是否更新了一行。乙收到 `412` 后应读取最新备注，再合并或请人决定取舍。只换新标签、原样重发旧内容，仍会覆盖甲的改动。
+如果比较版本后允许另一请求先写，两个请求仍可能基于同一个旧版本通过检查。多实例部署时，要把比较与更新合到一个[线性化点](/posts/concurrency/deadlock-livelock-correctness/#线性化点完整操作何时生效)。例如以订单编号和旧版本号为 `WHERE` 条件执行 `UPDATE`，再检查是否更新了一行。收到 `412` 后，客户端重新读取备注，并让用户决定怎样合并。
 
-RFC 9110 对 `PUT` 还有一条约束。成功响应发送新 ETag 的前提是服务端原样保存请求表述，且标签对应保存后的版本。若服务端重新排序字段、改变编码或补上缺省字段，这次成功的 `PUT` 响应就不能带校验器，客户端可再次 `GET` 取得当前标签。下面的示例保留请求的原始字节，不再解析后重新序列化[^put]。版本号只在这一轮内存实验中有效；长期运行的服务若用计数器生成强标签，就不能在重启后让同一个标签指向不同内容。
+RFC 9110 §9.3.4 规定，成功的 `PUT` 只有原样保存请求表述，才可以直接返回对应的 `ETag`。如果保存前重排了 JSON 字段或补填了默认值，客户端需要重新 `GET` 才能拿到新表述的标签[^put]。
+
+## 防止契约漂移：从静态文档到 CDC 与 CI 门禁
+
+开发时用手写 Mock 模拟备注接口，前端测试可能全部通过，但真实服务已经换了错误码或响应字段。这类差异称为**模拟响应漂移**（mock drift）。
+
+CI 可以分别检查 OpenAPI 定义是否发生破坏性变更，以及真实服务是否履行客户端依赖的交互。
+
+```mermaid mobile-direction="TB" title="OpenAPI Diff 与消费者驱动契约（CDC）双层门禁" description="消费端单测生成 Pact 契约，提供端 CI 同时执行 OpenAPI 破坏性变更检查（oasdiff）与 Pact 契约回放验证，双向阻断 Mock 漂移。"
+flowchart LR
+ consumer["消费端单测<br/>(客服前端)"] -->|生成实际交互契约| broker["Pact Broker /<br/>契约仓库"]
+ spec["OpenAPI 3.1 PR"] -->|oasdiff 静态检查| gate["提供端 CI 门禁"]
+ broker -->|回放消费者预期交互| gate
+ provider["备注服务真实实现"] --> gate
+ gate -->|两项全过| deploy["允许合并与发布"]
+ class consumer,provider actor
+ class broker,spec resource
+ class gate state
+ class deploy result
+```
+
+- OpenAPI 静态破坏性检查（如 `oasdiff`）：在 Pull Request 阶段对比基准与新版本 OpenAPI 文档，自动拦截删除端点、新增必填请求字段、删除响应字段或收窄枚举等破坏性变更[^oasdiff]。
+- **消费者驱动契约测试**（consumer-driven contract testing，CDC）。以 Pact 为例，前端测试运行调用并记录实际依赖的请求和响应，例如 `412` 正文有哪些字段。服务端 CI 对真实实现回放这些交互[^pact]。
+- **双向契约测试**（bi-directional contract testing，BDCT）。服务端用自己的测试验证实现符合 OpenAPI，Pact Broker 再检查前端契约和 OpenAPI 是否相容[^pact]。
 
 <span id="实验错在版本还是错在内容"></span>
 
@@ -146,23 +214,19 @@ console.log(tag(), body.toString());
 
 ## 总结
 
-回到两名客服：Schema 能分别证明甲、乙提交的备注都有 `text`，却不能证明乙仍在编辑最新版本。`If-Match` 把这一条件带到更新处；失败后的一次 `GET` 才能检验服务有没有兑现承诺。只断言 `412` 而不读取最终内容，会漏掉「报了错，但仍把旧内容写进去了」的实现。
+甲、乙提交的 JSON 都可以通过 Schema，乙的写入仍会因为旧的 `If-Match` 返回 `412`。验证契约时，既要检查接受哪些字段，也要确认比较与更新在同一步发生。下一篇[《API 工程（三）：分页游标、过滤排序与批量查询》](/posts/api-engineering/pagination-filtering-batch-queries/)讨论集合变化后如何继续翻页。
 
-当多个独立客户端依赖这份接口时，还可以采用**消费者驱动契约测试**（consumer-driven contract testing，CDC）：例如客服界面把「旧标签写入应返回 `412` 和约定的问题类型」记录为它依赖的一次交互，由提供方回放验证。它检验的是某个消费者实际用到的行为，不是把整份 OpenAPI 文档又校验一遍[^pact]。
+## 延伸阅读
 
-[^oas]: [OpenAPI Specification v3.1.1](https://spec.openapis.org/oas/v3.1.1.html)说明 Operation、Parameter、Request Body、Responses 和 Schema Object 的含义，并定义 discriminator 对校验的边界。
+- [OpenAPI Specification v3.1.2](https://spec.openapis.org/oas/v3.1.2.html) 与 [v3.2.1](https://spec.openapis.org/oas/v3.2.1.html)——查阅 OpenAPI 方言与最新主线演进。
+- Arnaud Lauret，《*The Design of Web APIs*》（第 2 版，2025，第 6–7 章与第 17–18 章）——系统讲解用 OpenAPI 与 JSON Schema 描述接口及规范自动化治理。
+- JJ Geewax，《*API Design Patterns*》（2021，第 27–28 章）——深入请求校验与资源版本控制模式。
 
-[^json]: [JSON Schema Validation Draft 2020-12](https://json-schema.org/draft/2020-12/json-schema-validation)定义 `type`、`required`、`const` 和 `default`。[JSON Schema Core Draft 2020-12](https://json-schema.org/draft/2020-12/json-schema-core)定义 `additionalProperties` 和 `oneOf`。
-
-[^problem]: [RFC 9457 §3](https://www.rfc-editor.org/rfc/rfc9457.html#section-3)定义问题详情的媒体类型、标准成员及扩展成员。
-
-[^http]: [RFC 9110 §15.5](https://www.rfc-editor.org/rfc/rfc9110.html#section-15.5)给出 `400`、`415` 和 `422` 的通用语义。
-
-[^if-match]: [RFC 9110 §8.8.3.2](https://www.rfc-editor.org/rfc/rfc9110.html#section-8.8.3.2) 定义实体标签的强弱比较；[§13.1.1](https://www.rfc-editor.org/rfc/rfc9110.html#section-13.1.1) 给出标签列表、通配符及条件失败的语义，[§13.2](https://www.rfc-editor.org/rfc/rfc9110.html#section-13.2) 规定何时求值。
-
-[^precondition]: [RFC 6585 §3](https://www.rfc-editor.org/rfc/rfc6585.html#section-3)定义服务端要求条件请求时的 `428` 响应。
-
-[^put]: [RFC 9110 §9.3.4](https://www.rfc-editor.org/rfc/rfc9110.html#section-9.3.4)限定成功 `PUT` 响应返回校验器所需的条件。
-
-
-[^pact]: [How Pact works](https://docs.pact.io/getting_started/how_pact_works)说明消费者测试记录交互和提供方回放验证的过程。
+[^oas]: [OpenAPI Specification v3.1.2 §4.4, §4.8.24](https://spec.openapis.org/oas/v3.1.2.html) 定义 `Schema Object` 与 JSON Schema Draft 2020-12 的对齐关系及 `format` 的非校验注解行为；最新主线见 [v3.2.1](https://spec.openapis.org/oas/v3.2.1.html)。
+[^json]: [JSON Schema Validation Draft 2020-12 §7.1–§7.2](https://json-schema.org/draft/2020-12/json-schema-validation) 规定 `format` 默认作为 annotation 且断言默认必须关闭；[JSON Schema Core Draft 2020-12 §10.3.2.3, §11.3](https://json-schema.org/draft/2020-12/json-schema-core) 对比 `additionalProperties` 与 `unevaluatedProperties` 的作用域差异。
+[^problem]: [RFC 9457 §3](https://www.rfc-editor.org/rfc/rfc9457) 定义 `application/problem+json` 媒体类型与标准成员。
+[^if-match]: [RFC 9110 §8.8.3.2, §13.1.1, §15.3.5](https://httpwg.org/specs/rfc9110.html) 定义强弱 `ETag` 比较、`If-Match` 强比较要求与 `204` 元数据头；[§13.2](https://www.rfc-editor.org/rfc/rfc9110.html#section-13.2) 规定前置条件的求值时机；另见 [RFC 5789 §2.1](https://httpwg.org/specs/rfc5789.html)。
+[^precondition]: [RFC 6585 §3](https://www.rfc-editor.org/rfc/rfc6585) 定义服务端强制要求条件头时返回 `428 Precondition Required` 且禁止缓存。
+[^put]: [RFC 9110 §9.3.4](https://httpwg.org/specs/rfc9110.html) 规定 `PUT` 成功响应携带强 `ETag` 须满足原样存储表示的前提。
+[^pact]: [How Pact works](https://docs.pact.io/getting_started/how_pact_works) 与 [Pact Blog](https://docs.pact.io/blog) 说明消费者驱动契约测试（CDC）与双向契约测试（BDCT）防止 Mock 漂移的机制。
+[^oasdiff]: [oasdiff Breaking Changes](https://github.com/oasdiff/oasdiff/blob/main/docs/BREAKING-CHANGES.md) 列出 CI 中自动拦截 OpenAPI 破坏性变更的检查项。

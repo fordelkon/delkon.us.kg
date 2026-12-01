@@ -1,60 +1,326 @@
 ---
 title: "API 工程（七）：超时预算、幂等重试与限流过载保护"
-description: "模拟订单已提交但响应丢失，让两个重试同时携带原幂等键，检查订单行数、结果重放和请求冲突，再用本地配额验证哪些重试不应发出。"
+description: "从下单超时出发，用幂等键和 SQLite 并发实验验证何时可以重发，说明限流、随机退避与重试预算。"
 publishDate: "2027-01-07T12:00:00+08:00"
 tags: ["api", "concurrency"]
 ---
 
-收银台提交一张订单，等了两秒，只看到「请求超时」。店员想再按一次确认。如果刚才是请求没送到，重发能帮他建单；如果是服务端已经建单、回程没送到，重发就可能多建一单。客户端的屏幕完全一样，服务端却处在两个不同的状态。要不要重试，不能看屏幕猜。
+收银台提交订单，等了两秒只看到「请求超时」。订单可能还没送达，也可能已经写入，只是响应没有回来。若店员再按一次确认，怎样让服务端认出这是同一笔购买？超时本身无法回答服务端是否已经执行[^ddia]。
 
-## 超时后的未知结果
+让两次请求携带同一个幂等键，可以在服务端关联这笔购买。还要限制什么时候重发、最多重发多少次，以免一次故障触发更多请求。
 
-```mermaid title="第一次创建已提交，调用方却没拿到编号" description="创建和去重记录一起提交，第一次响应没有到达。调用方带同一个键再次提交，服务从记录中取出原编号，不再创建。"
+## 三层写安全防护：ETag、数据库约束与幂等键
+
+两名客服同时改备注，同一收银台重复建单，两次独立操作撞到数据库约束。这三类冲突发生的位置不同。
+
+| 防护层 | 核心机制 | 解决的故障模式 | 冲突状态码 | 所属篇章 |
+| :--- | :--- | :--- | :--- | :--- |
+| HTTP 条件写 | `ETag` + `If-Match`（乐观并发控制） | 两名客服同时编辑同一备注导致丢失更新（覆盖他人改动） | `412` / `428` | [第二篇](/posts/api-engineering/contracts-schema-openapi/#条件写把版本号带到原子更新点) |
+| 幂等键去重 | `Idempotency-Key` + 请求指纹 + 在途锁 | 同一客户端因超时/断线重试非幂等 `POST` 导致重复建单 | `400` / `422` / `409` | 本篇 |
+| 存储层不变量 | 关系数据库 `UNIQUE` 约束、行锁 / `SERIALIZABLE` 事务 | 进程并发竞争、重试穿透缓存或应用层竞态下的最终数据底线 | 内部映射为 `409` / 重放 | 本篇与[第一篇](/posts/api-engineering/boundaries-design-principles/) |
+
+`ETag` 让备注更新带上读到的版本。幂等键让收银台在重试时重用同一笔建单意图。数据库约束承担最终的并发裁决，订单与完成记录可以在同一个本地事务提交。
+
+## `Idempotency-Key` 契约与 IETF 草案 §2.7 状态码分层
+
+首次提交前，收银台为这笔购买生成一个随机**幂等键**（idempotency key），例如 UUID。网络超时后重试沿用原键，顾客确认新买一单时才用新键。
+
+IETF HTTPAPI 的第 09 版草案用 RFC 9651 的结构化字符串表示 `Idempotency-Key`。在请求头中，UUID 的值因此要加双引号。下面采用草案 §2.7 的错误分层[^idemp-draft]。
+
+| 服务端观测到的场景 | 规范状态码 | 契约行为与客户端下一步 |
+| :--- | :--- | :--- |
+| 要求幂等的端点缺失 `Idempotency-Key` 或格式非法 | `400 Bad Request` | 拒绝执行，返回 `application/problem+json` 指向文档[^idemp-draft] |
+| 同一键被复用于不同业务载荷（指纹不匹配） | `422 Unprocessable Content` | 拒绝执行，绝不覆盖原订单；客户端修正意图前不得直接重试[^idemp-draft] |
+| 同一键的前序请求仍在并发处理中（在途锁占用） | `409 Conflict` | 唯一无需修改请求即可退避后直接重试的错误[^idemp-draft] |
+| 同一键、相同指纹、前序请求已完成 | 重放原响应（如 `201`） | 直接返回持久化结果，不重复建单也不二次扣减创建配额 |
+
+### 唯一作用域与指纹计算
+
+幂等表的唯一作用域至少包括租户、操作和键。这样同一个租户把相同键交给 `POST /orders` 与 `POST /exports` 时，两个入口不会共享建单结果。租户内用户彼此隔离时，还应加入操作者 ID。不论是否命中重放，每次请求都要先经过[认证与访问控制](/posts/api-engineering/authentication-authorization-sessions/#访问控制三元组bolabflabopla-与游标鉴权闭环)。
+
+对校验并规范化后的业务字段计算**请求指纹**（request fingerprint），例如商品、数量和币种。JSON 空白或追踪头变化时，购买意图仍然相同。
+
+接口也要写清幂等键保留多久，客户端自动重试窗口应短于保留期。以 Stripe 为例，API v1 至少保留键 24 小时，API v2 的重放窗口为 30 天[^stripe-idemp]。
+
+## 并发在途锁与 Stripe 原子恢复点
+
+```mermaid title="幂等键的并发在途锁与完成重放时序" description="请求 1 先提交占位记录，释放数据库事务后执行业务逻辑。此时请求 2 查到同键仍在处理中，收到 409。请求 1 提交订单与完成记录后，重试会得到原来的 201。"
 sequenceDiagram
- participant C as 收银台
+ participant T1 as 首次请求 (线程 1)
+ participant T2 as 并发重试 (线程 2)
  participant S as 订单服务
- participant D as 数据库
- C->>S: 创建订单，键 K，数量 2
- S->>D: 一起提交订单 1 和 K 的成功结果
- D-->>S: 提交成功
- Note over C,S: 首次响应未送达，收银台超时
- C->>S: 重试，仍为 K 和数量 2
- S->>D: 查询 K 的结果
- S-->>C: 201，仍指向订单 1
+ participant D as 数据库 (UNIQUE tenant,op,key)
+ T1->>S: POST /orders, Key=K, qty=2
+ T2->>S: POST /orders, Key=K, qty=2 (并发到达)
+ S->>D: 事务 1：插入 in_flight 占位后提交
+ D-->>S: 线程 1 占位成功
+ S->>D: 事务 2：查找同一幂等键
+ D-->>S: 查得状态为 in_flight
+ S-->>T2: 409 Conflict (稍后重试)
+ S->>D: 后续事务：写订单并将状态改为 completed
+ S-->>T1: 201 Created (/orders/ord_1001)
+ T2->>S: 退避后重试: Key=K, qty=2
+ S->>D: 查得 completed 且指纹一致
+ S-->>T2: 201 Created (/orders/ord_1001) (直接重放)
 ```
 
-**超时**（timeout）说明调用方停止等待，不说明对端回滚。[HTTP 方法的幂等性](/posts/api-engineering/boundaries-design-principles/#请求方法语义与状态码契约)比较的是重复请求的预期效果；`POST` 本身不提供这种保证。不了解目标操作是否幂等、又不能确定第一次没有生效时，不应自动重试非幂等请求[^http]。这里让订单 API 额外提供一种约定，把「同一次购买」与「又买了同样商品」区分开来。
+只在本地数据库建单时，可以在一个事务里同时提交订单与完成记录。如果还要调用支付网关，回滚本地事务也撤销不了对方已经完成的扣款。外部操作需要自己的标识和对账流程，可靠发出记录可参考[事务发件箱](/posts/database-internals/denormalization-query-oriented-modeling/#双写原子性陷阱与事务发件箱)。
 
-## 幂等键的作用域和请求语义
+Brandur Leach 介绍的 Stripe 风格设计用**原子恢复点**（atomic recovery point）记录哪些步骤已经提交[^brandur-idemp]。
 
-在第一次发送**之前**，收银台为购买意图生成随机的**幂等键**（idempotency key）。断线恢复、代理转发和同一次点击的重试都沿用它；顾客明确又买一份，才生成新键。只按请求内容去重会吞掉第二笔合法生意，只在收到响应后才记录键则无法恢复第一次超时。IETF 有关于 `Idempotency-Key` 字段的草案；以下保留期、状态码与重放策略是本服务自己的契约，不把草案当成已经统一实施的 RFC[^key]。
+1. 把本地写入拆成串行化事务。每次事务和该阶段的 `recovery_point` 一起提交，依次记录订单已创建、扣款已确认、请求已结束。
+2. 在两个事务之间调用支付网关，避免持有数据库锁等待网络。每次尝试同一笔扣款时向支付网关使用同一个幂等键。支付成功后，在本地事务写入 `charge_id` 并推进恢复点。
+3. 请求中断后，从最近一次已提交的恢复点继续。若支付已经成功、本地却尚未记录，依赖支付侧的幂等契约找回原结果。进程崩溃可能来不及释放占位，后台任务应按租约和恢复点接管，并在保留期结束后清理记录[^brandur-idemp]。
 
-本例只处理「创建某个租户的订单」，键的唯一范围是 `(已认证租户, 创建订单操作, K)`；若同一租户里的调用者不共享订单可见性，还要把调用者或业务账户纳入作用域。无论是否重放，都先执行[当前访问检查](/posts/api-engineering/authentication-authorization-sessions/#对象级访问控制)。键不是凭证，更不能用别人的键换取已保存的响应。请求签名来自**校验并归一化后的业务输入**：固定商品只比较整数数量，真实订单还应比较币种、商品、折扣选择等所有会改变效果的值，不拿 JSON 空格或请求追踪编号做比较。
+## 限流算法、退避抖动与过载保护
 
-| 服务看到的状态 | 本例的决定 |
-| --- | --- |
-| 新键且有配额 | 创建，保存成功结果并返回 `201` 和订单位置 |
-| 相同键、相同输入，已完成 | 返回原结果，不扣第二次创建配额 |
-| 相同键、不同但各自合法的输入 | `409`，不改订单；调用方应核对意图，不应换新键盲试 |
-| 首次事务仍在执行 | 在有限时间内等它结束，随后按上述规则判断；不能无限占住连接 |
+幂等键避免重复建单，但重发请求仍要经过网络、鉴权和查询。大量调用方同时重发，恢复中的服务仍可能过载。
 
-不能永久保存所有键。比如契约规定至少保留 24 小时，客户端的自动重试窗口就必须短于它。超出窗口后，先按稳定业务编号查询或转人工对账；拿过期键当作有效凭证再发一次不能保证不重复。
+### 四种主流限流算法矩阵
 
-### 原子登记、提交与结果复用
+| 算法 | 核心状态与机制 | 突发流量特征 | 工程权衡 |
+| :--- | :--- | :--- | :--- |
+| **固定窗口**（fixed window） | 按时间段计数，例如每分钟 100 次 | 若前后两分钟都在交界处用完配额，短时间内可收到 200 次 | 易实现，后端要考虑窗口边界的突发[^gcra] |
+| **滑动窗口**（sliding window） | 记录请求时间，或按相邻窗口加权估算 | 降低固定窗口边界的突发 | 日志空间随窗口内请求数增长。加权计数精度较低，只需 $O(1)$ 空间 |
+| **令牌桶**（token bucket） | 按固定速率补充令牌，桶容量限制同时可用的令牌数 | 可消耗已有令牌完成短时突发 | 桶容量与补充速率分别控制突发和长期流量 |
+| **通用信元速率算法**（GCRA） | 每个键记录理论到达时间 TAT | 按速率和突发额度判断能否放行 | 每键只存一个时间戳；可在同一个限流节点读取时钟[^gcra] |
 
-如果先查「这个键有没有出现过」，再无条件插单，两个并发请求都可能读到「没有」。另一个错误是先提交订单、再写去重记录：两者之间一旦中断，就没证据判断要不要补单。这里把订单和去重记录合并为一行：唯一约束保护租户与键，事务同时固定订单编号、原输入和回复所需的信息。服务器若在事务提交前退出，这一行不可见；若在提交后、发回复前退出，则能用这行重建同一个 `201`、`Location` 和编号。这种做法适合本例不可变的创建回执，不能用今天的订单状态冒充昨天的创建响应。
+GCRA 用理论到达时间 $A$ 表示前序放行请求已占用的时间。令 $T$ 为相邻请求的间隔，单位为秒，$b\ge 1$ 为允许同时通过的最大请求数。突发容忍时间为 $\tau=(b-1)T$。请求在时刻 $t$ 到达，若 $t\ge A-\tau$，就放行并更新理论到达时间。
 
-下面的事务只管本地数据库。若在事务里调用外部收款，再遇到本地回滚，对方并不会陪着回滚。那时需要给外部效果单独的操作标识、[事务性 Outbox 与对账流程](/posts/database-internals/denormalization-query-oriented-modeling/#cqrsoutbox-与变更日志投影)；不能把数据库的一条唯一约束说成整个链路「恰好执行一次」。
+$$
+A_{\mathrm{new}} = \max(t,A)+T
+$$
 
-## 限流、配额和过载响应
+若请求早于允许时刻，就保留 $A$ 并返回所需等待时间 $A-\tau-t$。固定窗口换段时可以重新用满额度，GCRA 的这条规则则持续计入前一批请求[^gcra]。
 
-连续三层各把一次请求扩展为三次尝试，最坏可把一次业务调用放大成 27 次底层尝试。让一个知道业务语义的层负责重试，限制**总尝试次数和端到端截止时间**。每次拨号、等响应和退避都要扣同一份预算；指数退避加随机抖动能摊开一群同时醒来的客户端，但不能让已经到期的请求重新拥有时间[^retry]。
+### 标准化限流响应头：`RateLimit` 草案与 `Retry-After`
 
-`429 Too Many Requests` 对应某个调用方触及速率或配额边界；`503 Service Unavailable` 则适合服务暂时不可用，例如有界工作队列已满。两者都可给 `Retry-After` 建议等待时间（秒数或 HTTP 日期），并不承诺届时一定成功[^quota][^after]。入口先限制报文大小、键长度、认证主体的请求速率和并发量；服务再校验数量范围，用参数绑定访问存储。别把业务计费配额和入口保护混成一个：重放成功结果不该再计一次新订单，却仍然消耗入口和数据库资源。业务限额挡不住大量重复查询占满线程[^overload]。
+超出客户端配额可返回 `429 Too Many Requests`，后端过载可返回 `503 Service Unavailable`。`Retry-After` 可以用整数秒或 HTTP 日期告诉客户端何时再试[^quota]。
 
-## 本地响应丢失和并发重试实验
+下面的响应采用 IETF `RateLimit` 草案第 12 版。`RateLimit-Policy` 声明配额，`RateLimit` 表示当前可用额度。草案还定义了 `RateLimit-Partition` 来声明配额的分区维度[^ratelimit-draft]。
 
-用 Python 3 标准库和一个临时 SQLite 文件，每个调用建立独立连接。`BEGIN IMMEDIATE` 在读取幂等键之前就申请写事务，连接配置了 1 秒忙等待超时；如果等不到锁，示例不把异常冒充 `429`，生产适配层应退回暂不可用并给出重试策略。两组客户端都同时起跑：第一组重放已经提交的订单，第二组在新窗口竞争此前未使用的键。这里的 `now` 是测试时钟，租户每 10 秒窗口最多创建一单；它不是订单保留期，上一窗口的成功回执仍可重放[^sqlite]。
+```http
+HTTP/1.1 429 Too Many Requests
+Retry-After: 12
+RateLimit-Policy: "orders-write";q=100;w=60
+RateLimit: "orders-write";a=0;w=12
+```
+
+:::note[草案演进与头优先级]
+第 12 版用 `a` 表示可用额度，`w` 表示有效窗口秒数。同时收到 `Retry-After` 与 `RateLimit` 时，客户端应优先遵从 `Retry-After`[^ratelimit-draft]。
+:::
+
+### 指数退避 + Full Jitter、重试预算与分层降载
+
+**全抖动指数退避**（Full Jitter）把同一波失败的客户端分散到不同时间。设 $B$ 为初始退避时间，$C$ 为上限，$k$ 为从零开始的重试序号。在区间 $[0,W_k]$ 内均匀抽取等待时间。AWS 的模拟比较了这种做法与无抖动退避的请求量[^jitter]。
+
+$$
+W_k = \min(C, B \cdot 2^k)
+$$
+
+**重试预算**（retry budget）限制一段时间内重发的请求。若三层服务各重试 3 次，每层共有 4 次尝试，最下游最多收到 $4^3=64$ 次调用。可以只在一层重试，并同时给单次调用设置尝试上限。按原始请求量设置 10% 的重试额度时，同一计量窗口的总发送量不超过原始请求量的 1.1 倍[^sre]。
+
+过载时可以按请求关键度**降载**（load shedding），优先舍弃批量导出和推荐刷新，为结账与支付回调保留容量。Google SRE 的做法是把关键度随 RPC 传递，客户端也按近期接受比例实施本地限流[^sre]。
+
+## 实验：真并发在途锁竞态、指纹冲突与退避预算（Python 3.9+）
+
+本例使用 Python 3.9 及以上版本的标准库。两个线程在 `Barrier` 集合，使用同一个键向 SQLite 建单。第一个线程提交 `in_flight` 后暂停，给第二个线程留出查到占位的时间。
+
+1. 占位仍在时，同键同请求得到 `409`。
+2. 订单提交后，同键同请求重放原 `201`。另一操作使用同一个键时，拥有自己的作用域。
+3. 同键改数量会触发 `422`，缺失键会触发 `400`。
+4. 剩余时间不足以等待 `Retry-After` 时，停止重试。脚本也比较固定窗口和 GCRA 在窗口交界处放行的请求数。
+
+保存为 `idempotency_race_lab.py`，运行 `python3 idempotency_race_lab.py`。
+
+```python title="idempotency_race_lab.py"
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from threading import Barrier
+import hashlib
+import json
+import random
+import sqlite3
+import time
+
+
+def payload_fingerprint(sku: str, qty: int) -> str:
+    canonical = json.dumps({"sku": sku, "qty": qty}, sort_keys=True).encode("utf-8")
+    return hashlib.sha256(canonical).hexdigest()
+
+
+def create_order(db_path: Path, tenant: str, op: str, key: str, sku: str, qty: int, work_delay: float = 0.0):
+    # IETF draft §2.7: missing/malformed Idempotency-Key -> 400
+    if not isinstance(key, str) or not (1 <= len(key) <= 64):
+        return 400, None
+    if not (sku == "KB-01" and type(qty) is int and 1 <= qty <= 99):
+        return 422, None
+
+    fp = payload_fingerprint(sku, qty)
+
+    # Phase 1: Atomically claim the in-flight lock under UNIQUE(tenant, op, idempotency_key)
+    with closing(sqlite3.connect(db_path, timeout=5)) as db:
+        db.execute("BEGIN IMMEDIATE")
+        row = db.execute(
+            "SELECT status, fingerprint, order_id FROM idempotency_keys "
+            "WHERE tenant = ? AND op = ? AND idempotency_key = ?",
+            (tenant, op, key),
+        ).fetchone()
+        if row:
+            status, saved_fp, order_id = row
+            db.rollback()
+            if saved_fp != fp:
+                return 422, None  # IETF draft §2.7: fingerprint mismatch -> 422
+            if status == "in_flight":
+                return 409, None  # IETF draft §2.7: concurrent in-flight -> 409
+            return 201, f"/orders/{order_id}"
+        db.execute(
+            "INSERT INTO idempotency_keys(tenant, op, idempotency_key, status, fingerprint) "
+            "VALUES (?, ?, ?, 'in_flight', ?)",
+            (tenant, op, key, fp),
+        )
+        db.commit()
+
+    # Phase 2: Simulated external call outside DB lock so concurrent arrival hits 409
+    if work_delay > 0:
+        time.sleep(work_delay)
+
+    # Phase 3: Atomically persist order and mark recovery point completed
+    with closing(sqlite3.connect(db_path, timeout=5)) as db:
+        db.execute("BEGIN IMMEDIATE")
+        seq = db.execute("SELECT COUNT(*) FROM orders").fetchone()[0] + 1001
+        order_id = f"ord_{seq}"
+        db.execute(
+            "INSERT INTO orders(public_id, tenant, sku, qty, total_cents) VALUES (?, ?, ?, ?, ?)",
+            (order_id, tenant, sku, qty, qty * 29900),
+        )
+        db.execute(
+            "UPDATE idempotency_keys SET status = 'completed', order_id = ? "
+            "WHERE tenant = ? AND op = ? AND idempotency_key = ?",
+            (order_id, tenant, op, key),
+        )
+        db.commit()
+    return 201, f"/orders/{order_id}"
+
+
+def full_jitter_attempts(deadline_s: float, retry_after_s: float, base_s: float = 0.5, cap_s: float = 8.0, max_attempts: int = 3) -> int:
+    rng = random.Random(42)
+    elapsed, sent = 0.0, 0
+    while sent < max_attempts and elapsed < deadline_s:
+        sent += 1
+        elapsed += 0.5  # One failed attempt duration
+        backoff = rng.uniform(0.0, min(cap_s, base_s * (2 ** (sent - 1))))
+        wait = max(retry_after_s, backoff)
+        if elapsed + wait >= deadline_s:
+            break
+        elapsed += wait
+    return sent
+
+
+with TemporaryDirectory() as tmp:
+    path = Path(tmp) / "orders.db"
+    with closing(sqlite3.connect(path)) as db:
+        db.executescript(
+            """
+            CREATE TABLE orders (
+                public_id TEXT PRIMARY KEY,
+                tenant TEXT NOT NULL,
+                sku TEXT NOT NULL,
+                qty INTEGER NOT NULL,
+                total_cents INTEGER NOT NULL
+            );
+            CREATE TABLE idempotency_keys (
+                tenant TEXT NOT NULL,
+                op TEXT NOT NULL,
+                idempotency_key TEXT NOT NULL,
+                status TEXT NOT NULL,
+                fingerprint TEXT NOT NULL,
+                order_id TEXT,
+                UNIQUE(tenant, op, idempotency_key)
+            );
+            """
+        )
+
+    # 1. True concurrent in-flight race: one thread wins & works, the other gets 409 immediately
+    gate = Barrier(2)
+
+    def racer(_):
+        gate.wait()
+        return create_order(path, "shop_A", "POST:/orders", "idem-001", "KB-01", 2, work_delay=0.15)
+
+    with ThreadPoolExecutor(2) as pool:
+        race_results = sorted(pool.map(racer, range(2)), key=lambda x: x[0])
+
+    assert race_results == [(201, "/orders/ord_1001"), (409, None)]
+
+    # 2. Post-commit replay returns the original 201 without creating a second order
+    replay = create_order(path, "shop_A", "POST:/orders", "idem-001", "KB-01", 2)
+    # 3. Same key with different payload -> 422; missing key -> 400
+    mismatch = create_order(path, "shop_A", "POST:/orders", "idem-001", "KB-01", 3)
+    bad_key = create_order(path, "shop_A", "POST:/orders", "", "KB-01", 2)
+    # 4. Same key on a DIFFERENT operation does not collide thanks to UNIQUE(tenant, op, key)
+    other_op = create_order(path, "shop_A", "POST:/exports", "idem-001", "KB-01", 2)
+
+    with closing(sqlite3.connect(path)) as db:
+        rows = db.execute("SELECT public_id, qty, total_cents FROM orders ORDER BY public_id").fetchall()
+
+    assert replay == (201, "/orders/ord_1001")
+    assert mismatch == (422, None)
+    assert bad_key == (400, None)
+    assert other_op == (201, "/orders/ord_1002")
+    assert rows == [("ord_1001", 2, 59800), ("ord_1002", 2, 59800)]
+
+    print("concurrent race:", race_results)
+    print("replay:", replay, "mismatch:", mismatch[0], "bad_key:", bad_key[0])
+    print("retry budget attempts (deadline=0, 2, 20):",
+          full_jitter_attempts(0, 5), full_jitter_attempts(2, 5), full_jitter_attempts(20, 1))
+
+    # 5. Fixed Window 2x boundary burst vs GCRA (limit: 5 req / 10s, emission T=2s, burst tau=8s)
+    def fixed_window_burst(timestamps, limit=5, window=10.0):
+        counts = {}
+        allowed = 0
+        for ts in timestamps:
+            bucket = int(ts // window)
+            if counts.get(bucket, 0) < limit:
+                counts[bucket] = counts.get(bucket, 0) + 1
+                allowed += 1
+        return allowed
+
+    def gcra_burst(timestamps, period=2.0, burst=5):
+        tat, tau, allowed = 0.0, (burst - 1) * period, 0
+        for ts in timestamps:
+            if ts >= tat - tau:
+                tat = max(ts, tat) + period
+                allowed += 1
+        return allowed
+
+    # 5 requests at t=9.9s + 5 requests at t=10.1s (10 requests in 0.2 seconds!)
+    spike = [9.9] * 5 + [10.1] * 5
+    fw_ok, gcra_ok = fixed_window_burst(spike), gcra_burst(spike)
+    assert fw_ok == 10 and gcra_ok == 5
+    print(f"0.2s boundary spike (10 reqs): fixed_window_allowed={fw_ok} gcra_allowed={gcra_ok}")
+```
+
+实测输出如下：
+
+```text
+concurrent race: [(201, '/orders/ord_1001'), (409, None)]
+replay: (201, '/orders/ord_1001') mismatch: 422 bad_key: 400
+retry budget attempts (deadline=0, 2, 20): 0 1 3
+0.2s boundary spike (10 reqs): fixed_window_allowed=10 gcra_allowed=5
+```
+
+第一个线程占位后，另一个收到 `409`。提交完成后，同一个键可以重放 `ord_1001`，但改了数量会得到 `422`。如果端到端预算只有 2 秒，而服务端要求等 5 秒，第一次失败后就没有时间再试。
+
+最后一行把 10 个请求集中在固定窗口边界前后。固定窗口放过了全部请求，GCRA 只放行配置允许的 5 个。
+
+<span id="本地响应丢失和并发重试实验"></span>
+
+### 对照实验：在同一事务中登记和提交
+
+上面的实验先提交在途占位，所以并发请求可能收到 `409`。下面用 SQLite 的 `BEGIN IMMEDIATE` 让本地写入串行。第一个调用提交后故意丢弃回执，两次重试查到同一笔订单。再换新键让两个请求同时起跑，最终查询核对每个键只落了一笔订单。保存为 `orders_atomic.py`，用 Python 3 运行。
 
 ```python
 from concurrent.futures import ThreadPoolExecutor
@@ -123,33 +389,24 @@ fresh key [(201, '/orders/2'), (201, '/orders/2')] rows [(1, 2), (2, 2)]
 conflict 409 quota 429 Retry-After 7
 ```
 
-事务在 `with` 块正常退出时提交，之后才在调用侧故意丢弃回执。这和「第一次根本没有调用」是两个不同测试。旧键返回订单 1；两个调用者首次提交新键时也得到相同的订单 2。屏障只使两者同时起跑，具体谁先拿到写锁由 SQLite 调度。最终查询验证每个意图只落了一行；两个相同的响应本身不足以证明这一点。
+数据库编号是这个独立实验的内部值。等待写锁超过一秒会由 SQLite 抛出异常，配额拒绝则由实验显式返回 `429`。
 
-回到时刻 3 的配额拒绝，当时服务建议至少等 7 秒；如果用户只给了总共 2 秒，现在应做的事是**不发下一次请求**。下面用逻辑时钟检查这个决定。已知本例每次尝试耗时 1 秒，真实实现则用单调时钟读取已花费的时间，把剩余预算传给底层调用。`wait` 已取本地抖动退避和服务端建议的较大值。
+## 总结
 
-```python
-def attempts(deadline, wait, cap=3):
-    now, sent = 0, 0
-    while sent < cap and now < deadline:
-        sent += 1
-        now += 1  # One unsuccessful attempt.
-        if now + wait >= deadline:
-            break
-        now += wait
-    return sent
+收银台超时后可以用同一个幂等键再问服务端。服务端根据记录判断需要继续执行、请调用方稍后重试，还是直接返回原订单。客户端还要尊重剩余截止时间和服务端的等待要求。[API 工程系列导读](/series/api-engineering/)列出了订单资源、契约、查询和版本演进的相关章节。
 
-assert attempts(0, 7) == 0
-assert attempts(2, 7) == 1
-assert attempts(30, 2) == 3
-print("sent:", attempts(0, 7), attempts(2, 7), attempts(30, 2))
-```
+## 延伸阅读
 
-输出是 `sent: 0 1 3`。第一种连首次尝试都没发，第二种在配额窗口重开前就会超时，第三种还有时间却已用完次数。订单行上的键回答的是「再收到同一次购买能否安全处理」，预算回答的则是「此刻是否还应让它到达服务」；只有这两个问题都答得出来，收银台上的重试按钮才有确定的含义。
+- Martin Kleppmann，《*Designing Data-Intensive Applications*》（第 1 版第 8–9 章；2026 年第 2 版顺延为第 9–10 章）——分布式系统中的部分失败、无界延迟与共识边界。
+- Brandur Leach，[*Implementing Stripe-like Idempotency Keys in Postgres*](https://brandur.org/idempotency-keys) 与 [*Rate Limiting, Cells, and GCRA*](https://brandur.org/rate-limiting)——原子恢复点与 GCRA 算法的经典工程拆解。
+- Google SRE Book，[Chapter 21: Handling Overload](https://sre.google/sre-book/handling-overload/) 与 [Chapter 22: Addressing Cascading Failures](https://sre.google/sre-book/addressing-cascading-failures/)——重试预算、客户端自适应限流与 Criticality 分级降载。
 
-[^http]: [RFC 9110 §9.2.2](https://www.rfc-editor.org/rfc/rfc9110.html#section-9.2.2) 定义幂等方法与重试非幂等请求的限制。
-[^key]: [IETF Idempotency-Key HTTP Header Field 草案及状态](https://datatracker.ietf.org/doc/draft-ietf-httpapi-idempotency-key-header/) 讨论键、请求指纹和服务端保留策略。
-[^retry]: [AWS Builders’ Library：Timeouts, retries, and backoff with jitter](https://aws.amazon.com/builders-library/timeouts-retries-and-backoff-with-jitter/) 讨论超时选择、重试放大和带抖动的退避。
-[^quota]: [RFC 6585 §4](https://www.rfc-editor.org/rfc/rfc6585.html#section-4) 定义 429；[RFC 9110 §15.6.4](https://www.rfc-editor.org/rfc/rfc9110.html#section-15.6.4) 定义 503。
-[^after]: [RFC 9110 §10.2.3](https://www.rfc-editor.org/rfc/rfc9110.html#section-10.2.3) 给出 Retry-After 的两种表示。
-[^overload]: [Google SRE：Handling Overload](https://sre.google/sre-book/handling-overload/) 解释按容量拒绝工作、限制重试与避免过载扩散。
-[^sqlite]: [SQLite Transactions](https://www.sqlite.org/lang_transaction.html) 说明 `BEGIN IMMEDIATE` 和写事务竞争时的行为。
+[^ddia]: Martin Kleppmann，[*Designing Data-Intensive Applications* Ch. 8–9](https://www.oreilly.com/library/view/designing-data-intensive-applications/9781491903063/ch08.html)（[第 2 版 Ch. 9](https://www.oreilly.com/library/view/designing-data-intensive-applications/9781098119058/ch09.html)）阐明异步网络中超时无法判定服务端是否已执行。
+[^idemp-draft]: [`draft-ietf-httpapi-idempotency-key-header-09`](https://datatracker.ietf.org/doc/draft-ietf-httpapi-idempotency-key-header/)（2026-11-21，Active Internet-Draft）§2.1 定义 RFC 9651 String 语法，§2.7 规定缺失/非法返回 `400`、指纹不匹配返回 `422`、并发在途返回 `409`。
+[^stripe-idemp]: [Stripe API: Idempotent Requests](https://docs.stripe.com/api/idempotent_requests) 与 [Stripe API v2 Overview](https://docs.stripe.com/api-v2-overview) 对比 API v1（24 小时保留）与 API v2（30 天保留、支持 `DELETE` 与失败续跑）。
+[^brandur-idemp]: Brandur Leach，[*Implementing Stripe-like Idempotency Keys in Postgres*](https://brandur.org/idempotency-keys) 详解原子阶段、`recovery_point` 状态机、外部状态变更边界与后台 `enqueuer`/`completer`/`reaper`。
+[^gcra]: Brandur Leach，[*Rate Limiting, Cells, and GCRA*](https://brandur.org/rate-limiting) 对比固定窗口突发脉冲、传统漏桶与仅需单一 TAT 时间戳的 GCRA 算法。
+[^quota]: [RFC 6585 §4](https://www.rfc-editor.org/info/rfc6585/) 定义 `429 Too Many Requests`（禁止缓存）；[RFC 9110 §10.2.3, §15.6.4](https://httpwg.org/specs/rfc9110.html) 定义 `Retry-After` 与 `503 Service Unavailable`。
+[^ratelimit-draft]: [`draft-ietf-httpapi-ratelimit-headers-12`](https://datatracker.ietf.org/doc/draft-ietf-httpapi-ratelimit-headers/)（2026-11-20，Active Internet-Draft）定义 `RateLimit-Policy`、`RateLimit`（`a=`/`w=` 参数）与 `RateLimit-Partition`，§5/§7 规定 `Retry-After` 优先。
+[^jitter]: Marc Brooker，[AWS Architecture Blog: *Exponential Backoff and Jitter*](https://aws.amazon.com/blogs/architecture/exponential-backoff-and-jitter/) 对比 No/Full/Equal/Decorrelated Jitter 的数学公式与负载仿真结果。
+[^sre]: Google SRE Book，[*Handling Overload* (Ch. 21)](https://sre.google/sre-book/handling-overload/) 与 [*Addressing Cascading Failures* (Ch. 22)](https://sre.google/sre-book/addressing-cascading-failures/) 给出 10% 重试预算、64 倍级联放大算例、客户端自适应限流与 Criticality 四级降载。

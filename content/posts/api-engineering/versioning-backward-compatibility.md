@@ -1,119 +1,213 @@
 ---
 title: "API 工程（六）：版本演进、向后兼容与下线治理"
-description: "把订单金额从分改成元，两份整数响应都能通过类型检查，旧收银台却会少收一百倍。用新旧客户端矩阵验证字段、枚举和金额含义，再决定什么时候可以停掉旧接口。"
+description: "从收银台把 49 元打印成 49 分的故障出发，区分三层兼容性，并用版本门控与 HTTP 弃用信号迁移接口。"
 publishDate: "2027-01-06T12:00:00+08:00"
 tags: ["api"]
 ---
 
-一张订单应收 49 元。旧接口返回 `{"total":4900,"state":"paid"}`，`total` 的单位一直是分。新接口换算好再返回 `49`，还叫 `total`，类型也仍是整数。服务器的 JSON 校验全绿，旧收银台却把 49 分印在了小票上。哪一项承诺被改了？如果今晚回滚服务端，刚升级过的收银台又会读到什么？
+订单 `ord_1001` 应收 49 元。旧收银台把 `total_cents: 4900` 当作 4,900 分。服务端重构后，同一个字段变成了 `49`。它仍是整数，Schema 检查能通过，旧收银台却把 49 分印在小票上。
 
-## 界定新旧客户端与服务端组合
+滚动升级时，新旧客户端和服务端会同时运行。除了检查消息能否解码，还要核对各版本是否对金额有相同的解释。回滚也要过这一关。
 
-谈**向后兼容**（backward compatibility），要先说清方向：这里指新服务端仍能服务已部署的旧客户端。滚动发布期间还有相反方向，新客户端也可能碰到旧实例；只有等所有实例升级完再启用新能力，才可以不让这对组合承载新功能[^aip]。
+## 兼容性的两个方向与三层模型（Google AIP-180）
 
-| | 旧服务端：只返回整数分 | 过渡服务端：保留整数分，另有新版表述 |
-| --- | --- | --- |
-| 旧收银台 | 基线：同一订单显示 49 元 | 继续请求旧版，应该仍显示 49 元 |
-| 新收银台 | 能否回退到整数分？不能就暂不放量 | 显式选新版，读到金额与币种，显示 49 元 |
+**向后兼容**（backward compatibility）要求新代码能处理旧数据或旧请求。**向前兼容**（forward compatibility）要求旧代码能处理新代码产生的数据或响应[^ddia]。假设服务端先升级，它的请求解析要兼容旧客户端，返回的响应也要能被旧客户端正确解释。
 
-矩阵里的「通过」不是 HTTP 返回 `200`。判据是两台收银台对同一张订单开出相同金额的小票。先在已部署的旧程序上保存这样的测试，再用候选响应运行一次；只重新生成客户端，会丢掉真正需要保护的读法。这是[契约测试与行为测试](/posts/api-engineering/contracts-schema-openapi/#用-openapi-描述可观察行为)需要互相补充的地方。
+Google AIP-180 从线格式、源码和语义三个层面检查兼容性。同一变更可能通过其中一项，却破坏另一项[^aip180]。
 
-## 结构、语义与生成代码兼容性
+| 兼容层级 | 核心定义 | 常见「看似安全实则破坏」的反例 |
+| :--- | :--- | :--- |
+| **线级兼容**（wire compatibility） | 旧客户端与新服务端能无错完成序列化与反序列化 | 把 `int32` 改成 `int64` 在 Protobuf 二进制线级兼容，却破坏下一层的源码兼容[^aip180] |
+| **源码兼容**（source compatibility） | 针对旧版契约编写的业务代码升级 SDK 后仍能编译运行 | 仅重命名 Protobuf 字段、跨 `.proto` 移动消息、或把已有字段移入/移出 `oneof`（破坏 Go/Java 生成代码签名）[^aip180] |
+| **语义兼容**（semantic compatibility） | 旧客户端调用新服务后仍得到合理预期的业务行为 | 保持字段类型为整数却把分改成元；把可选字段的默认币种从人民币悄悄改成按商户所在地推断 |
 
-给响应增加 `tracking` 字段，忽略未知字段的旧读取器仍能拆包；禁止未知属性的旧读取器却会报错。在请求方向，给服务端增加一个必填 `currency` 会拒绝过去合法的请求；改成可选也不一定安全，原来缺省表示人民币，现在改成按商户所在地推断，同样的请求可能按另一种货币计价[^aip]。
+### 二进制线格式 vs ProtoJSON 兼容性对照
 
-枚举也有两个问题：`refunded` 在新 Schema 中可以是合法状态，旧程序的穷尽分支却不认识它；能把它呈现为「未知」只证明程序没崩，不能用它决定能否重新扣款。对金额从分变元的改动，哪怕把所有已知字段写死，形状校验也不会报警——它仍在读整数。
+内部服务可能使用[Protobuf 二进制传输](/posts/api-engineering/rpc-grpc-protobuf-http2-contracts/#线格式tagvarintzigzag-与未知字段保留)，网关则向浏览器输出 ProtoJSON。两个入口要各自检查兼容性[^protojson]。
 
-[Protobuf 的字段号](/posts/api-engineering/rpc-grpc-protobuf-http2-contracts/#protobuf-消息与-grpc-服务描述)又引出第三层。保留字段号和类型、仅将 `total_cents` 改名，二进制一般仍可按原编号解码，重新生成代码后原访问器却消失了；JSON 映射也会受字段名影响。要删除字段，可像下面这样在同一消息中保留旧号和旧名，避免以后把旧字节解释成新含义。`reserved` 不是数据转换，也不会替旧客户端补回已删除字段[^proto]。
+| 变更操作 | Protobuf 二进制线格式 | ProtoJSON（JSON Mapping） |
+| :--- | :--- | :--- |
+| 重命名字段 | 字段号和类型保持不变时可解码 | 默认 JSON 键是 `lowerCamelCase`。改名时需要保留原有键名或迁移调用方 |
+| 重命名枚举值 | 整数编号保持不变时可解码 | 默认输出枚举名。可借助 `allow_alias = true` 分阶段迁移 |
+| `int64` 与 `uint64` | 使用 Varint | 输出十进制字符串，例如 `"59800"`。JavaScript 的 `Number` 从 $2^{53}$ 起不能保证区分相邻整数 |
+| 未知字段 | 解析后可保留并重新输出 | 默认解析报错。启用忽略未知字段时，这些字段会丢失 |
 
-```proto
-message Receipt {
-  reserved 3;
-  reserved "legacy_discount";
-  int64 total_cents = 1;
-}
+删除 Protobuf 字段时，务必在同一消息中用 `reserved` 同时封存旧字段号与旧字段名，防止未来复用旧编号导致旧字节被按新含义误读[^proto-update]。
+
+## 宽容读取器与 RFC 9413 的现代边界
+
+传统接口演进常引用 Postel 定律衍生出的**宽容读取器**（Tolerant Reader）：消费方读取响应时应忽略自己不认识的新增字段，以便服务端可以安全地做增量扩展。
+
+RFC 9413 指出，如果实现悄悄接受协议禁止的输入，调用方可能开始依赖这种行为。等多个实现都受影响后，修正错误就会更难[^rfc9413]。
+
+- 读取响应时，允许契约承诺的新增字段。若状态枚举出现未知值，收银台可以显示「状态未知」，并停止据此发起扣款或退款。
+- 写入时拒绝不符合契约的输入。这个原则称为**良性不容忍**（virtuous intolerance）。例如 JSON 无法解码时返回 `400`，内容未通过 Schema 校验时按[第二篇的约定](/posts/api-engineering/contracts-schema-openapi/#json-schema-draft-2020-12-的三个隐蔽陷阱)返回 `422`[^rfc9413]。
+
+## 零停机演进：Expand-and-Contract 与版本策略
+
+要给金额加入币种，可以新增 `money` 对象，分别包含 `amount_cents` 和 `currency`。采用**扩展再收缩**（Expand-and-Contract）时，先由同一份计价结果生成新旧响应，再迁移调用方。确认旧响应不再被使用后，才移除它。
+
+```mermaid mobile-direction="TB" title="Expand-and-Contract 四阶段零停机迁移" description="先扩展新结构并从同一份核心计价双出新旧表述，验证账务一致并引导全部调用方迁移满完整业务周期后，再下线旧字段或旧版本。"
+flowchart LR
+ s1["1. Expand 扩展<br/>保留 total_cents，新增 v2 money"] --> s2["2. Dual-Serve 双出<br/>同一份核心计价生成新旧表述"]
+ s2 --> s3["3. Migrate 迁移<br/>按版本与调用方观测流量，覆盖完整账期"]
+ s3 --> s4["4. Contract 收缩<br/>发送 Deprecation/Sunset，演练回退后下线旧版"]
+ class s1 resource
+ class s2,s3 state
+ class s4 result
 ```
 
-## 版本与迁移策略
+在多版本路由与演进策略上，工业界主要有三种模式：
 
-最便宜的改法是保持 `total` 的单位不变。如果确实要同时表达币种和金额精度，本例发布 `/v2/orders/42`，把金额改成 `{"currency":"CNY","minor":4900}`，而 `/v1/orders/42` 继续返回原形状。从同一份以分计价的订单生成两种表述，不做两套计价；尤其别在旧表述里顺手多塞一份 `money`，我们已经知道有客户端会拒绝它。
+1. 路径版本。`/v1/orders/ord_1001` 和 `/v2/orders/ord_1001` 分别路由和记录，同一订单因此有两个地址和缓存键。
+2. 请求头协商。先约定请求未带版本信息时使用哪一版。若按 `Accept` 或 `API-Version` 返回不同表述，缓存也应区分相应请求头。例如返回 `Vary: Accept`，避免共享缓存把 v2 的表述交给 v1 调用方[^vary]。
+3. **按调用方固定版本**（version pinning）。Stripe 允许账号固定 API 版本，也能用 `Stripe-Version` 覆盖单次请求。服务端从当前模型生成结果，再按版本转换为调用方约定的结构[^stripe-ver]。从 `2024-09-30.acacia` 起，同一主版本每月发布向后兼容的更新，破坏性变更随半年一次的主版本发布[^stripe-release]。
 
-另一种方案是同一 URI 用不同媒体类型表达版本。若服务按请求中的 `Accept` 选择可缓存的表述，应约定缺省版本，并在响应中用 `Vary: Accept` 告知缓存复用时要匹配该字段[^vary]。版本写在 URL 比较容易分别观察访问量，但 URL 换了并不会让金额单位自动变对。新收银台只能在确定对端未提供新版的条件下选择旧版，不该把一次超时、`403` 或坏数据都当成「请回退到旧接口」。
+收银台应在确认对端未提供新版时才选择旧版。超时、`403` 或响应格式错误各有独立含义，遇到它们时应按对应的失败流程处理。
 
-### 弃用、下线和迁移证据
+## 弃用、下线信号与 OWASP API9 资产治理
 
-**弃用**（deprecation）表示不再推荐使用，不等于端点已经停服。下面是过渡期 `/v1/orders/42` 的示意响应头，换成具体部署时应使用自己承诺的日期[^deprecation][^sunset]。
+决定退役 `/v1/` 或某个旧兼容门控时，必须通过标准化 HTTP 响应头向自动化客户端发出清晰信号，同时严格区分条款职责：
 
 ```http
 Deprecation: @1798761600
 Sunset: Wed, 30 Jun 2027 23:59:59 GMT
-Link: </guides/orders-v2>; rel="deprecation"
+Link: </guides/orders-v2>; rel="deprecation", </guides/orders-v2-sunset>; rel="sunset"
+Vary: API-Version
 ```
 
-`Deprecation` 是结构化字段日期，这里是 2027-01-01 00:00:00 UTC；`Sunset` 用 HTTP 日期给出预计停止响应的时间。收到前者不要求客户端立刻停止，收到后者也不能推断届时一定返回 `410`。迁移说明要写明如何选版本、如何换算旧金额以及找谁核对回归，不要只发一个日期。
+- `Deprecation` 表示资源已经或计划弃用。RFC 9745 用 `@` 后的 Unix 秒数表示时间。示例中的 `@1798761600` 是 2027 年 1 月 1 日零时 UTC。`rel="deprecation"` 可指向迁移说明。若同时发送 `Sunset`，后者不得早于弃用日期[^deprecation]。
+- `Sunset` 用 HTTP 日期给出预计停止服务的时间，`rel="sunset"` 可链接更详细的说明。到期后具体返回什么状态，由服务自己的退役策略决定[^sunset]。
 
-发布顺序可以倒着检查：停止旧路由前，要先有一段同时提供两种表述的重叠期；重叠之前先在同一份订单上比对两种小票。按接口版本、客户端版本汇总调用数、活跃调用方和失败类型，不记录令牌或订单明细。比如日流量 99.9% 已升级，剩下 0.1% 也可能是一家月底才跑一次的大客户；至少观察一个完整业务周期，和仍使用旧版或无法识别版本的调用方核实，再演练回退。发过通知不是完成迁移的证据。
+:::caution[OWASP API9:2023：别留下无人维护的僵尸旧版本]
+从文档删除版本后，也要检查生产网关是否还在接收它的流量。旧版本可能访问同一生产库，却缺少后来新增的[对象级鉴权](/posts/api-engineering/authentication-authorization-sessions/#访问控制三元组bolabflabopla-与游标鉴权闭环)和[限流规则](/posts/api-engineering/reliability-idempotency-rate-limiting/)[^owasp-api9]。退役前用版本清单核对调用方和流量，观测期要覆盖月底批处理等低频调用。
+:::
 
-## 多版本客户端回归实验
+<span id="多版本客户端回归实验"></span>
 
-用一张可独立核账的测试订单：两件，每件 2450 分。下面的 Python 3 程序把差异分成两列。第一列直接比较这组响应 Schema 中的属性集合与 `state` 枚举（只处理这两类改动，不是通用 diff 工具）；第二列让两种旧读法真的算一遍小票。旧客户端本来就使用不同的解码策略，不能拿宽松读法的通过替严格读法签字。
+## 实验：多版本回归矩阵与 Stripe 风格兼容门控（Python 3.9+）
 
-```python
-base = {"total": 4900, "state": "paid"}
-original = {"total": {"type": "integer"}, "state": {"enum": ["paid"]}}
-expected_cents = 2 * 2450
+这个脚本先把字段新增、枚举新增和金额单位错误交给两种旧收银台处理，再用同一份核心计价生成两版响应。旧版本读 `total_cents`，新版本读 `money.amount_cents`，最后核对两版小票金额相同。
 
-def schema_delta(candidate):
-    if candidate.keys() != original.keys():
+保存为 `version_gate_lab.py`，运行 `python3 version_gate_lab.py`（实测于 Python 3.14.0 / Python 3.9.6）：
+
+```python title="version_gate_lab.py"
+# Requires Python 3.9+ (uses dict merge operator |).
+EXPECTED_CENTS = 2 * 2450
+BASE_V1 = {"id": "ord_1001", "total_cents": 4900, "state": "paid"}
+V1_SCHEMA = {
+    "id": {"type": "string"},
+    "total_cents": {"type": "integer"},
+    "state": {"enum": ["paid"]},
+}
+
+
+def schema_delta(candidate: dict) -> str:
+    if candidate.keys() != V1_SCHEMA.keys():
         return "fields"
-    if candidate["state"] != original["state"]:
+    if candidate["state"] != V1_SCHEMA["state"]:
         return "enum"
     return "none"
 
-def old_receipt(body, strict):
-    if strict and body.keys() != original.keys():
+
+def old_cashier_reader(body: dict, strict: bool) -> str:
+    if strict and body.keys() != V1_SCHEMA.keys():
         return "unknown-field"
-    if strict and body["state"] not in original["state"]["enum"]:
+    if strict and body["state"] not in V1_SCHEMA["state"]["enum"]:
         return "unknown-state"
-    if body["total"] != expected_cents:
+    if body["total_cents"] != EXPECTED_CENTS:
         return "wrong-total"
     return "ok" if body["state"] == "paid" else "display-unknown"
 
+
+# Part 1: Additive field vs enum expansion vs silent semantic unit change
 cases = [
-    ("field", original | {"tracking": {"type": "string"}}, base | {"tracking": "T1"},
-     ("fields", "ok", "unknown-field")),
-    ("state", original | {"state": {"enum": ["paid", "refunded"]}}, base | {"state": "refunded"},
-     ("enum", "display-unknown", "unknown-state")),
-    ("unit", original, base | {"total": 49}, ("none", "wrong-total", "wrong-total")),
+    ("add_field", V1_SCHEMA | {"tracking": {"type": "string"}}, BASE_V1 | {"tracking": "T1"}),
+    ("add_enum", V1_SCHEMA | {"state": {"enum": ["paid", "refunded"]}}, BASE_V1 | {"state": "refunded"}),
+    ("unit_bug", V1_SCHEMA, BASE_V1 | {"total_cents": 49}),
 ]
-for label, schema, body, expected in cases:
-    result = schema_delta(schema), old_receipt(body, False), old_receipt(body, True)
-    assert result == expected
-    print(label, *result)
+for label, sch, body in cases:
+    out = (schema_delta(sch), old_cashier_reader(body, False), old_cashier_reader(body, True))
+    print(f"matrix {label:9s} -> schema={out[0]:6s} tolerant={out[1]:15s} strict={out[2]}")
 
-v2 = {"money": {"currency": "CNY", "minor": 4900}, "state": "paid"}
-def new_receipt(version, body):
-    if version == "v1":
-        return body["total"]
-    assert body["money"]["currency"] == "CNY"
-    return body["money"]["minor"]
+# Part 2: Canonical v2 model + date-pinned compatibility gate (Stripe style)
+CANONICAL_ORDER = {
+    "id": "ord_1001",
+    "money": {"amount_cents": 4900, "currency": "CNY"},
+    "state": "paid",
+}
 
-assert old_receipt(base, True) == "ok"
-assert new_receipt("v1", base) == new_receipt("v2", v2) == expected_cents
-print("overlap", expected_cents, "cents")
+
+def render_for_version(order: dict, api_version: str):
+    headers = {"Vary": "API-Version"}
+    if api_version >= "2026-09-30.acacia":
+        return order, headers
+    # Walk back from canonical v2 -> legacy v1 shape without duplicating pricing logic
+    downgraded = {
+        "id": order["id"],
+        "total_cents": order["money"]["amount_cents"],
+        "state": order["state"],
+    }
+    headers["Deprecation"] = "@1798761600"
+    headers["Sunset"] = "Wed, 30 Jun 2027 23:59:59 GMT"
+    return downgraded, headers
+
+
+v1_body, v1_hdrs = render_for_version(CANONICAL_ORDER, "2026-01-01")
+v2_body, v2_hdrs = render_for_version(CANONICAL_ORDER, "2026-09-30.acacia")
+
+assert old_cashier_reader(v1_body, strict=True) == "ok"
+assert v1_body["total_cents"] == v2_body["money"]["amount_cents"] == EXPECTED_CENTS
+assert "Deprecation" in v1_hdrs and v1_hdrs["Vary"] == "API-Version"
+assert "Deprecation" not in v2_hdrs and v2_hdrs["Vary"] == "API-Version"
+
+# Part 3: Request backward compatibility & rollback safety
+def parse_create_order_v2(req: dict):
+    # Additive optional field 'currency' MUST default to historical 'CNY' so old clients stay valid
+    currency = req.get("currency", "CNY")
+    if currency not in ("CNY", "USD"):
+        return 422, None
+    return 201, {"sku": req["sku"], "quantity": req["quantity"], "currency": currency}
+
+assert parse_create_order_v2({"sku": "KB-01", "quantity": 2}) == (201, {"sku": "KB-01", "quantity": 2, "currency": "CNY"})
+assert parse_create_order_v2({"sku": "KB-01", "quantity": 2, "currency": "EUR"}) == (422, None)
+
+print("gate v1:", v1_body, v1_hdrs)
+print("gate v2:", v2_body, v2_hdrs)
+print("request compat: omit_currency=201(CNY) unknown_currency=422")
 ```
+
+实测输出如下：
 
 ```text
-field fields ok unknown-field
-state enum display-unknown unknown-state
-unit none wrong-total wrong-total
-overlap 4900 cents
+matrix add_field -> schema=fields tolerant=ok              strict=unknown-field
+matrix add_enum  -> schema=enum   tolerant=display-unknown strict=unknown-state
+matrix unit_bug  -> schema=none   tolerant=wrong-total     strict=wrong-total
+gate v1: {'id': 'ord_1001', 'total_cents': 4900, 'state': 'paid'} {'Vary': 'API-Version', 'Deprecation': '@1798761600', 'Sunset': 'Wed, 30 Jun 2027 23:59:59 GMT'}
+gate v2: {'id': 'ord_1001', 'money': {'amount_cents': 4900, 'currency': 'CNY'}, 'state': 'paid'} {'Vary': 'API-Version'}
+request compat: omit_currency=201(CNY) unknown_currency=422
 ```
 
-第三行把两种证据分得最清楚：Schema 没变（`none`），两个旧读法却都算错。最后一行才是重叠迁移的最小验收：新版没有重新定义旧字段，旧读法仍能对账，新读法在两种已知表述里取出的也都是 4900 分。它验证的是这张订单的读路径，不是对整套接口兼容性的证明。
+`unit_bug` 一行里，两台旧收银台都算错了，Schema 差异却是 `none`。`gate v1` 和 `gate v2` 从同一份计价得到各自的响应。回归测试按分对账，再检查旧版本才会收到弃用信号。
 
-[^aip]: [Google AIP-180：Backwards compatibility](https://google.aip.dev/180) 区分源代码、传输与语义兼容，并说明字段新增、缺省行为等约束。
-[^proto]: [Protobuf：Updating a Message Type](https://protobuf.dev/programming-guides/proto3/#updating) 讨论二进制安全变化、生成代码的差异和保留已删字段编号。
-[^vary]: [RFC 9110 §12.5.5](https://www.rfc-editor.org/rfc/rfc9110.html#section-12.5.5) 定义 `Vary`，[RFC 9111 §4.1](https://www.rfc-editor.org/rfc/rfc9111.html#section-4.1) 规定缓存匹配请求头后才可直接复用相应表述。
-[^deprecation]: [RFC 9745 §§2–3](https://www.rfc-editor.org/rfc/rfc9745.html#section-2) 定义 Deprecation 的结构化日期与 `deprecation` 链接关系。
-[^sunset]: [RFC 8594 §3](https://www.rfc-editor.org/rfc/rfc8594.html#section-3) 定义 Sunset 的日期格式、适用范围及提示性质。
+## 总结
+
+给金额新增币种时，可以保留旧的整数分表述，由同一份计价结果供给两版响应。版本测试要检查收银台最终打印的金额。下一篇[《API 工程（七）：超时预算、幂等重试与限流过载保护》](/posts/api-engineering/reliability-idempotency-rate-limiting/)处理另一个订单问题，客户端超时后怎样确认是否可以重发。
+
+## 延伸阅读
+
+- [Google AIP-180: Backwards compatibility](https://aip.dev/180)——三层兼容性框架与允许/禁止变更全表。
+- [Stripe Blog: APIs as infrastructure](https://stripe.com/blog/api-versioning) 与 [New API Release Process](https://stripe.com/blog/introducing-stripes-new-api-release-process)——工业界日期版本门控与半年主版本节奏的经典实践。
+- Martin Kleppmann，《*Designing Data-Intensive Applications*》（第 1 版第 4 章，*Encoding and Evolution*）——滚动升级中的前向/后向兼容理论。
+
+[^ddia]: Martin Kleppmann，[*Designing Data-Intensive Applications* Ch. 4](https://www.oreilly.com/library/view/designing-data-intensive-applications/9781491903063/ch04.html) 阐述滚动升级中向后兼容与向前兼容的方向差异。
+[^aip180]: [Google AIP-180: Backwards compatibility](https://aip.dev/180) 定义源码、线级与语义三层兼容性，并列出同主版本内禁止的字段类型与 `oneof` 变更。
+[^protojson]: [Protobuf: ProtoJSON Format](https://protobuf.dev/programming-guides/json/) 对比二进制线格式与 ProtoJSON 在字段/枚举重命名、`int64` 字符串化与未知字段上的兼容差异。
+[^proto-update]: [Protobuf Language Guide (proto3)](https://protobuf.dev/programming-guides/proto3/) 说明删除字段时用 `reserved` 保留字段号与字段名的要求。
+[^rfc9413]: [RFC 9413 §2, §4–§5](https://www.rfc-editor.org/info/rfc9413/) 分析静默容忍畸形输入导致的协议腐化与僵化，提倡主动维护与良性不容忍。
+[^vary]: [RFC 9110 §12.5.5](https://httpwg.org/specs/rfc9110.html) 与 [RFC 9111 §4.1](https://httpwg.org/specs/rfc9111.html) 规定内容协商必须通过 `Vary` 将协商头纳入共享缓存键。
+[^stripe-ver]: [Stripe API Versions](https://docs.stripe.com/api-versions) 与 [Stripe Blog: API Versioning](https://stripe.com/blog/api-versioning) 说明账号固定版本、`Stripe-Version` 覆盖与向后回溯兼容转换模块。
+[^stripe-release]: [Introducing Stripe's new API release process](https://stripe.com/blog/introducing-stripes-new-api-release-process) 说明自 `2024-09-30.acacia` 起的月度无破坏版本与半年主版本节奏。
+[^deprecation]: [RFC 9745 §2.1, §3.1, §4](https://www.rfc-editor.org/info/rfc9745/)（2025-03）定义 `Deprecation` 的 `@<unix-timestamp>` 语法、`rel="deprecation"` 链接，以及 `Sunset` 不得早于 `Deprecation` 的约束。
+[^sunset]: [RFC 8594 §3, §5, §6](https://www.rfc-editor.org/info/rfc8594/) 定义 `Sunset` HTTP-date 格式、作用域与 `rel="sunset"` 链接关系。
+[^owasp-api9]: [OWASP API9:2023 Improper Inventory Management](https://api-security.owasp.org/editions/2023/en/0xa9-improper-inventory-management/) 指出未下线的旧版本与文档/数据流盲区带来的安全风险。
