@@ -18,6 +18,34 @@ order:
       - post/caching-systems/caching-observability-benchmarking-troubleshooting
 ---
 
-先追踪一个商品键：这次命中究竟省了共享缓存的往返，还是少查了一次数据库？接下来让读取请求与改价请求交错，检查一个刚填进去的值为什么已经过时。前两组讨论的机制，不要求服务使用 Redis。
+同一件商品刚改完价，缓存也删了，为什么详情页又读到了旧价格？先从[失效与回填的先后顺序](/posts/caching-systems/cache-database-consistency-patterns/#旁路缓存的失效竞态与延迟双删)看一条旧读怎样赶在删键后回填。如果问题出在大批请求同时未命中，读[同键在途加载](/posts/caching-systems/cache-failures-thundering-herd-hotkeys/#合并同键在途加载singleflight-与取消隔离)，检查数据库究竟收到几次加载请求。
 
-如果症状是「价格不对」，先排查[失效与回填的先后顺序](/posts/caching-systems/cache-database-consistency-patterns/#删除成功之后谁又写了一次)；如果症状是「命中率不错，源站仍有尖峰」，先按键区分[同键争抢和批量失效](/posts/caching-systems/cache-failures-thundering-herd-hotkeys/#把那一秒的请求重新排开)。最后一组才引入具体的节点与集群：看懂命令在哪个节点执行后，再用[请求与源站指标](/posts/caching-systems/caching-observability-benchmarking-troubleshooting/#一次商品读取要记几本账)检验猜测。
+```mermaid mobile-direction="TB" title="缓存系统系列的知识依赖" description="箭头从先介绍的机制指向会使用它的篇章。两级命中口径和条目生命周期是读写分析的基础。第六篇把单节点机制扩展到集群，第七篇结合回源与路由证据做诊断。"
+flowchart LR
+  read["① 两级缓存"] --> eviction["② 淘汰与准入"]
+  read --> invalidation["③ 失效与回填"]
+  eviction --> coalescing["④ 并发回源"]
+  invalidation --> coalescing
+  eviction --> redis["⑤ Redis 单节点"]
+  invalidation --> redis
+  redis --> cluster["⑥ 分片与高可用"]
+  coalescing --> cluster
+  coalescing --> metrics["⑦ 压测与诊断"]
+  cluster --> metrics
+  class read,eviction resource
+  class invalidation,coalescing state
+  class redis,cluster,metrics result
+```
+
+命中率很高但请求仍慢时，从[请求账本与直方图](/posts/caching-systems/caching-observability-benchmarking-troubleshooting/#全链路观测口径请求账本条件命中与直方图)开始，对齐应用、缓存和源站的统计口径。若长延迟只出现在扩容期间，可回查[迁槽时的 MOVED 与 ASK](/posts/caching-systems/distributed-caching-sharding-ha/#在线扩缩容与六节点实验分清-moved-与-ask)。
+
+## 本地实验
+
+访问轨迹和异步交错用 Python 3 标准库模拟，可以先跑[工作集容量对照](/posts/caching-systems/caching-observability-benchmarking-troubleshooting/#实验固定访问轨迹隔离工作集容量)，观察增减缓存槽位如何改变回源次数。命令实验使用隔离 Linux 环境中的 Redis Open Source 7.2.4。单节点实验使用临时目录及 Unix 域套接字。[六节点集群实验](/posts/caching-systems/distributed-caching-sharding-ha/#在线扩缩容与六节点实验分清-moved-与-ask)使用回环端口 7100 至 7105，另用 17100 至 17105 作为集群总线端口。
+
+## 延伸阅读
+
+- 从时间与空间局部性理解工作集，可读《Computer Systems: A Programmer's Perspective》第 6 章，再用《Computer Architecture: A Quantitative Approach》附录 B 对照命中率、缺失代价与 3C 缺失模型。[CS:APP 课程主页](https://csapp.cs.cmu.edu/)
+- 用固定引用串比较替换策略，可读《Operating Systems: Three Easy Pieces》第 21 至 22 章。频次准入与单队列淘汰可对照两篇论文。[OSTEP 教材](https://pages.cs.wisc.edu/~remzi/OSTEP/) · [TinyLFU](https://arxiv.org/abs/1512.00727) · [SIEVE](https://www.usenix.org/conference/nsdi24/presentation/zhang-yazhuo)
+- 从租约和复制进度理解旧读，可读 Facebook 的 Memcache 论文，以及《Designing Data-Intensive Applications》第一版第 5、11 章。[Scaling Memcache at Facebook](https://www.usenix.org/system/files/conference/nsdi13/nsdi13-final170_update.pdf) · [DDIA 书籍主页](https://dataintensive.net/)
+- 查阅 Redis 的内存、淘汰和延迟诊断细节，可从相应命令或配置项入手。[Redis 官方文档](https://redis.io/docs/latest/)
