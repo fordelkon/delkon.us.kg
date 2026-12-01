@@ -1,13 +1,13 @@
 ---
 title: "数据库内核（八）：WAL、ARIES 与时间点恢复"
-description: "从缓冲池 STEAL/NO-FORCE 契约出发，解析 WAL 二进制结构、组提交的刷盘边界、检查点的恢复起点与全页镜像修复撕裂页的过程，推演 ARIES 分析、重做与 CLR 撤销及崩溃重入，并以 PostgreSQL 18 重启、PITR 时间线实验和 Python 模拟器验证恢复不变量。"
+description: "从两笔订单的崩溃现场出发，解释 WAL、检查点与 ARIES 恢复，并验证 PostgreSQL 的重启和时间点恢复。"
 publishDate: "2027-01-14T12:00:00+08:00"
 tags: ["database", "python"]
 ---
 
-订单 `A` 的客户端已经收到 `COMMIT` 成功，订单 `B` 刚执行 `INSERT` 还没提交，数据库进程就在这一刻突然被杀掉。重启后查询必须只见 `A` 不见 `B`；可磁盘数据页完全可能相反——`B` 改过的库存页已经被提前换出落盘，而 `A` 改过的订单页还留在内存里没有写回。恢复程序绝不能把「页已经写回磁盘」当成「订单已经成交」。
+订单 `A` 的客户端已收到 `COMMIT` 成功，订单 `B` 刚执行 `INSERT`，数据库就在提交前崩溃了。此时 `B` 的改动可能已经随淘汰页写入磁盘，`A` 的改动却还留在缓冲池。重启后，查询必须读得出 `A`，也必须排除 `B`。恢复程序凭什么判断两笔订单的状态？
 
-前两篇分别在[《数据库内核（六）：事务隔离、锁管理与死锁处理》](/posts/database-internals/transactions-isolation-anomalies/#事务边界并发历史与调度理论)与[《数据库内核（七）：MVCC 可见性、快照隔离与 SSI》](/posts/database-internals/mvcc-snapshot-isolation-ssi/#快照结构与元组可见性判定)解决了内存并发下的隔离与可见性。本篇补齐持久化拼图，从 `STEAL`/`NO-FORCE` 契约与 **WAL 先写规则**切入，拆解模糊检查点、页撕裂防护、经典 **ARIES 三阶段恢复**与 PostgreSQL 18 备份时间线，并通过崩溃重启、PITR 演习与 Python 模拟器验证恢复过程。
+[事务隔离](/posts/database-internals/transactions-isolation-anomalies/#事务边界并发历史与调度理论)和[快照可见性](/posts/database-internals/mvcc-snapshot-isolation-ssi/#快照结构与元组可见性判定)解释了进程仍在运行时，读者能看到哪些版本。崩溃后，恢复程序要从磁盘上重建这些判断所需的信息。先看预写日志与检查点保留了什么，再用同一段日志对照 ARIES 和 PostgreSQL 的恢复方式。
 
 ## WAL 先写规则、日志格式与组提交
 
@@ -39,7 +39,7 @@ flowchart TB
 
 ### 物理、逻辑、生理日志与 WAL 二进制结构
 
-日志内容粒度决定重放速度与崩溃重入安全性[^1]：**物理日志**直接记录改前改后字节镜像，体积庞大（例如[B+ 树分裂](/posts/database-internals/indexes-btree-lsm-concurrency/#b-树结构分裂合并与物理设计)会搬动半页槽位）；**逻辑日志**记高级语句或操作，体积小但在跨多页分裂中途崩溃时难以判定已修改哪半边；**生理日志**（Physiological Logging）折中为**物理到页、逻辑到页内**——精确定位物理页号并记录页内逻辑操作（如“插入槽位 4”），既紧凑又可仅靠单页 `pageLSN` 判定幂等性[^1][^3]。
+日志记到哪一层，会影响重放所需的信息[^1]。**物理日志**记录修改前后的字节，遇到[B+ 树分裂](/posts/database-internals/indexes-btree-lsm-concurrency/#b-树结构分裂合并与物理设计)等大范围移动时，日志也会增长。**逻辑日志**记录高级操作，通常更紧凑，但崩溃后需要判断操作执行到了哪里。**生理日志**（physiological logging）给出物理页号，再描述该页上应重放的操作。ARIES 常用这种方式把多页修改拆成可逐页判断的记录[^1]。
 
 以 PostgreSQL 18 的 `XLogRecord` 二进制头部为例，关键字段直接服务于重放校验[^4]：
 
@@ -55,7 +55,7 @@ flowchart TB
 
 ### 组提交、WAL 缓冲环与持久化边界
 
-并发提交若各自独占 `fsync`，随机磁盘延迟会压垮吞吐。内核在共享内存开辟循环 **WAL 缓冲环**（`wal_buffers`），允许多个后端先拷入日志，再由刷新领导者以单次 `fsync`/`fdatasync` 将缓冲环尾端前的多个并发提交一并落盘——即**组提交**（Group Commit，可用 `commit_delay` 与 `commit_siblings` 微调批量窗口）[^2][^7]。
+若每个事务都各等一次 `fsync`，刷新延迟会限制并发提交的吞吐量。PostgreSQL 用由 `wal_buffers` 决定大小的共享缓冲区暂存 WAL。多个后端都可以先写入各自的日志，随后由一个后端把 WAL 刷到足够远的位置，让等待这一位置之前的事务一起完成提交。这叫**组提交**（group commit）。`commit_delay` 和 `commit_siblings` 控制何时尝试额外等待，让更多待提交事务赶上同一次刷新[^6][^7]。
 
 工程上必须分清三个持久化边界[^7][^8]：第一，`synchronous_commit = off` 只是不等日志刷盘就提早答复，会丢失近期少数提交但**绝不破坏 WAL 先写顺序**；而 `fsync = off` 会放弃刷盘序，系统故障或断电可能造成不可恢复的数据损坏[^7][^8]。第二，`fdatasync` 跳过非必要文件元数据通常比 `fsync` 更快，`O_DIRECT` 可绕过 OS 页缓存。第三，若底层磁盘或 RAID 卡启用了无断电保护电容（BBU）的易失性写回缓存，向操作系统谎报“已落盘”，已确认的写入仍可能在断电时丢失。核对控制器缓存策略、设备断电保护和厂商耐久性保证，必要时在可销毁环境做断电恢复演练。[pg_test_fsync](https://www.postgresql.org/docs/18/pgtestfsync.html) 比较几种同步方法的耗时，不能检测设备是否虚报已落盘[^8]。
 

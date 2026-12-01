@@ -1,13 +1,13 @@
 ---
 title: "数据库内核（三）：数据页、堆文件与缓冲池"
-description: "从存储介质与行列/PAX 页布局出发，剖析 PostgreSQL 槽位页、23 字节堆元组头、空闲空间映射与 TOAST 页外存储，并用缓冲帧协议、Clock-Sweep 模拟与 pageinspect 实验验证页面驻留与写回边界。"
+description: "沿一条订单的物理位置解释槽位页、堆元组、TOAST 与缓冲池，并观察页何时驻留或写回。"
 publishDate: "2027-01-08T12:00:00+08:00"
 tags: ["database", "python"]
 ---
 
-在[《数据库内核（一）：关系模型、SQL 语义与系统架构》](/posts/database-internals/relational-architecture-query-lifecycle/#数据库系统架构与查询生命周期)与[《数据库内核（二）：ER 建模、函数依赖与规范化》](/posts/database-internals/relational-modeling-normalization/)中，订单表还是逻辑上的关系模式。本章的 PostgreSQL 实验中，订单 907 的物理地址 `ctid` 是 `(0,1)`，它的记录却落在第 0 块末尾第 8152 字节处。为什么同一个 8 KiB 数据页要从两头分配空间？为什么订单状态改了，内存里的页已经标脏，磁盘文件却可以暂时还是旧值？
+PostgreSQL 把订单 907 存在地址 `(0,1)`。块号 `0` 找到第一个堆页，槽位号 `1` 找到行指针。行指针再指向页内偏移 8152 字节处的记录。为什么槽位从页头排起，记录却从页尾向回放？订单更新后，为什么内存里的页已经标脏，磁盘上还能暂时保留旧值？
 
-要看清存储引擎的运行机制，需要自底向上追踪四个问题：块介质约束如何决定“按页读写”与行列布局、页内槽位与元组头怎样对齐、堆文件如何找空闲空间并切分超长列，以及缓冲池怎样协调 `pin`、内容闩锁、页面替换与日志先行的写回边界。
+前两篇的[关系模式](/posts/database-internals/relational-architecture-query-lifecycle/#关系模型与数据独立性)与[关系设计](/posts/database-internals/relational-modeling-normalization/#从业务规则建立-er-模型)说明订单记录了哪些事实。沿这笔订单的落盘路径，可以看到页怎样容纳元组、堆文件怎样选页，以及缓冲池什么时候才允许写回。
 
 ## 为什么按页访问：存储介质与行列布局
 
@@ -19,10 +19,10 @@ tags: ["database", "python"]
 | --- | --- | --- | --- |
 | CPU 缓存 | 64 B 缓存行 | ~1–15 ns | 元组对齐与紧凑列排布决定单次载入几列 |
 | 主存 DRAM | 64 B / 4 KiB 页 | ~60–100 ns | 热页命中时，性能取决于内存带宽与闩锁竞争 |
-| NVMe SSD | 4–16 KiB 闪存页 | ~20–100 $\mu\text{s}$ | IOPS 远高于 HDD，但随机覆盖受 FTL 垃圾回收惩罚 |
+| NVMe SSD | 4–16 KiB 闪存页 | 约 20–100 μs | 随机覆盖可能触发闪存转换层的垃圾回收 |
 | 机械硬盘 HDD | 512 B / 4 KiB 扇区 | ~4–10 ms | 寻道与旋转主导延迟，顺序吞吐远胜随机读 |
 
-如果每插一条 40 字节的订单就向内核发一次系统调用，元数据与上下文切换开销会压垮吞吐。统一使用固定页长（PostgreSQL 默认 8 KiB，InnoDB 默认 16 KiB，SQLite 默认 4 KiB）后，引擎只需用 `(file_id, block_number)` 寻址，并让一个**缓冲帧**（buffer frame）恰好装下一块磁盘页[^layout][^innodb-page]。
+逐条把 40 字节的订单交给内核，会为每条记录付出系统调用开销。批量按页读写时，引擎可用 `(file_id, block_number)` 寻址，一个**缓冲帧**（buffer frame）容纳一个磁盘页。常见默认页长为 PostgreSQL 8 KiB、InnoDB 16 KiB 和 SQLite 4 KiB[^layout][^innodb-page]。
 
 页长是一道权衡：假设 8 KiB 堆页平均装 80 条订单，顺序扫描 8,000 条只需约 100 页；但稀疏点读从 100 个分散页各取 1 条时，仍得搬运全部 800 KiB。页越大，页头分摊和顺序局部性越好，稀疏读写的**读/写放大**与崩溃撕裂窗口也越大[^storage-hierarchy][^wal]。
 
@@ -168,7 +168,9 @@ FSM 只提供**并发提示，不作空间预留锁**。不同写入者采用轮
 
 ### 帧表、描述符与三类并发保护
 
-共享内存 `shared_buffers` 围绕分片散列映射表（将 `BufferTag = (spcOid, dbOid, relNumber, forkNum, blockNum)` 映射到帧号，默认 128 个 `BufMappingLock` 分区减少锁争抢）与帧描述符 `BufferDesc` 数组运转[^buffers]。描述符用原子状态字打包 `pin` 计数、`usage_count`、脏页位 `BM_DIRTY`、有效位 `BM_VALID` 与 `BM_IO_IN_PROGRESS`，并附带保护页内字节读写的轻量级读写锁 `content_lock`[^buffers]。
+`shared_buffers` 用散列表查找页面在哪个缓冲帧。键为 `BufferTag`，由表空间、数据库、关系、分支及块号组成。散列表默认分为 128 个 `BufMappingLock` 分区，让访问不同分区的后端可以各自查找[^buffers]。
+
+每个帧另有一个 `BufferDesc` 描述符。原子状态字记录固定计数、访问计数、脏页位 `BM_DIRTY`、有效位 `BM_VALID` 和正在 I/O 的标记 `BM_IO_IN_PROGRESS`。页内容由轻量级读写锁 `content_lock` 保护[^buffers]。
 
 若两后端同时未命中同一块冷页，胜出者置 `BM_IO_IN_PROGRESS` 并发起读取，落后者在 I/O 锁上等待至 `BM_VALID` 置位，避免重复读或读入半页[^buffers]。
 
@@ -280,7 +282,7 @@ DROP TABLE toast_orders;
 
 ### 实验二：缓冲池替换策略与顺序泛洪模拟
 
-保存下方脚本为 `buffer_pool_sim.py`，用 `python3 buffer_pool_sim.py` 运行。实验在 64 帧池中预热 40 个热页（标脏页 1–5，并在扫描期间持续固定页 0 的 `pin`），再分别注入 45 页中等冷扫与 200 页巨型冷扫，验证 `LRU`、`Clock-Sweep` 与 `Clock-Sweep + Ring` 的命中保卫战与全固定异常保护：
+保存下方脚本为 `buffer_pool_sim.py`，用 `python buffer_pool_sim.py` 运行。实验在 64 帧池中预热 40 个热页（标脏页 1–5，并在扫描期间持续固定页 0 的 `pin`），再分别注入 45 页中等冷扫与 200 页巨型冷扫，验证 `LRU`、`Clock-Sweep` 与 `Clock-Sweep + Ring` 的命中保卫战与全固定异常保护：
 
 ```python title="buffer_pool_sim.py"
 from collections import deque

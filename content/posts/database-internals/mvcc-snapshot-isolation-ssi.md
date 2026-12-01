@@ -1,13 +1,13 @@
 ---
 title: "数据库内核（七）：MVCC 可见性、快照隔离与 SSI"
-description: "拆解 PostgreSQL 追加版本链、HOT 更新与 InnoDB 回滚日志的存储权衡，推导 (xmin, xmax, xip_list) 可见性公式与 VACUUM 冻结回卷机制，并通过 PostgreSQL 18 实验与 Python SSI 模拟器验证写偏差与反依赖检测。"
+description: "比较 PostgreSQL 与 InnoDB 如何保存行版本，并用订单快照和写偏差实验解释可见性、回收与 SSI。"
 publishDate: "2027-01-13T12:00:00+08:00"
 tags: ["database", "concurrency", "python"]
 ---
 
 财务正在对订单 `42` 做月结核对。她第一次查到状态是 `pending`，收银员随即把它改成 `paid` 并提交。财务在 PostgreSQL 的 `REPEATABLE READ` 事务里再查一次，看到的仍然是 `pending`；而收银员窗口里明明已经是 `paid`。两边连着同一台主库，也没走应用缓存。要解释同一时刻存在两个合法答案，必须把「逻辑订单」和「物理元组版本」拆开。
 
-上一篇[《数据库内核（六）：事务隔离、锁管理与死锁处理》](/posts/database-internals/transactions-isolation-anomalies/#锁管理器多粒度封锁与两阶段协议)用强严格两阶段封锁建立可串行化，代价是读写相互阻塞。**多版本并发控制**（Multiversion Concurrency Control，MVCC）为同一逻辑行保留多个物理版本：写者写入新版时保留旧版，读者凭快照时间边界挑选可见版本，使普通快照读可与同一行的更新并行[^1][^2]。本篇从版本存储布局出发，沿快照结构、膨胀与 XID 回卷一路走到**可串行化快照隔离**（SSI），并用 PostgreSQL 18 实验与 Python 模拟器验证。
+[两阶段封锁](/posts/database-internals/transactions-isolation-anomalies/#锁管理器多粒度封锁与两阶段协议)可以让读写排成可串行化的顺序，但冲突的读锁与写锁可能相互等待。**多版本并发控制**（multiversion concurrency control，MVCC）为同一逻辑行保留多个版本。写者创建新版，普通查询按快照挑选旧版，因此前面的财务查询和收银员更新可以同时进行[^1][^2]。
 
 ## MVCC 存储模型：追加版本链与回滚日志
 
@@ -19,7 +19,7 @@ tags: ["database", "concurrency", "python"]
 
 ### 追加版本链（O2N/N2O）与 PostgreSQL HOT 更新
 
-追加写入把所有历史版本直接存入同一张堆表，链指针有两种组织方向：**从旧到新**（Oldest-to-Newest，**O2N**，链头指向最老版本并前向走到新版）与**从新到旧**（Newest-to-Oldest，**N2O**，链头指向最新版并逆向走到旧版）[^1]。PostgreSQL 18 采用**追加存储且按 `t_ctid` 前向串联的 O2N 版本链**：系统列 `ctid` 标明当前版本的物理`(块号, 槽位号)`——正是[槽位页与堆元组布局](/posts/database-internals/storage-pages-tuples-heap-files/#槽位页与堆元组的物理布局)中的物理地址——每次 `UPDATE` 都会写出新版本并改变 `ctid`，因此业务表切忌把 `ctid` 当永久行标识[^4][^5]。
+一种 MVCC 实现把历史版本追加到堆表。版本链可以**从旧到新**（oldest-to-newest，O2N），也可以**从新到旧**（newest-to-oldest，N2O）[^1]。PostgreSQL 18 采用 O2N。系统列 `ctid` 给出当前版本的块号和槽位号，也就是[槽位页](/posts/database-internals/storage-pages-tuples-heap-files/#槽位页与堆元组的物理布局)中的物理位置。元组头里的 `t_ctid` 可指向更新后的版本[^4][^5]。
 
 常规更新把旧版 `xmax` 与新版 `xmin` 设为更新者 XID，并让旧版 `t_ctid` 指向新版[^4][^5]。痛点在于**索引放大**：若表上有 5 个索引，哪怕只改一个未建索引的状态列，只要堆位置变了，非 HOT 更新就得把新 `ctid` 插进全部 5 棵索引树[^6]。为此 PostgreSQL 引入了**仅堆更新**（Heap-Only Tuple，HOT）[^6]：若变更的列均未被常规索引引用，且新版本能放进同一堆页，常规索引便可继续指向原链头槽位（PostgreSQL 18 的 BRIN 等汇总索引不妨碍 HOT，但自身可能需要更新），页内通过 `t_ctid` 与 `HEAP_HOT_UPDATED`/`HEAP_ONLY_TUPLE` 前向串联；当旧版不再被任何快照需要时，页内 **HOT 剪枝**即可在普通读写顺手经过时回收死空间，无需等待全表 `VACUUM`[^6]。
 
@@ -47,10 +47,10 @@ MySQL InnoDB 采取相反极端的**原地更新加回滚日志**（Rollback Seg
 - **`xmax`**：取快照时已完成的最高事务 ID 加一。所有 $x\ge \text{xmax}$ 的事务在当时均未完成，对这个快照不可见；其中可以包括已经分配了 XID、仍在执行的事务[^8]。
 - **`xip_list`**：区间 $[\text{xmin}, \text{xmax})$ 内取快照瞬间仍未结束的活跃事务列表。
 
-对另一个由 `pg_xact` 确认为已提交的事务 $x$，它对快照 $S = (\text{xmin}, \text{xmax}, \text{xip})$ 可见当且仅当[^8][^9]：
+设另一个事务的 XID 为 $x$。快照的 `xmin`、`xmax` 和 `xip_list` 分别记为 $a$、$b$ 和 $A$。在确认 $x$ 已提交后，还要满足以下条件，才能在该快照中视为已提交[^8][^9]。
 
 $$
-\text{CommittedVisible}(x, S) \iff \text{Committed}(x) \land \Big(x < S.\text{xmin} \;\lor\; \big(x < S.\text{xmax} \land x \notin S.\text{xip}\big)\Big)
+x < a \quad \lor \quad (x < b \land x \notin A).
 $$
 
 也就是说，取快照时落入 `xip_list` 里的并发事务即使一毫秒后提交，对当前快照依然不可见。
@@ -120,9 +120,19 @@ PostgreSQL 元组头的 `xmin`/`xmax` 仅占 32 位无符号整数（保留 `0=I
 
 ### rw-反依赖与 Cahill / Ports-Grittner 危险结构
 
-分析串行化必须引入三类依赖边[^16][^17]：写写依赖 $T_1 \xrightarrow{ww} T_2$、写读依赖 $T_1 \xrightarrow{wr} T_2$（$T_2$ 读取 $T_1$ 写入的版本），以及最关键的**读写反依赖**（rw-antidependency）$T_1 \xrightarrow{rw} T_2$——它表示 $T_1$ 读到了某行的旧版，而 $T_2$ 创建了 $T_1$ 快照看不见的新版，逻辑上要求 $T_1 \prec T_2$[^16][^17]。
+串行化图用三类边记录版本之间的约束[^16][^17]：
 
-Fekete 等人（ACM TODS 2005）证明：**在 SI 下，任何违背可串行化的依赖环必定包含至少两条连续的 `rw`-反依赖边** $T_1 \xrightarrow{rw} T_2 \xrightarrow{rw} T_3$（两事务环里 $T_3 = T_1$）[^16]。Cahill 等人据此提出在线追踪两跳连续 `rw` 边（即**危险结构** Dangerous Structure）的 SSI 算法；Ports 与 Grittner 在落地到 PostgreSQL（VLDB 2012）时进一步证明：**在任意 SI 环路中，必存在至少一组危险结构 $T_1 \xrightarrow{rw} T_2 \xrightarrow{rw} T_3$，使得 $T_3$ 是其中最先提交的事务**[^17][^18]。这让内核无需遍历整张序列化图找任意长度的环，只需盯住“入边 + 指向已提交事务的出边”即可。
+- $T_1 \xrightarrow{ww} T_2$：$T_2$ 写入了同一对象的后续版本。
+- $T_1 \xrightarrow{wr} T_2$：$T_2$ 读到了 $T_1$ 写入的版本。
+- $T_1 \xrightarrow{rw} T_2$：$T_1$ 读到旧版本，$T_2$ 写入的新版对它的快照不可见。这是**读写反依赖**（rw-antidependency）。要用串行顺序解释这次读取，$T_1$ 必须排在 $T_2$ 前面。
+
+Fekete 等人证明，快照隔离下的串行化环至少包含两条连续的读写反依赖。Cahill 等人把这种**危险结构**（dangerous structure）作为 SSI 的在线检测目标[^16][^17]：
+
+$$
+T_1 \xrightarrow{rw} T_2 \xrightarrow{rw} T_3
+$$
+
+环只有两个事务时，末端的 $T_3$ 可以就是 $T_1$。Ports 与 Grittner 还证明，环中至少有一组这样的结构，其 $T_3$ 是环上最先提交的事务。PostgreSQL 可据此检测中间事务的入边以及指向已提交事务的出边，无需遍历整张图寻找任意长度的环。危险结构可能存在于无环的图，所以检测仍可能提前中止原本安全的事务[^17][^18]。
 
 ```mermaid title="双值班员写偏差中的 rw-反依赖闭环与 SSI 中止" description="A 与 B 取同一快照并分别读取两行（获得非阻塞 SIReadLock），读到在线人数均为 2。A 更新 id=1 后产生 B→A 的 rw 反依赖；B 更新 id=2 后产生 A→B 的 rw 反依赖。A 先行提交，此时 B 同时拥有入边 A→B 与指向已提交 A 的出边 B→A，满足 Ports-Grittner 危险结构，SSI 在 B 提交时抛出 40001 中止并保留 1 人在线。"
 sequenceDiagram
@@ -145,7 +155,9 @@ sequenceDiagram
 
 PostgreSQL 的 `SERIALIZABLE` 使用非阻塞谓词锁 **`SIReadLock`** 捕捉 `rw` 边[^15][^17]。它不像[第六篇的 `FOR UPDATE` 行锁](/posts/database-internals/transactions-isolation-anomalies/#幻读防护与-postgresql-显式锁模式)那样阻塞写者，只记录“某事务读过哪些元组、索引页或表”，并在提交后继续保留到所有时间重叠的可串行化事务退出[^15][^17]。
 
-两项工程边界直接决定了生产 SSI 的误报率：第一，受 `max_pred_locks_per_transaction` 等内存配额限制，`SIReadLock` 会从**元组级升级为页级乃至整张表**，顺序扫描直接挂表级 `SIReadLock`，而索引扫描会把锁挂在 B+ 树**索引叶子页**上以拦截幻读插入——这意味着缺少索引或谓词锁溢出都会显著放大无辜事务的 `40001` 保守误报[^15][^17]。第二，Fekete 还构造过三事务**只读异常**（$T_3 \xrightarrow{wr} R_{\text{ro}} \xrightarrow{rw} T_2 \xrightarrow{rw} T_3$），因此普通 `SERIALIZABLE READ ONLY` 仍需参与 `SIReadLock` 并可能中止；但若使用 `SERIALIZABLE READ ONLY DEFERRABLE`，事务会在起点阻塞等待一个不存在危险结构重叠的**安全快照**（Safe Snapshot），取得后即可零 `SIReadLock` 开销运行且**永不因 `40001` 中止**[^2][^16][^17]。
+`SIReadLock` 会受 `max_pred_locks_per_transaction` 等配额影响。细粒度锁可合并为页级或表级锁。顺序扫描直接记录表级读取，B+ 树索引扫描则可在叶页记录读取范围。锁覆盖面一旦扩大，互不冲突的事务更容易被纳入同一危险结构，进而触发 `40001`[^15][^17]。
+
+只读事务也可能进入依赖环，普通的 `SERIALIZABLE READ ONLY` 因而仍可能获取谓词锁并被 SSI 中止[^2][^16][^17]。加上 `DEFERRABLE` 后，事务会在首次取得快照时等待**安全快照**（safe snapshot）。取得安全快照后，它可以免于 SSI 谓词锁跟踪和序列化失败[^2][^17]。
 
 :::tip[应用必须对 40001 做整笔事务重试，并检查索引覆盖]
 SSI 采用保守检测策略，哪怕不存在真写偏差也可能按 `40001` 中止。应用务必为可串行化事务包装外层重试（捕获 `40001` 后 `ROLLBACK` 并从 `BEGIN` 重读重算），同时用 `EXPLAIN` 排查顺序扫描避免触发关系级 `SIReadLock` 风暴[^2][^15][^17]。

@@ -15,13 +15,13 @@ ORDER BY id DESC
 LIMIT 3;
 ```
 
-数据库既可以沿主键逆序扫表并跳过其他客户的订单，也可以先借二级索引定位用户 7 再回表过滤状态。应用只写同一条 SQL，背后依靠引擎在两层边界上守住契约：**查询语义必须严格遵守关系模型、求值顺序与三值逻辑**，而进程模型、内存预算与物理访问路径只改变执行代价。作为[数据库内核系列](/series/database-internals/)的开篇，本文先建立这套逻辑语义与系统架构坐标系。
+数据库可以沿主键逆序读取，也可以先用二级索引找出用户 7 的订单，再回表检查状态。两条路径访问的页数可能相差很多，返回结果仍须满足同一条 SQL 的筛选、排序和条数要求。这是[数据库内核系列](/series/database-internals/)的起点：先看查询承诺返回什么，再看引擎怎样兑现这个承诺。
 
 ## 关系模型与数据独立性
 
 ### 关系模式、关系实例与属性域
 
-1970 年 Codd 提出关系模型，目标是把逻辑数据结构与底层物理表示解耦[^codd]。形式上，**关系模式**（relation schema）写为 $R(A_1: D_1, \dots, A_n: D_n)$，其中 $R$ 是关系名，$A_i$ 是**属性**（attribute），$D_i$ 是其取值**域**（domain），属性数 $n$ 称为**元数**（arity）。库中某刻实际存有的元组集合称为**关系实例**（relation instance）：
+1970 年，Codd 提出关系模型，把逻辑结构与底层物理表示分开[^codd]。关系名为 $R$，含 $n$ 个**属性**（attribute）。第 $i$ 个属性 $A_i$ 的取值范围 $D_i$ 称为**域**（domain），$n$ 称为**元数**（arity）。这些信息构成**关系模式**（relation schema）。数据库在某一时刻实际存有的元组集合 $r(R)$ 称为**关系实例**（relation instance）：
 
 $$
 r(R) \subseteq D_1 \times D_2 \times \dots \times D_n
@@ -40,7 +40,9 @@ $$
 | 投影去重 $\pi$ | `SELECT DISTINCT` | 默认 `SELECT` 实为 `SELECT ALL`，保留重复以省去去重代价[^pg-select] |
 | 元组无序 | 仅 `ORDER BY` 确立顺序 | 无 `ORDER BY` 时，“第一行”或 `LIMIT 3` 均属未定义顺序[^pg-select] |
 
-因此 `SELECT status FROM orders` 即使底层有主键也会输出大量重复 `'pending'`，只有写 `DISTINCT` 或使用默认去重的 `UNION` / `EXCEPT` 才会消重[^pg-select]。同理，没有 `ORDER BY` 就没有任何顺序承诺；即便写了 `ORDER BY created_at DESC LIMIT 3`，只要可能同微秒下单，仍须用唯一列打破并列（`ORDER BY created_at DESC, id DESC`），否则翻页就可能漏行或重行。
+表有主键时，`SELECT status FROM orders` 仍可能返回多条相同的 `'pending'`。投影要去重，可写 `SELECT DISTINCT`。`UNION` 和 `EXCEPT` 默认也会去重[^pg-select]。
+
+同样，`LIMIT 3` 只限制行数，返回顺序由 `ORDER BY` 决定。若多笔订单的创建时间能相同，可以用唯一的 `id` 打破并列，写作 `ORDER BY created_at DESC, id DESC`。[游标分页](/posts/api-engineering/pagination-filtering-batch-queries/)会用这两个排序键确定下一页从哪里继续。
 
 ### 键约束与参照完整性动作
 
@@ -88,16 +90,25 @@ Codd 区分了两级数据独立性（对应 ANSI/SPARC 内、概念、外三层
 | 除法 | $R \div S$ | 找出在 $R$ 中与 $S$ 全部元组皆配对的键 | 双重 `NOT EXISTS` 或分组计数相等 |
 | 广义聚合 | ${}_G\gamma_F(R)$ | 按 $G$ 分组并计算聚合函数 $F$ | `GROUP BY G` + `COUNT/SUM` |
 
-**关系除法**（relational division）$R \div S$ 尤为紧凑。设 $R(\text{customer\_id}, \text{sku})$ 为已购清单，要找出买齐礼包 $S(\text{sku})$ 全部商品的客户，可用两次集合差表达[^derived-algebra]：
+**关系除法**（relational division）可以找出买齐礼包全部条目的客户。设已购清单 $R$ 的两列是客户编号 $c$ 和商品编号，礼包 $S$ 只存商品编号。先从 $R$ 取出客户集合 $K$，再求出尚未购买的配对 $M$[^derived-algebra]。
 
 $$
-R \div S = \pi_{\text{customer\_id}}(R) - \pi_{\text{customer\_id}}\bigl((\pi_{\text{customer\_id}}(R) \times S) - R\bigr)
+\begin{aligned}
+K &= \pi_c(R), \\
+M &= (K \times S) - R, \\
+R \div S &= K - \pi_c(M).
+\end{aligned}
 $$
 
-括号内算出“本应购买却缺失的配对”，外层减掉“至少缺一件的客户”，恰好对应双重否定 `NOT EXISTS`（不存在一件礼包商品是该客户没买过的）。同理，“统计 `L` 开头客户的待支付订单数”可表为如下代数查询树：
+最后减去至少缺一件商品的客户。这对应双重 `NOT EXISTS`，也就是不存在该客户没买过的礼包商品。
+
+再看如何统计每位姓名以 `L` 开头的客户有多少笔待支付订单。先用选择算子把客户表筛成 $C_L$、把订单表筛成 $O_p$。用客户编号相等作为连接条件 $\theta$，把结果记为 $J$，然后按客户编号统计订单数。
 
 $$
-{}_{c.\text{id}}\gamma_{\text{COUNT}(o.\text{id})}\Bigl(\sigma_{c.\text{name}\text{ LIKE }\text{'L\%'}}(C) \bowtie_{c.\text{id} = o.\text{customer\_id}} \sigma_{o.\text{status} = \text{'pending'}}(O)\Bigr)
+\begin{gathered}
+J = C_L \bowtie_\theta O_p, \\
+{}_{c.\text{id}}\gamma_{\text{COUNT}(o.\text{id})}(J).
+\end{gathered}
 $$
 
 先执行下推选择 $\sigma$ 再做 $\bowtie$，能大幅压低中间元组数而不改变结果——这类等价规则正是[查询逻辑重写与等价变换](/posts/database-internals/query-processing-execution/#逻辑查询重写与等价变换)的理论基础[^algebra][^pg-query]。
@@ -171,7 +182,7 @@ ORDER BY c.id;
 
 ### 视图、可更新性与 WITH CHECK OPTION
 
-普通**视图**（view）是不物化存储的命名查询宏，会在重写阶段展开并与外层查询联合优化（预计算与刷新见[物化视图与写热点分桶](/posts/database-internals/denormalization-query-oriented-modeling/#物化视图增量维护与写热点分桶)）[^pg-view]。两类引擎在**可更新性**（updatability）上差异明显：
+普通**视图**（view）给查询命名。PostgreSQL 在重写阶段展开视图，再与外层查询一起优化[^pg-view]。若要预先存下查询结果，可使用[物化视图](/posts/database-internals/denormalization-query-oriented-modeling/#物化视图增量维护与写热点分桶)，并另行规定刷新时机。普通视图能否直接写入，取决于引擎和视图定义。
 
 - **PostgreSQL 自动可更新视图与 `WITH CHECK OPTION`**：若视图 `FROM` 仅引用单一基表（或可更新视图），且无 `GROUP BY`、`HAVING`、`DISTINCT`、`LIMIT`、集合运算、聚合或窗口函数，PostgreSQL 允许直接增删改并映射到底表[^pg-view]。对于带 `WHERE status = 'pending'` 的过滤视图，附加 `WITH CHECK OPTION`（可选 `LOCAL` 或 `CASCADED`）能防止插入 `'paid'` 后数据落库却从视图中“隐身”的越界写入[^pg-view]。
 - **SQLite 原生只读视图**：SQLite 所有原生视图一律拒绝直接修改，如需写入须编写 `INSTEAD OF` 触发器手动拦截校验并写入底表[^sqlite-view]。
@@ -247,13 +258,13 @@ PostgreSQL 与 SQLite 在五阶段上的具体对应如下[^pg-query][^pg-planne
 看清架构后就能理解 PostgreSQL 两类核心内存参数的设计分工[^pg-memory]：
 
 - **`shared_buffers`**（共享缓冲区）：实例级共享内存页缓存，所有后端共同读写磁盘页缓存；因同时存在操作系统页缓存，常从物理内存约四分之一起步再做基准调优，写回策略详见[缓冲池管理与写回边界](/posts/database-internals/storage-pages-tuples-heap-files/#缓冲池管理替换策略与写回边界)[^pg-memory][^db-arch]。
-- **`work_mem`**（工作内存）：单个排序或哈希算子（连接、聚合）可用的私有内存上限，超限后溢写临时文件（见[外部排序与三大连接算子](/posts/database-internals/query-processing-execution/#外部排序聚合与三大连接算子)）[^pg-memory]。
+- `work_mem` 是排序或哈希等操作开始写临时文件前的基本预算。哈希操作的预算还要乘以 `hash_mem_multiplier`，见[外部排序与连接算子](/posts/database-internals/query-processing-execution/#外部排序聚合与三大连接算子)[^pg-memory]。
 
 关键预算陷阱在于 **`work_mem` 按算子实例计数而非按连接计数**[^pg-memory]：一条含 3 个哈希连接和 1 次排序的查询在一个会话内即可并发开辟多份 `work_mem`，开启并行工作进程时还会成倍放大。未用连接池约束并发查询数而盲目调大 `work_mem`，极易在并发分析查询下触及 OOM killer 杀停实例。
 
 ## 实验：在 SQLite 中验证三值逻辑与字节码执行
 
-以下 Python 3 + `sqlite3` 脚本无需外部服务，兼容 Python 3.9 及以上版本，在同一内存库内顺序验证：三值逻辑（`CHECK`、`LEFT JOIN`、`NOT IN`）、视图只读与 `INSTEAD OF` 写守卫、参数绑定防注入以及 SQLite VDBE 字节码执行[^py-bind][^sqlite-opcode]。保存为 `query_lifecycle_3vl.py` 后运行 `python3 query_lifecycle_3vl.py`：
+以下 Python 3 + `sqlite3` 脚本无需外部服务，兼容 Python 3.9 及以上版本，在同一内存库内顺序验证：三值逻辑（`CHECK`、`LEFT JOIN`、`NOT IN`）、视图只读与 `INSTEAD OF` 写守卫、参数绑定防注入以及 SQLite VDBE 字节码执行[^py-bind][^sqlite-opcode]。保存为 `query_lifecycle_3vl.py` 后运行 `python query_lifecycle_3vl.py`：
 
 ```python title="query_lifecycle_3vl.py"
 import platform

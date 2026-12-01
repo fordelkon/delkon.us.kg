@@ -1,13 +1,13 @@
 ---
 title: "数据库内核（五）：查询处理、物理算子与优化器"
-description: "从 Volcano 迭代器与向量化模型出发，推导外部排序、聚合与三大连接算子的 I/O 代价，分析逻辑重写与 System R 动态规划，并用 PG 扩展统计及 SQLite/Python 实验揭示基数误估如何翻转连接计划。"
+description: "沿一条订单查询解释执行算子、外部排序、连接与代价优化，再用实验观察行数误估怎样改变计划。"
 publishDate: "2027-01-10T12:00:00+08:00"
 tags: ["database", "python"]
 ---
 
-前两篇打通了物理存储底座：[《数据库内核（三）：数据页、堆文件与缓冲池》](/posts/database-internals/storage-pages-tuples-heap-files/)解释了行版本怎样落进 8 KiB 槽位页和缓冲帧，[《数据库内核（四）：B+ 树、LSM 树与索引并发》](/posts/database-internals/indexes-btree-lsm-concurrency/)建立了有序索引和过滤定位路径。现在回到一条真实查询：表里有 10 万笔订单，其中 1,000 笔属于租户 7 且恰好全是待支付状态。拿着这两个条件去连接 80 万行订单明细，PostgreSQL 的计划在单表节点写出 `rows=10`，实际却吐出了 1,000 行——100 倍的估计偏差会怎样向上传导，把本来只需顺序读的哈希连接误判成上万次随机索引探查？
+一张表有 10 万笔订单，其中租户 7 有 1,000 笔，恰好全是待支付状态。查询这些订单及其明细时，PostgreSQL 估计订单扫描节点只会返回 10 行。相差的这 100 倍，足以让优化器偏向反复探查索引的计划，实际执行却可能做了许多原本能用一次扫描完成的工作。
 
-要看懂计划树里的每个节点和数字，需要沿着处理流水线拆解四层机制：算子之间怎么传递数据（执行模型）、阻塞算子如何消耗内存和磁盘（排序/聚合/连接）、关系代数怎样等价化简查询（逻辑重写），以及基于代价与统计的优化器为何会选对或选错路径。
+[堆页与缓冲池](/posts/database-internals/storage-pages-tuples-heap-files/)决定扫描的页在哪里，[索引结构](/posts/database-internals/indexes-btree-lsm-concurrency/)决定能否直接找到匹配行。接下来沿这条查询看算子如何交付数据、什么时候需要把中间结果写入临时文件，以及统计偏差怎样改变连接计划。
 
 ## 查询执行模型：从 Volcano 到向量化
 
@@ -45,16 +45,22 @@ SQL 描述结果集合（[关系代数语义](/posts/database-internals/relation
 
 ### 外部归并排序：路数推导与替换选择
 
-设输入占 $N$ 个磁盘页，可用内存为 $B$ 页（$N \ge 1$、$B \ge 3$；讨论外排时通常 $B \ll N$）。**外部归并排序**（External Merge Sort）按两阶段运行[^processing]：
+设输入占 $N$ 个磁盘页，可用内存为 $B$ 页，要求 $N \ge 1$、$B \ge 3$。讨论外排时通常 $B \ll N$。**外部归并排序**（external merge sort）先生成有序段，再逐趟归并[^processing]。
 
-- **阶段 0**（生成初始有序段）：每次读 $B$ 页进内存排好序写出，产出 $\lceil N / B \rceil$ 个初始段（若采用**替换选择**堆排序流式吐出，随机输入可把平均段长拉到约 $2B$ 页）。
-- **阶段 1…k**（多路归并）：留 1 页输出缓冲、$B - 1$ 页各读一路，每趟将段数缩减 $B - 1$ 倍，总趟数及总 I/O（假设最后结果也写回磁盘，每趟完整读写 $N$ 页）为：
+- 生成初始段时，每次读 $B$ 页到内存，排序后写成一个有序段，共得到 $\lceil N / B \rceil$ 段。若改用**替换选择**（replacement selection），随机输入下的平均段长约为 $2B$ 页。
+- 归并时留 1 页作输出缓冲，其余 $B - 1$ 页各读一路。每趟最多把 $B - 1$ 段合成一段。
+
+在初始段按固定批次生成、每趟完整读写 $N$ 页的模型里，令 $p$ 为总趟数，$C$ 为读写的总页数。
 
 $$
-\text{Passes} = 1 + \left\lceil \log_{B-1}\left(\left\lceil \frac{N}{B} \right\rceil\right) \right\rceil, \qquad \text{I/O Cost} = 2N \cdot \text{Passes}
+\begin{aligned}
+p &= 1 + \left\lceil \log_{B-1}
+  \left(\left\lceil N/B \right\rceil\right) \right\rceil \\
+C &= 2Np
+\end{aligned}
 $$
 
-例：表占 $N = 10{,}000$ 页（约 80 MiB），哪怕内存仅 $B = 101$ 页（约 800 KiB），阶段 0 产出 100 段，阶段 1 用 100 路输入直接一趟合完——共 2 趟即 $40{,}000$ 页 I/O[^processing]。
+例如，输入占 10,000 页，每页 8 KiB，约为 78 MiB。若内存有 101 页，先写出 100 个有序段，再用 100 路输入一次合完。全程 2 趟，读写共 40,000 页[^processing]。
 
 ### 排序聚合与哈希聚合的溢写边界
 
@@ -62,18 +68,22 @@ $$
 
 ### 三大连接算子与代价对比
 
-设外侧输入 $R$ 占 $\lvert R \rvert$ 页、含 $p_R$ 条元组，内侧 $S$ 占 $\lvert S \rvert$ 页、含 $p_S$ 条元组，内存预算 $B$ 页[^processing][^planner]：
+设外侧输入 $R$ 占 $r$ 页、含 $p_R$ 行，内侧 $S$ 占 $s$ 页，内存预算为 $B$ 页。以下用页数估算 I/O，并假设输出交给上层算子，不另计写出结果的成本[^processing][^planner]。
 
-1. **嵌套循环连接**（Nested Loop Join）：简单逐行探测 I/O 高达 $\lvert R \rvert + p_R \cdot \lvert S \rvert$；**分块嵌套循环**（BNLJ）一次把 $B - 2$ 页 $R$ 装进内存匹配整趟 $S$，降到 $\lvert R \rvert + \lceil \lvert R \rvert / (B - 2) \rceil \cdot \lvert S \rvert$；**索引嵌套循环**（INLJ）用外侧每行探测内侧索引，代价 $\lvert R \rvert + p_R \cdot c_{\text{probe}}$，当连接条件能转换为内侧索引支持的查找条件时才有探测收益；外侧小且每次探测代价低时很合适，但外侧一旦低估百倍就立刻变成随机读噩梦。
-2. **哈希连接**（Hash Join）：仅适等值连接。构建侧装进内存只需 $\lvert R \rvert + \lvert S \rvert$；装不下时 **Grace 哈希连接**先按 $h_1$ 把双边分区写出再逐桶用 $h_2$ 建表探测，总 I/O 约 $3(\lvert R \rvert + \lvert S \rvert)$（要求每个构建分区能装入内存；同一热点键下的元组经再次按键哈希仍在同一分区）；**混合哈希连接**把第 0 号桶常驻内存省下该桶的临时盘读写[^processing]。以 $\lvert R \rvert = 1{,}000$ 页、$\lvert S \rvert = 5{,}000$ 页、可用缓冲 $B = 100$ 页为例：分 99 个分区后每桶平均约 $1000/99 \approx 10.1$ 页，第二趟读回时即可轻松放进 100 页内存建立局部哈希表（注意还须为哈希表元数据与负载因子留出余量，因此理想构建桶规模常控制在 $B/2$ 附近）[^processing]。
-3. **排序归并连接**（Sort-Merge Join）：将双边排序后双游标同步推进（多对多重复键借 `mark/restore` 回溯），若每个重复键组可留在内存、无需反复从磁盘读取，且不计输出写盘，典型代价 $\text{Sort}(R) + \text{Sort}(S) + \lvert R \rvert + \lvert S \rvert$；若输入已由 B+ 树索引排好序可直接省去排序，输出本身也带序。
+**嵌套循环连接**（nested loop join）逐行探查内侧。每读一行外侧就扫一遍内侧时，代价为 $r + p_R s$。**分块嵌套循环**（BNLJ）每次把 $B - 2$ 页外侧装进内存，再扫一遍内侧。若连接条件能够转换为内侧索引支持的查找条件，**索引嵌套循环**（INLJ）可以逐行做索引探查。用 $c_{\text{probe}}$ 表示单次探查的平均页数，包含索引和可能的回表访问。
+
+**哈希连接**（hash join）用等值连接键建立哈希表。构建侧装得进内存时，两边各扫一遍即可。装不下时，**Grace 哈希连接**先用一个哈希函数把两边分区写出，再逐桶读回，用另一个哈希函数建表和探查。每个构建分区都要能装入内存。若单个热点键撑满分区，再按同一键哈希仍会把这些行分进同一桶，需要另行处理。**混合哈希连接**保留一个分区在内存中，省去该分区的临时文件读写[^processing]。
+
+例如，若构建侧为 1,000 页、探查侧为 5,000 页，内存有 100 页，分成 99 个分区后，构建侧平均每桶约 10 页。是否真能在第二趟装进内存，还取决于最大分区大小和哈希表自身开销[^processing]。
+
+**排序归并连接**（sort-merge join）按连接键同步推进两侧游标。若重复键在两边各有多行，执行器可以用 `mark/restore` 回访匹配组。下表用 $\text{Sort}(R)$ 和 $\text{Sort}(S)$ 表示两边额外排序的页 I/O；若索引已提供所需顺序，该侧排序成本为零。扫描输入通常各读一遍，大量重复匹配还可能带来额外回访。
 
 | 连接算子 | 适用条件 | 典型 I/O 代价（页数） | 适用与失效边界 |
 | --- | --- | --- | --- |
-| 分块嵌套循环 (BNLJ) | 任意条件 | $\lvert R \rvert + \left\lceil \frac{\lvert R \rvert}{B-2} \right\rceil \cdot \lvert S \rvert$ | 无索引且内存紧张时的兜底选项 |
-| 索引嵌套循环 (INLJ) | 可走内侧索引 | $\lvert R \rvert + p_R \cdot c_{\text{probe}}$ | 外侧极小极快；外侧基数低估时爆发大量随机回表读 |
-| Grace / 混合哈希连接 | 等值可哈希 | 内存够 $\lvert R \rvert + \lvert S \rvert$；溢写 $3(\lvert R \rvert + \lvert S \rvert)$ | 大表等值主力；热点键倾斜会引发多批临时文件溢写 |
-| 排序归并连接 (Merge) | 输入按可归并的等值连接键排序 | $\text{Sort}(R) + \text{Sort}(S) + \lvert R \rvert + \lvert S \rvert$ | 双边本就有序，或上游恰好需要按连接键排序时最划算 |
+| 分块嵌套循环 | 一般连接条件 | $r + \lceil r / (B - 2) \rceil s$ | 外侧能多装几页，内侧就可少被扫几遍 |
+| 索引嵌套循环 | 内侧有可用索引 | $r + p_R c_{\text{probe}}$ | 外侧行数低估时，可能发生大量随机回表读 |
+| 哈希连接 | 可哈希的等值条件 | 内存足够时 $r+s$；一次 Grace 分区时 $3(r+s)$ | 热点键会让部分分区偏大 |
+| 排序归并连接 | 可归并的连接条件 | $\text{Sort}(R) + \text{Sort}(S) + r+s$ | 输入已有序时可跳过排序 |
 
 ## 逻辑查询重写与等价变换
 
@@ -83,9 +93,18 @@ $$
 
 查询“租户 7 待支付订单购买过哪些商品号”时，核心逻辑重写有三招[^optimization]：
 
-1. **选择下推**（Selection Pushdown）：在内连接上将只涉单表的谓词压到扫描端（$\sigma_{p_R \land p_S}(R \bowtie S) \equiv \sigma_{p_R}(R) \bowtie \sigma_{p_S}(S)$），把 10 万行先滤成 1,000 行再关联明细，中间结果从 40 万行跌到 4,000 行。
+1. **选择下推**（selection pushdown）把只涉及单表的谓词压到扫描端。设 $p_R$ 与 $p_S$ 分别只引用 $R$ 和 $S$。内连接可作如下变换：
+
+   $$
+   \begin{aligned}
+   &\sigma_{p_R \land p_S}(R \bowtie S) \\
+   &\equiv \sigma_{p_R}(R) \bowtie \sigma_{p_S}(S)
+   \end{aligned}
+   $$
+
+   对下面的订单示例，先从 10 万行订单中筛出 1,000 行，再连接明细。连接的中间结果便从约 40 万行降为约 4,000 行。
 2. **投影下推**（Projection Pushdown）：尽早丢弃不参与连接与输出的宽列，但**不可擅自添加去重**以免改变重复商品统计。
-3. **连接交换律与结合律**：$R \bowtie S \equiv S \bowtie R$ 且 $(R \bowtie S) \bowtie T \equiv R \bowtie (S \bowtie T)$，打开多表连接顺序空间。
+3. 内连接的交换律允许 $R \bowtie S \equiv S \bowtie R$。结合律允许 $(R \bowtie S) \bowtie T$ 改写为 $R \bowtie (S \bowtie T)$。这两条规则给了优化器更多可选的连接顺序。
 
 ```mermaid title="过滤位置如何改变内连接的行数" description="示例中有 10 万行订单和 40 万行明细。先筛租户 7 的待支付订单，参与连接的订单降到 1,000 行。两条路径输出相同的商品号，也保留相同的重复行。"
 flowchart TB
@@ -135,13 +154,18 @@ PostgreSQL 用无量纲代价常量把页读与 CPU 累加进同一标尺[^plann
 - **等深直方图**（Equi-Depth Histogram，`histogram_bounds`）：剔除 MCV 后把剩余值划分成行数大体相等的区间桶，在倾斜分布密集处自动细化边界，精准估计范围查询[^statistics]。
 - **`n_distinct` 与包含假设**：估算不同值总数 $V(R,k)$，在等值连接、近似均匀分布、较小值域包含于较大值域且暂忽略 NULL 等假设下，教材的简化连接基数估算为 $\hat c=\frac{p_R p_S}{\max(V(R,k), V(S,k))}$，其中 $p_R,p_S$ 是两个输入的行数，与前文 I/O 公式中的页数分开计量。
 
-真正击溃优化器的是单列统计下的**独立性假设**[^row-estimates]：
+考虑开头的订单查询。令 $A$ 表示订单属于租户 7，$D$ 表示订单待支付。单列统计分别估计两者占全表的 1%。若假定谓词独立，联合选择率为两者之积。对 10 万行订单，估计行数 $\hat{c}$ 只有 10[^row-estimates]。
 
 $$
-\widehat{P}(\text{tenant\_id}=7 \land \text{status}=\text{'pending'}) = 0.01 \times 0.01 = 0.0001 \implies \hat{c} = 10
+\begin{gathered}
+\widehat{P}(A \land D) = 0.01^2 = 0.0001, \\
+\hat{c} = 100{,}000 \times 0.0001 = 10.
+\end{gathered}
 $$
 
-实际有 1,000 行同时满足两个条件。若上层用估出的 10 行为内侧索引探测计价，嵌套循环可能显得过于便宜；这种误差会继续传向后续连接[^error-prop]。PostgreSQL 10 引入多列函数依赖和去重统计，12 起可用多列 MCV 记录高频组合。应对照同一个扫描节点改前、改后的估计行数和实际行数。PostgreSQL 18 尚不使用扩展统计估计跨表连接谓词的选择率[^create-statistics][^pg12-mcv]。
+实际数据中，租户 7 的 1,000 笔订单都待支付。行数低估会压低优化器对索引嵌套循环的探查次数估计，误差还可能随多表连接继续放大[^error-prop]。
+
+PostgreSQL 可用 `CREATE STATISTICS` 收集列组合的统计信息。`mcv` 记录联合高频值，`dependencies` 记录列间依赖，`ndistinct` 估计组合后的不同值数量。它们能改善本例的单表估计。PostgreSQL 10 引入多列依赖和去重统计，12 起可记录多列 MCV。比较计划时要对照同一扫描节点的估计行数与实际行数。PostgreSQL 18 尚不使用扩展统计估算跨表连接的选择率[^create-statistics][^pg12-mcv]。
 
 ## 解读 EXPLAIN 与连接基数实验
 
@@ -265,7 +289,7 @@ ROLLBACK;
 
 ### 实验二：SQLite 访问路径与连接代价误估
 
-保存下面程序为 `query_planner_lab.py` 并运行 `python3 query_planner_lab.py`。**第一部分**（SQLite 内存库）验证加索引前后 `SCAN` 与 `SEARCH` 怎样利用 `rowid` 免除排序；**第二部分**（代价模型与 256 页缓存模拟）量化复现 `est=10` 怎样诱骗代价模型选中 `Index Nested Loop`，以及它在真实 1,000 笔订单、每单 8 条散落明细上付出的惨重物理 I/O 代价：
+保存下面程序为 `query_planner_lab.py` 并运行 `python query_planner_lab.py`。**第一部分**（SQLite 内存库）验证加索引前后 `SCAN` 与 `SEARCH` 怎样利用 `rowid` 免除排序；**第二部分**（代价模型与 256 页缓存模拟）量化复现 `est=10` 怎样诱骗代价模型选中 `Index Nested Loop`，以及它在真实 1,000 笔订单、每单 8 条散落明细上付出的惨重物理 I/O 代价：
 
 ```python title="query_planner_lab.py"
 import sqlite3

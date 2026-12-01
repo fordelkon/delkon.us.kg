@@ -1,11 +1,11 @@
 ---
 title: "数据库内核（四）：B+ 树、LSM 树与索引并发"
-description: "比较有序树、哈希与聚簇索引，推导 B+ 树扇出、前缀截断与 B-link 右链，拆解 LSM 树 SSTable、布隆过滤器与放大模型，并以 PG 覆盖索引、RocksDB 合并与 Python 模拟器实测验证。"
+description: "沿订单查询追踪 B+ 树定位、页分裂与覆盖索引，再比较 LSM 树的布隆过滤器、合并策略和读写开销。"
 publishDate: "2027-01-09T12:00:00+08:00"
 tags: ["database", "python", "cpp"]
 ---
 
-租户 7 要查第 40000 到 41000 分钟之间的订单与金额。上一篇[《数据库内核（三）：数据页、堆文件与缓冲池》](/posts/database-internals/storage-pages-tuples-heap-files/#槽位页与堆元组的物理布局)把单行记录存进了无序堆页；不建索引时，找这十笔订单就得顺着[堆文件分支](/posts/database-internals/storage-pages-tuples-heap-files/#堆文件组织空闲空间与-toast)从头扫到尾。建了索引之后，问题分成三条工程路线：沿 B+ 树定位时撞上并发页分裂去哪找新页？把金额塞进索引能否彻底绕开堆表？如果每秒写入几十万笔状态变更，把随机改页换成顺序追加的 LSM 树，读取和磁盘空间又会付出什么代价？
+租户 7 要查第 40000 分钟起的 1,000 分钟内下了哪些订单，以及各付了多少。若只把订单写入[无序堆页](/posts/database-internals/storage-pages-tuples-heap-files/#槽位页与堆元组的物理布局)，找出这十笔订单要扫完整个堆文件。加上按租户和分钟排序的索引后，查询可以直接找到时间范围的起点。沿这条路径继续看：页正在分裂时去哪找剩余的键，把金额也存进索引能省掉哪一次读？最后再比较 LSM 树怎样用追加和合并换取不同的读写成本。
 
 ## 索引组织分类与访问路径选择
 
@@ -45,9 +45,7 @@ tags: ["database", "python", "cpp"]
 - 100% 满页上限：$\lfloor 8152 / 20 \rfloor = 407$ 路分支。
 - 扇出估算：假设随机插入后的内部页平均使用 69.3% 的槽位，则有效扇出 $F \approx 407 \times 0.693 \approx 282$。这个填充率是本例的输入假设；实际值随分裂策略、键分布和装载方式变化。Yao 对随机插入的 2–3 树作过专门分析[^yao]。
 
-$$
-\text{3 层可寻址叶页} \approx F^2 \approx 79{,}524 \text{ 页}\ (\approx 621.3\text{ MiB}), \quad \text{4 层} \approx F^3 \approx 2.24 \times 10^7 \text{ 页}\ (\approx 171.1\text{ GiB})
-$$
+把根页和叶页都算入高度，有效扇出取 $F \approx 282$。三层树约可寻址 $F^2$ 个叶页，即约 79,524 页。四层树约可寻址 $F^3$ 个叶页，即约 2,243 万页。若页长为 8 KiB，对应的叶页容量分别约为 621 MiB 和 171 GiB。
 
 相反，**批量加载**（bulk loading）对已排序数据自底向上建树（PostgreSQL 默认 `fillfactor = 90`），无需中途分裂即可把页填到 90% 以上，体积明显小于先建索引再乱序插入[^btree]。
 
@@ -132,13 +130,18 @@ $$
 \varepsilon \approx \left(1 - e^{-kn/m}\right)^k
 $$
 
-令 $e^{-kn/m} = 1/2$ 取最值，得最优哈希次数 $k^* = \frac{m}{n}\ln 2 \approx 0.693\frac{m}{n}$；由此反解给定误判率 $\varepsilon$ 所需的**每键比特数**：
+在这个近似模型里，$e^{-kn/m} = 1/2$ 时的误判率最低。此时最优哈希次数 $k^*$ 约为 $0.693m/n$。给定目标误判率 $\varepsilon$，可以反算**每键比特数**：
 
 $$
-\frac{m}{n} \approx \frac{\ln(1/\varepsilon)}{(\ln 2)^2} \approx 1.44 \log_2\left(\frac{1}{\varepsilon}\right)
+\begin{aligned}
+\frac{m}{n} &\approx \frac{\ln(1/\varepsilon)}{(\ln 2)^2} \\
+            &\approx 1.44 \log_2(1/\varepsilon)
+\end{aligned}
 $$
 
-在典型配置 $m/n = 10$ bits/key、$k = 7$ 时，$\varepsilon \approx 0.819\%$（每百万键仅约 1.25 MB 内存即可拦截逾 99% 无效探测）[^bloom]。由于擦除比特会误伤共享比特的其他合法键，经典布隆过滤器不支持删除；好在 SSTable 不可变，且墓碑键同样须加入过滤器以防跳过删除标记让旧值复活。针对前缀查询与内存瓶颈，RocksDB 还支持**前缀布隆过滤器**（Prefix Bloom，支持 `Seek(prefix)` 裁剪）、**分区过滤块**，以及通过线性方程求解在同等误判率下省约 **25%–30%** 空间的 **Ribbon Filter**（约 7 bits/key 逼近 10-bit Bloom 精度）[^bloom][^ribbon]。
+每键用 10 比特、计算 7 次哈希时，假阳性率 $\varepsilon$ 约为 0.82%。每百万键约用 1.25 MB，便能排除超过 99% 的缺失键探查[^bloom]。
+
+经典布隆过滤器不能通过清空比特删除键，因为其他键可能占了同一位。SSTable 本身不可变，可以在生成时一次建好过滤器。墓碑键也要加入，否则查询可能跳过删除标记，读回旧值。RocksDB 另有**前缀布隆过滤器**（Prefix Bloom）和分区过滤块。内存紧张时还可考虑 Ribbon Filter，其空间和构建成本的取舍见参考资料[^bloom][^ribbon]。
 
 通用范围扫描无法利用整键过滤器，只能先靠各文件 `[min_key, max_key]` 范围剪枝，再把 MemTable 与相交 SSTable 游标放进最小堆执行 **k 路归并**（`MergingIterator`），沿途合并重复 `user_key` 旧版本与范围墓碑（`DeleteRange`）[^overview][^compact]。
 
@@ -148,7 +151,7 @@ $$
 
 后台**合并**（compaction）读取若干有序文件归并去重后写回新文件，主流演化出两派策略[^compact]：
 
-1. **分层合并**（Leveled Compaction，RocksDB 默认）：L0 文件范围相互重叠；$L_1 \dots L_k$ 层容量按倍数 $T$（典型 $T=10$）逐层放大，且**同层内文件键区间严格互不重叠**。$L_i$ 超限后挑文件与 $L_{i+1}$ 重叠区间一起归并重写。
+1. **分层合并**（leveled compaction）是 RocksDB 的默认策略。L0 的文件键区间可以互相重叠。从 $L_1$ 往下，同一层的文件键区间互不重叠，容量目标逐层乘以 $T$。例如 $T=10$ 时，下一层容量目标为上一层的十倍。某一层超出目标后，选中的文件与下一层键区间重叠的文件一起归并重写。
 2. **大小分层 / 通用合并**（Size-Tiered / Universal Compaction）：保留多段按新旧排序的有序段，攒够若干体量相近段或空间放大触及阈值时再整批并成更大段，大幅降低重写次数。
 
 ```mermaid title="LSM 的写入、分层合并与点查" description="写入经 WAL 和 MemTable 到达 L0，合并逐层下推版本。墓碑须保留到无更老值、也无快照依赖时。点查先查内存，再用范围和 Bloom 过滤器逐层排除文件。"

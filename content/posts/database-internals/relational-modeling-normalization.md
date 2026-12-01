@@ -1,11 +1,11 @@
 ---
 title: "数据库内核（二）：ER 建模、函数依赖与规范化"
-description: "从业务规则建立 ER 模型与七步关系映射，借助 Armstrong 公理、属性闭包与正则覆盖推导 1NF 至 4NF 边界，并分析无损连接、依赖保持权衡及 SQLite 验证。"
+description: "用订单宽表说明函数依赖和第一到第四范式，并在 SQLite 中验证无损连接与依赖保持的取舍。"
 publishDate: "2026-12-31T12:00:00+08:00"
 tags: ["database", "python"]
 ---
 
-订单 41 和 42 都购买了商品 `P7`。今天目录把 `P7` 从「青杯（Blue）」改名为「海青杯（Sea Blue）」，运营只在订单 41 的宽表记录里改了字，结果按 `P7` 检索同时搜出两个名字。判定这是否属于脏数据，先要回答领域语义问题：宽表这一列存的是商品**当前的目录名**，还是**下单瞬间收据上的历史快照**？若指后者，两笔不同时间的收据本就允许各写各的名字；若指前者，每卖一单都抄一遍目录名就会制造多份冲突副本。
+订单 41 和 42 都买了商品 `P7`。商品目录把「青杯」改名为「海青杯」，运营只更新了订单 41 的宽表记录。按商品号查，两笔订单显示不同名称。判定数据是否有误，得先问这列存的是什么。如果存的是成交时写在收据上的名字，两笔记录可以不同。如果存的是当前目录名，两笔都应随目录改变。
 
 在[《数据库内核（一）：关系模型、SQL 语义与系统架构》](/posts/database-internals/relational-architecture-query-lifecycle/#关系模型与数据独立性)中，我们看到主键与外键能够守住表内与跨表约束，却无法自动制止“把多类实体揉进同一张宽表”的冗余拷贝。本文假定商品名表示当前目录名、成交单价 `unit_price` 表示下单时刻的历史事实，从 ER 建模一路走到形式化规范化理论，并用 SQLite 验证无损重构、虚假元组与 3NF/BCNF 的权衡。
 
@@ -82,12 +82,23 @@ flowchart TB
 **函数依赖**（functional dependency，FD）用来形式化检验一张表是否混装了多类事实[^codd][^codd2][^design]。设 $R$ 为关系模式，$X, Y \subseteq R$。称 **$X \to Y$ 在 $R$ 上成立**，当且仅当对 $R$ 的**每个合法实例** $r(R)$，任意元组 $t_1, t_2 \in r$ 若满足 $t_1[X] = t_2[X]$，则必有 $t_1[Y] = t_2[Y]$：
 
 $$
-\forall t_1, t_2 \in r(R),\quad t_1[X] = t_2[X] \implies t_1[Y] = t_2[Y]
+t_1[X] = t_2[X] \implies t_1[Y] = t_2[Y].
 $$
 
 **函数依赖代表跨越全体合法状态的不变式，而非样本数据里的偶然相关**[^design]：今天库里只有一位买家叫 `Lin`，绝不意味着 $\text{buyer\_name} \to \text{buyer\_id}$ 成立。
 
-看开头未拆分的宽表 $R(o, n, b, \text{buyer}, s, \text{name}, \text{price})$（订单号、行号、买家编号、买家名、商品号、商品名、成交价），其核心依赖集 $F$ 为：$(o, n) \to (s, \text{price})$、$o \to b$、$b \to \text{buyer}$、$s \to \text{name}$。把四类事实塞进一张表会同时引发三类异常[^design]：
+回到开头的订单宽表 $R$。用 $o$、$n$ 表示订单号和行号，用 $b$、$\text{buyer}$ 表示买家编号和买家名，用 $s$、$\text{name}$、$\text{price}$ 表示商品编号、商品名和成交单价。这四类业务事实给出依赖集 $F$：
+
+$$
+\begin{aligned}
+(o,n) &\to (s,\text{price}) \\
+o &\to b \\
+b &\to \text{buyer} \\
+s &\to \text{name}
+\end{aligned}
+$$
+
+当四类事实共用一张表时，插入、修改和删除一类事实都可能牵连其他事实[^design]。
 
 - **修改异常**：`P7` 每卖出一次就复制一份商品名，漏改一行便造成名称分裂。
 - **插入异常**：尚未售出过的新品 `P9` 因明细主键 `(o, n)` 非空，不伪造假订单就无法录入目录。
@@ -117,13 +128,15 @@ $$
 
 该过程至多循环 $\lvert R \rvert$ 轮即可停机；判定 $X \to Y \in F^+$ 只需检验 $Y \subseteq X^+$，判定 $X$ 是否超键只需检验 $X^+ = R$[^design]。
 
-对宽表 $R(o, n, b, \text{buyer}, s, \text{name}, \text{price})$ 逐步求解候选键：
+接下来，计算这张宽表 $R$ 的候选键：
 
 1. **分类筛选核心属性**：从未出现在任何依赖右部的属性（包括两侧都未出现的属性）必属于**每一个**候选键（无外力能推出它们）；只在右部出现的 `R` 类属性不进入任何候选键；左右均现为 `B` 类。这里把必选属性记为 `L = {o, n}`、`B = {b, s}`、`R = {buyer, name, price}`。
 2. **逐步计算 $(o, n)^+$**：初始 `{o, n}` $\xrightarrow{o \to b}$ `{o, n, b}` $\xrightarrow{b \to \text{buyer}}$ `{o, n, b, buyer}` $\xrightarrow{(o,n) \to (s, \text{price})}$ `{o, n, b, buyer, s, price}` $\xrightarrow{s \to \text{name}}$ `{o, n, b, buyer, s, name, price} = R`。
 3. **得出结论**：必选核心 `{o, n}` 的闭包已覆满 $R$，故 `{o, n}` 是宽表唯一的候选键[^design]。
 
-在用依赖集指导模式合成前，还需把它化简为等价且极小的**正则覆盖**（canonical cover）$F_c$：满足 $F_c^+ = F^+$、左部互不相同（同左部右部已合并），且任何依赖的左右两侧都不含**无关属性**（extraneous attribute，剔除后闭包不变）[^design]。例如对 $\{A \to B,\; B \to C,\; AB \to C\}$：检查 $AB \to C$ 中左部属性 $B$ 是否多余，只需算 $(AB - \{B\})^+ = A^+$；因 $A \to B \to C$ 使 $A^+ = \{A, B, C\}$ 已含 $C$，故 $B$ 为无关属性，简化为 $A \to C$；再检验去除 $A \to C$ 后其余两式下 $A^+$ 仍包含 $C$，遂删去整条冗余依赖，得到最小正则覆盖 $\{A \to B,\; B \to C\}$[^design]。
+模式合成前，可以先化简依赖集。**正则覆盖**（canonical cover）$F_c$ 与原集合 $F$ 推出的依赖相同。左部相同的依赖合为一条，左右两边都去掉删后不影响依赖闭包的**无关属性**（extraneous attribute）[^design]。
+
+例如，给定 $A \to B$、$B \to C$ 和 $AB \to C$，只从 $A$ 出发，就能沿前两条依赖推出 $C$。因此第三条的左部可以去掉 $B$。化简得到的 $A \to C$ 也能由前两条推出，整条都可删去。最终保留 $A \to B$ 和 $B \to C$[^design]。
 
 ## 从第一范式到第四范式
 
@@ -152,10 +165,18 @@ $$
 这种由两个独立多值属性交叉产生的膨胀称为**多值依赖**（multivalued dependency，MVD），记作 $X \twoheadrightarrow Y$：令 $Z=R\setminus(X\cup Y)$。若两行 $t_1, t_2$ 拥有相同的 $X$ 值，则将它们的 $Y$ 分量互换构造的交叉行 $t_3, t_4$ 也必属于合法实例[^fagin][^design]：
 
 $$
-t_3[X] = t_4[X] = t_1[X],\quad t_3[Y] = t_1[Y],\; t_3[Z] = t_2[Z],\quad t_4[Y] = t_2[Y],\; t_4[Z] = t_1[Z]
+\begin{aligned}
+t_3[X] &= t_4[X] = t_1[X] \\
+t_3[Y] &= t_1[Y], \\
+t_3[Z] &= t_2[Z], \\
+t_4[Y] &= t_2[Y], \\
+t_4[Z] &= t_1[Z].
+\end{aligned}
 $$
 
-**第四范式**（4NF）要求每条非平凡多值依赖 $X \twoheadrightarrow Y$（$Y \nsubseteq X$ 且 $X \cup Y \neq R$）的决定项 $X$ 必须是超键[^fagin]。按 `buyer_id ->> phone` 将上表拆为 `buyer_phone(buyer_id, phone)` 与 `buyer_address(buyer_id, delivery_address)`，存储量立即从乘积 $m \times k$ 降回和 $m + k$。
+**第四范式**（4NF）要求每条非平凡多值依赖 $X \twoheadrightarrow Y$ 的决定项 $X$ 都是超键。这里「非平凡」指 $Y$ 不包含于 $X$，且 $X \cup Y \neq R$[^fagin]。
+
+按 `buyer_id ->> phone` 将上表拆为 `buyer_phone(buyer_id, phone)` 和 `buyer_address(buyer_id, delivery_address)`。如果买家有 $m$ 个电话、$k$ 个地址，拆分后只需记录 $m + k$ 行，原表则需要 $m \times k$ 行。
 
 | 范式级别 | 形式化准入条件 | 仍可能残留的冗余来源 |
 | --- | --- | --- |
@@ -174,7 +195,10 @@ $$
 无空值模型下，二元分解 $(R_1, R_2)$ 满足**无损连接**（lossless join）的充要条件是交集至少函数决定一侧全属性[^design][^ahu]：
 
 $$
-(R_1 \cap R_2) \to R_1 \in F^+ \quad \text{或} \quad (R_1 \cap R_2) \to R_2 \in F^+
+\begin{aligned}
+ &(R_1 \cap R_2) \to R_1 \in F^+ \\
+ &\text{或}\quad (R_1 \cap R_2) \to R_2 \in F^+
+\end{aligned}
 $$
 
 来看**虚假元组**（spurious tuples）的反例：取 $R(o, b, s)$ 表示“买家 $b$ 的订单 $o$ 买了商品 $s$”，唯一依赖 $o \to b$，合法事实只有 `(41, 7, 'P7')` 和 `(43, 7, 'P8')`。若按非键属性 `b` 误拆成 $R_1(o, b)$ 和 $R_2(b, s)$，交集 $\{b\}$ 不是任一表的超键；自然连接 $R_1 \bowtie R_2$ 会把 `b = 7` 的订单与商品交叉配对，吐出 4 行结果，多出 `(41, 7, 'P8')` 与 `(43, 7, 'P7')` 两行从未发生的假交易！若按决定项 `o` 拆成 $(o, b)$ 与 $(o, s)$，交集 $\{o\}$ 是 $(o, b)$ 的超键，连接精确还原原两行。同样，四表分拆每一步的交集（`sku`、`buyer_id`、`order_id`）皆为拆出表主键，配以非空外键防止内连接丢行，即可在全部合法数据上保无损[^pg-constraints]。
@@ -219,7 +243,7 @@ $$
 
 ## 实验：无损重构、虚假元组与约束验证
 
-下面用自包含的 Python 3 + `sqlite3` 脚本（兼容 Python 3.9 及以上版本）在同一内存库上实测三组结论：订单宽表异常与四表无损重构、有损分解造出的虚假元组反例，以及 BCNF 与 3NF 在 `(customer, sku, specialist)` 上的约束差异[^sqlite-fk][^sqlite-pragma][^sqlite-savepoint][^sqlite-rescode]。保存为 `normalization_lab.py` 并运行 `python3 normalization_lab.py`：
+下面用自包含的 Python 3 + `sqlite3` 脚本（兼容 Python 3.9 及以上版本）在同一内存库上实测三组结论：订单宽表异常与四表无损重构、有损分解造出的虚假元组反例，以及 BCNF 与 3NF 在 `(customer, sku, specialist)` 上的约束差异[^sqlite-fk][^sqlite-pragma][^sqlite-savepoint][^sqlite-rescode]。保存为 `normalization_lab.py` 并运行 `python normalization_lab.py`：
 
 ```python title="normalization_lab.py"
 import platform
