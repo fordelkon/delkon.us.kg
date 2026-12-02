@@ -1,4 +1,5 @@
 import { z } from "astro/zod";
+import { h } from "hastscript";
 import type { Image, Nodes, Parents } from "mdast";
 import { toString as mdastToString } from "mdast-util-to-string";
 import getReadingTime from "reading-time";
@@ -83,6 +84,33 @@ export function satteriPostLinksPlugin(): HastPluginDefinition {
 
 				destinations.push(href.data);
 				astro.frontmatter.postLinkDestinations = destinations;
+
+				// Keep the title marks clickable while decorating only the words between them.
+				const [label] = node.children;
+
+				if (
+					!href.data.startsWith("/posts/") ||
+					node.children.length !== 1 ||
+					label?.type !== "text"
+				)
+					return;
+
+				const title = /^《([^《》]+)》(.*)$/u.exec(label.value);
+
+				if (!title) return;
+
+				const [, name, suffix] = title;
+
+				return {
+					...node,
+					properties: { ...node.properties, "data-quoted-title": true },
+					children: [
+						{ type: "text", value: "《" },
+						h("span", name),
+						{ type: "text", value: "》" },
+						...(suffix ? [h("span", suffix)] : []),
+					],
+				};
 			},
 		},
 	};

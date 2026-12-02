@@ -73,11 +73,20 @@ export default {
 							textDecorationStyle: "wavy",
 							textDecorationColor:
 								"color-mix(in oklab, var(--color-printer-accent) 55%, transparent)",
-							textUnderlineOffset: "3px",
+							textUnderlineOffset: "0.16em",
+							"&[data-quoted-title]": {
+								textDecorationLine: "none",
+								"& > span": {
+									textDecoration: "inherit",
+									textDecorationLine: "underline",
+									textUnderlineOffset: "inherit",
+								},
+							},
 							"&:hover": {
 								"@media (hover: hover)": {
 									textDecorationColor: "var(--color-printer-accent)",
-									textDecorationThickness: "2px",
+									textDecorationThickness: "1px",
+									textUnderlineOffset: "0.16em",
 								},
 							},
 						},

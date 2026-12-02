@@ -137,6 +137,13 @@ const stylesheets = contentStyles(contentFrontmatter, {
 </BaseLayout>
 
 <style>
+	@media screen and (width < 28rem) {
+		/* Reclaim one character per line on the smallest receipts. */
+		:global(#main):has(> article) {
+			--receipt-content-inset: clamp(0.5rem, calc(6.25vw - 0.75rem), 1rem);
+		}
+	}
+
 	.receipt-reading-copy > :global(:is(h2, h3)) {
 		text-wrap: balance;
 	}
