@@ -141,8 +141,19 @@ const stylesheets = contentStyles(contentFrontmatter, {
 		text-wrap: balance;
 	}
 
-	.receipt-reading-copy > :global(p) {
+	.receipt-reading-copy > :global(p),
+	.receipt-reading-copy > :global(blockquote > p),
+	.receipt-reading-copy > :global(:is(ul, ol) li) {
+		text-align: justify;
 		text-wrap: pretty;
+
+		@media (width < 40rem) {
+			/* Keep adjacent full-width punctuation at its natural spacing. */
+			text-spacing-trim: space-all;
+			@supports not (text-spacing-trim: space-all) {
+				font-feature-settings: normal;
+			}
+		}
 	}
 
 	.article-tools {

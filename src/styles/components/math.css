@@ -1,6 +1,17 @@
-/* Leave room between inline math and adjacent CJK punctuation. */
+/* Keep closing punctuation with the inline formula at a line boundary. */
+.not-prose:has(> .katex) {
+	white-space: nowrap;
+}
+
+/* Move short formulas together and let longer ones wrap at KaTeX breakpoints. */
 .not-prose > .katex {
-	padding-inline: 0.14em;
+	display: inline-block;
+	box-sizing: border-box;
+	max-inline-size: 100%;
+	padding-inline: 0.22em;
+	text-align: start;
+	letter-spacing: normal;
+	white-space: normal;
 }
 
 .math-block {
