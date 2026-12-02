@@ -16,10 +16,10 @@ const LEVEL_LABELS = ["了解", "熟悉", "熟练", "掌握"];
 ---
 
 <!-- Two columns need room for the longest name as well as the proficiency marks. -->
-<ul class="grid grid-cols-1 gap-x-8 md:grid-cols-2">
+<ul class="skill-inventory grid gap-x-8">
 	{
 		skills.map((skill) => (
-			<li class="skill-inventory-row py-3 first:pt-0 last:pb-0 md:[&:nth-child(2)]:pt-0 md:[&:nth-last-child(2):nth-child(odd)]:pb-0">
+			<li class="skill-inventory-row py-2">
 				<AsciiIcon name={skill.name} />
 				<span class="skill-inventory-name font-mono text-sm text-printer-ink">
 					{skill.name}
@@ -43,3 +43,31 @@ const LEVEL_LABELS = ["了解", "熟悉", "熟练", "掌握"];
 		))
 	}
 </ul>
+
+<style>
+	.skill-inventory {
+		container-type: inline-size;
+		grid-template-columns: repeat(auto-fit, minmax(min(100%, 16.5rem), 1fr));
+	}
+
+	@container (max-width: 14rem) {
+		.skill-inventory-row {
+			flex-wrap: wrap;
+		}
+
+		.skill-inventory-name {
+			flex: 1 0 auto;
+		}
+
+		.skill-inventory-row :global(.ascii-icon),
+		.skill-inventory-bars,
+		.skill-inventory-name::after {
+			display: none;
+		}
+
+		.skill-inventory-row > :last-child {
+			width: auto;
+			text-align: start;
+		}
+	}
+</style>

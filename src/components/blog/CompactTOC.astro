@@ -114,7 +114,7 @@ const { items } = Astro.props;
 
 		private onToggle = () => {
 			if (!this.matches(":popover-open")) return;
-			const line = (document.querySelector(".printer-sticky")?.getBoundingClientRect().bottom ?? 0) + 32;
+			const line = Number.parseFloat(getComputedStyle(document.documentElement).scrollPaddingTop) + 1;
 			const links = [...this.querySelectorAll<HTMLAnchorElement>("nav a")];
 
 			const current = links.findLast((link) => {

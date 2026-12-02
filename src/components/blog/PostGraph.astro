@@ -102,6 +102,13 @@ const points = layoutPostGraph(postId, neighborhood);
 </script>
 
 <style>
+	/* In a short window the expanded text index uses the graph's space. */
+	@media (width >= 80rem) and (height <= 28rem) {
+		aside:has(:global(details[open])) post-link-graph {
+			display: none;
+		}
+	}
+
 	.graph-edges {
 		opacity: 0.5;
 	}

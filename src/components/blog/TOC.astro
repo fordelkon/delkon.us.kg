@@ -26,181 +26,120 @@ const { items } = Astro.props;
 </PostDisclosure>
 
 <script>
-	// Section observation follows Starlight's MIT-licensed TOC implementation:
-	// https://github.com/withastro/starlight/blob/main/packages/starlight/src/components-internals/TableOfContents/starlight-toc.ts
-	const tocHeadingSelector = ":where(h2, h3, h4)[id]";
 	let cleanup: (() => void) | undefined;
-	let activeNav: HTMLElement | null = null;
-
-	function stop(): void {
-		cleanup?.();
-		cleanup = undefined;
-		activeNav = null;
-	}
 
 	function initToc(): void {
+		cleanup?.();
+		cleanup = undefined;
+
 		const nav = document.querySelector<HTMLElement>("nav[data-toc]");
-
-		if (nav === activeNav) return;
-
-		stop();
 		const scrollRegion = nav?.closest<HTMLElement>("[data-post-disclosure-scroll]");
 		const details = nav?.closest("details");
+		const article = document.querySelector("article[data-pagefind-body]");
 
-		if (!nav || !scrollRegion || !details) return;
+		if (!nav || !scrollRegion || !details || !article) return;
 
-		const links = [...nav.querySelectorAll<HTMLAnchorElement>("a[href^='#']")];
+		const sections = [...nav.querySelectorAll<HTMLAnchorElement>("a[href^='#']")].flatMap((link) => {
+			const heading = document.getElementById(decodeURIComponent(link.hash.slice(1)));
 
-		if (!links.length) return;
+			if (!heading) return [];
+			heading.tabIndex = -1;
 
-		activeNav = nav;
+			return [{ heading, link }];
+		});
+
 		const marker = nav.querySelector<HTMLElement>("[data-toc-marker]");
-		const motion = window.matchMedia("(prefers-reduced-motion: reduce)");
+		const wide = matchMedia("(min-width: 80rem)");
 		const bindings = new AbortController();
-		let observer: IntersectionObserver | undefined;
-		let resizeTimer: ReturnType<typeof setTimeout> | undefined;
-		let frame: number | undefined;
+		const options = { signal: bindings.signal };
+		let frame = 0;
 		let current: HTMLAnchorElement | undefined;
+		let layoutChanged = true;
 
-		const measureActive = (): void => {
-			if (!current || !details.open || !nav.getClientRects().length) return;
-			const linkRect = current.getBoundingClientRect();
+		function measure(): void {
+			frame = 0;
 
-			if (!linkRect.height) return;
+			if (!wide.matches || !details?.open || !nav || !scrollRegion) return;
+
+			// Use the same reading line as native fragment navigation. A jump can
+			// land midway through a long section without crossing a visible heading.
+			const line = Number.parseFloat(getComputedStyle(document.documentElement).scrollPaddingTop) + 1;
+			let lower = 0;
+			let upper = sections.length;
+
+			while (lower < upper) {
+				const middle = Math.floor((lower + upper) / 2);
+				const section = sections[middle];
+
+				if (section && section.heading.getBoundingClientRect().top <= line) lower = middle + 1;
+				else upper = middle;
+			}
+
+			const link = sections[lower - 1]?.link;
+
+			if (link === current && !layoutChanged) return;
+			layoutChanged = false;
+
+			if (current !== link) {
+				current?.removeAttribute("aria-current");
+				link?.setAttribute("aria-current", "location");
+				current = link;
+			}
+
+			if (!link) {
+				if (marker) marker.style.opacity = "0";
+
+				return;
+			}
+
+			const linkRect = link.getBoundingClientRect();
 
 			if (marker && marker.offsetHeight) {
-				const navRect = nav.getBoundingClientRect();
-				marker.style.transform = `translateY(${linkRect.top - navRect.top}px) scaleY(${linkRect.height / marker.offsetHeight})`;
+				const offset = linkRect.top - nav.getBoundingClientRect().top;
+				marker.style.transform = `translateY(${offset}px) scaleY(${linkRect.height / marker.offsetHeight})`;
 				marker.style.opacity = "1";
 			}
 
-			// Pointer and keyboard interaction take priority over automatic scrolling.
 			if (scrollRegion.matches(":hover, :focus-within")) return;
+
 			const regionRect = scrollRegion.getBoundingClientRect();
-			const scrollPadding = getComputedStyle(scrollRegion).scrollPaddingBlockEnd;
-			const visibleBottom = regionRect.bottom - (Number.parseFloat(scrollPadding) || 0);
+			const padding = Number.parseFloat(getComputedStyle(scrollRegion).scrollPaddingBlockEnd) || 0;
 
-			if (linkRect.top < regionRect.top || linkRect.bottom > visibleBottom) {
-				scrollRegion.scrollTo({
-					behavior: motion.matches ? "instant" : "smooth",
-					top:
-						scrollRegion.scrollTop +
-						linkRect.top -
-						regionRect.top -
-						regionRect.height / 2 +
-						linkRect.height / 2,
-				});
+			if (linkRect.top < regionRect.top || linkRect.bottom > regionRect.bottom - padding) {
+				scrollRegion.scrollTop += linkRect.top - regionRect.top - (regionRect.height - linkRect.height) / 2;
 			}
-		};
+		}
 
-		const scheduleMeasure = (): void => {
-			if (frame !== undefined) cancelAnimationFrame(frame);
-			frame = requestAnimationFrame(() => {
-				frame = undefined;
-				measureActive();
-			});
-		};
+		function schedule(): void {
+			if (!frame && wide.matches && details?.open) frame = requestAnimationFrame(measure);
+		}
 
-		const activate = (link: HTMLAnchorElement): void => {
-			if (link === current) return;
+		function remeasure(): void {
+			layoutChanged = true;
+			schedule();
+		}
 
-			current?.removeAttribute("aria-current");
-			link.setAttribute("aria-current", "location");
-			current = link;
-			scheduleMeasure();
-		};
+		window.addEventListener("scroll", schedule, { ...options, passive: true });
+		wide.addEventListener("change", remeasure, options);
+		details.addEventListener("toggle", remeasure, options);
 
-		const headingFor = (element: Element | null): HTMLElement | null => {
-			let el = element;
-
-			while (el && !el.matches("article, main")) {
-				if (el instanceof HTMLElement && el.matches(tocHeadingSelector)) return el;
-				const childHeading = el.querySelector<HTMLElement>(tocHeadingSelector);
-
-				if (childHeading) return childHeading;
-				let previous = el.previousElementSibling;
-
-				while (previous?.lastElementChild) previous = previous.lastElementChild;
-				el = previous ?? el.parentElement;
-			}
-
-			return null;
-		};
-
-		const setCurrent: IntersectionObserverCallback = (entries) => {
-			for (const { isIntersecting, target } of entries) {
-				if (!isIntersecting) continue;
-				const heading = headingFor(target);
-
-				if (!heading) continue;
-
-				const link = links.find(
-					(candidate) => candidate.hash === `#${encodeURIComponent(heading.id)}`,
-				);
-
-				if (link) {
-					activate(link);
-					break;
-				}
-			}
-		};
-
-		const observe = (): void => {
-			observer?.disconnect();
-			observer = undefined;
-
-			if (!details.open || !nav.getClientRects().length) return;
-
-			const headerHeight = document.querySelector("header")?.getBoundingClientRect().height ?? 0;
-			const top = headerHeight + 32;
-			// A narrow band below the pinned housing tracks sections across long paragraphs.
-			observer = new IntersectionObserver(setCurrent, {
-				rootMargin: `-${top}px 0% ${top + 53 - document.documentElement.clientHeight}px`,
-			});
-
-			const targets = document.querySelectorAll(
-				[
-					`article :where(${tocHeadingSelector})`,
-					`article :where(${tocHeadingSelector}) ~ *:not(:has(${tocHeadingSelector}))`,
-					`article > *:not(:has(${tocHeadingSelector}))`,
-				].join(","),
-			);
-
-			for (const target of targets) observer.observe(target);
-			scheduleMeasure();
-		};
-
-		const onResize = (): void => {
-			observer?.disconnect();
-			observer = undefined;
-			clearTimeout(resizeTimer);
-			resizeTimer = setTimeout(observe, 200);
-		};
-
-		window.addEventListener("resize", onResize, { signal: bindings.signal });
-		details.addEventListener("toggle", observe, { signal: bindings.signal });
-
-		const geometry = new ResizeObserver(() => {
-			if (observer) scheduleMeasure();
-		});
-
+		const geometry = new ResizeObserver(remeasure);
 		geometry.observe(nav);
 		geometry.observe(scrollRegion);
-		observe();
+		geometry.observe(article);
+		schedule();
 
 		cleanup = () => {
 			bindings.abort();
-			observer?.disconnect();
 			geometry.disconnect();
-			clearTimeout(resizeTimer);
-
-			if (frame !== undefined) cancelAnimationFrame(frame);
+			cancelAnimationFrame(frame);
+			current?.removeAttribute("aria-current");
 		};
 	}
 
-	initToc();
-
 	document.addEventListener("astro:page-load", initToc);
 
-	document.addEventListener("astro:before-swap", stop);
+	document.addEventListener("astro:before-swap", () => cleanup?.());
+
+	initToc();
 </script>

@@ -13,8 +13,8 @@
    components layer: no other rule competes for these property names, so
    the layer placement has no cascade effect. */
 :root {
-	--desk-inline-inset: clamp(0.5rem, calc(2vw - 0.25rem), 0.75rem);
-	--paper-inset: clamp(0.5rem, calc(20vw - 7rem), 2.5rem);
+	--desk-inline-inset: clamp(min(0.5rem, 2.5vi), calc(2vw - 0.25rem), 0.75rem);
+	--paper-inset: clamp(min(0.5rem, 2.5vi), calc(20vw - 7rem), 2.5rem);
 	/* Short receipts keep a visible sheet without stretching sparse archives
 	   to most of the viewport. svh stays steady as mobile browser chrome moves. */
 	--paper-min-height: 50svh;
@@ -29,7 +29,7 @@
 	--printer-key-size: 2.5rem;
 
 	/* The receipt and search dialog share the printed paper surface. */
-	--paper-dot-ink: rgb(0 0 0 / 3.6%);
+	--paper-dot-ink: rgb(0 0 0 / 2.2%);
 	--paper-texture:
 		radial-gradient(circle, var(--paper-dot-ink) 0.6px, transparent 0.6px),
 		url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='180' height='180'%3E%3Cfilter id='grain'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.82' numOctaves='2' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='180' height='180' filter='url(%23grain)' opacity='.022'/%3E%3C/svg%3E");
@@ -37,7 +37,7 @@
 }
 
 html[data-theme="dark"] {
-	--paper-dot-ink: rgb(255 255 255 / 2.8%);
+	--paper-dot-ink: rgb(255 255 255 / 1.8%);
 	--paper-shadow: 0 8px 24px rgb(0 0 0 / 52%), 0 1px 3px rgb(0 0 0 / 35%);
 	--paper-drop-shadow: drop-shadow(0 8px 24px rgba(0, 0, 0, 0.52))
 		drop-shadow(0 1px 3px rgba(0, 0, 0, 0.35));
@@ -188,7 +188,7 @@ html[data-theme="dark"] .printer-header-border {
 		0 1px 1px rgba(0, 0, 0, 0.08);
 }
 .printer-btn {
-	@apply px-4 font-mono text-[0.6875rem] tracking-widest uppercase;
+	@apply px-4 font-mono text-xs font-medium tracking-[0.07em] uppercase;
 }
 .printer-keycap {
 	padding: 0;
@@ -340,6 +340,17 @@ html[data-theme="dark"] .printer-led {
    clips the brand plate and shifts the housing when a control gains focus. */
 .printer-sticky {
 	top: 0;
+}
+
+html[data-tall-housing] .printer-sticky {
+	top: auto;
+}
+
+/* In a short reading window the housing feeds offscreen with the sheet. */
+@media (width < 80rem) and (height <= 28rem) {
+	.printer-sticky {
+		top: auto;
+	}
 }
 
 .printer-sticky::after {

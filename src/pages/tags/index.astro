@@ -21,7 +21,7 @@ const tags = await getTagDirectory();
 				<h2 id={`group-${group.id}`} class="receipt-section-title mb-(--receipt-heading-gap)">
 					{group.title}
 				</h2>
-				<ul class="receipt-group-rule grid gap-x-8 sm:grid-cols-2" role="list">
+				<ul class="tag-directory receipt-group-rule grid gap-x-6" role="list">
 					{members.map((tag) => (
 						<li>
 							<a class="receipt-row-link group -mx-2 flex min-h-11 items-baseline gap-2 rounded-xs px-2 py-2.5" href={tagUrl(tag.id)}>
@@ -46,3 +46,9 @@ const tags = await getTagDirectory();
 		);
 	})}
 </PageLayout>
+
+<style>
+	.tag-directory {
+		grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr));
+	}
+</style>

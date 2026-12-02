@@ -9,9 +9,17 @@ type Props<Tag extends HTMLTag> = Polymorphic<{ as: Tag }> & {
 	post: CollectionEntry<"post">;
 	withDesc?: boolean;
 	showSeries?: boolean;
+	withinYear?: boolean;
 };
 
-const { as: Tag = "div", post, withDesc = false, showSeries = false } = Astro.props;
+const {
+	as: Tag = "div",
+	post,
+	withDesc = false,
+	showSeries = false,
+	withinYear = false,
+} = Astro.props;
+
 const series = showSeries ? await getSeriesContext(post) : undefined;
 const seriesPrefix = series?.group.title.replace(/系列$/u, "");
 
@@ -21,7 +29,7 @@ const showSeriesLabel = Boolean(
 ---
 
 <a
-	class="receipt-row receipt-row-link receipt-compact-row"
+	class:list={["receipt-row receipt-row-link receipt-compact-row", { "timeline-preview": withinYear }]}
 	href={entryUrl(post)}
 >
 	<Tag
@@ -36,15 +44,40 @@ const showSeriesLabel = Boolean(
 	<span class="receipt-meta flex flex-wrap items-baseline gap-x-2 sm:contents">
 		{showSeriesLabel && series && (
 			<>
-				<span class="whitespace-normal text-[0.6875rem] text-printer-ink-light/75 sm:col-span-full sm:row-start-2">{series.group.title}</span>
+				<span class="whitespace-normal text-xs text-printer-ink-light sm:col-start-1 sm:row-start-2">{series.group.title}</span>
 				<span aria-hidden="true" class="text-printer-ink-light/35 sm:hidden">·</span>
 			</>
 		)}
-		<FormattedDate class="sm:col-start-2 sm:row-start-1 sm:justify-self-end" date={post.data.publishDate} />
+		<FormattedDate
+			class="sm:col-start-2 sm:row-start-1 sm:justify-self-end"
+			date={post.data.publishDate}
+			dateTimeOptions={withinYear ? { year: undefined } : {}}
+		/>
 	</span>
 	{withDesc && (
-		<p class="mt-1 line-clamp-2 font-serif text-sm leading-relaxed text-printer-ink-light sm:col-span-full">
+		<p class="mt-1 line-clamp-2 font-serif text-[0.9375rem] leading-[1.65] text-printer-ink-light sm:col-span-full">
 			{post.data.description}
 		</p>
 	)}
 </a>
+
+<style>
+	@media (min-width: 40rem) {
+		.timeline-preview {
+			grid-template-columns: 5ch minmax(0, 1fr);
+			column-gap: 1.25rem;
+			padding-block: 0.875rem;
+		}
+
+		.timeline-preview > :first-child,
+		.timeline-preview > p,
+		.timeline-preview .receipt-meta > span {
+			grid-column: 2;
+		}
+
+		.timeline-preview :global(time) {
+			grid-column: 1;
+			justify-self: start;
+		}
+	}
+</style>

@@ -16,20 +16,62 @@
 /* Footnote entries read like the small print under a receipt. */
 .prose section[data-footnotes] {
 	margin-top: var(--receipt-section-gap);
+	margin-inline: var(--receipt-reading-inset, 0px);
 	padding-top: 1.25rem;
 	border-top: 1px dashed var(--receipt-rule);
 	font-size: 0.875em;
 }
 
-.prose section[data-footnotes] ol {
+.prose section[data-footnotes] > h2 {
+	margin-block: 0 0.875rem;
+	font-size: 1.125rem;
+	line-height: 1.45;
+}
+
+.prose section[data-footnotes] > ol {
+	margin-block: 0;
+	padding-inline-start: 1.65em;
 	text-wrap: pretty;
+}
+
+.prose section[data-footnotes] > ol > li {
+	margin-block: 0;
+	padding-inline-start: 0.15em;
+}
+
+.prose section[data-footnotes] > ol > li + li {
+	margin-block-start: 0.85em;
+}
+
+.prose section[data-footnotes] li::marker {
+	font-family: var(--font-mono);
+	font-size: 0.875em;
+	font-variant-numeric: tabular-nums;
+	color: var(--color-printer-ink-light);
+}
+
+.prose section[data-footnotes] li > p {
+	margin-block: 0.4em;
+	line-height: 1.7;
+}
+
+/* Reference titles often contain several API names in a single link. */
+.prose section[data-footnotes] code:not(pre code) {
+	border: 0;
+	padding: 0;
+	background: none;
+	font-size: 0.93em;
 }
 
 /* Keep each return arrow and its superscript together when a queue wraps. */
 .prose section[data-footnotes] a[data-footnote-backref] {
 	@apply no-underline;
-	display: inline-block;
-	padding: 0.3em 0.25em;
+	display: inline-flex;
+	align-items: baseline;
+	justify-content: center;
+	min-inline-size: 1.5rem;
+	min-block-size: 1.5rem;
+	line-height: 1.5rem;
 	margin-inline-start: 0.15em;
 	color: color-mix(in oklab, var(--color-printer-ink) 70%, transparent);
 	font-family: var(--font-mono);

@@ -11,10 +11,7 @@ const isExternal = href.startsWith("http");
 
 <a
 	href={href}
-	class:list={[
-		"printer-link group rounded-xs focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-printer-link",
-		icon && "whitespace-nowrap",
-	]}
+	class="printer-link group rounded-xs wrap-anywhere focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-printer-link"
 	{...(isExternal ? { target: "_blank", rel: "noreferrer" } : {})}
 >
 	{icon && (

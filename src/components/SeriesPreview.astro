@@ -18,34 +18,30 @@ const lastDate = new Date(Math.max(...dates));
 const firstFull = getFormattedDate(firstDate);
 const lastFull = getFormattedDate(lastDate);
 
-const dateRange =
-	firstFull === lastFull
-		? firstFull
-		: firstDate.getFullYear() === lastDate.getFullYear()
-			? `${firstFull} – ${getFormattedDate(lastDate, { year: undefined })}`
-			: `${firstFull} – ${lastFull}`;
+const rangeEnd =
+	firstDate.getFullYear() === lastDate.getFullYear()
+		? getFormattedDate(lastDate, { year: undefined })
+		: lastFull;
 ---
 
 <a
 	href={seriesUrl(group.id)}
-	class="series-preview receipt-row-link -mx-2 flow-root rounded-xs px-2 py-4 sm:flex sm:items-center sm:gap-6"
+	class="series-preview receipt-row-link -mx-2 grid grid-cols-[minmax(0,1fr)_auto] items-start gap-x-4 gap-y-1.5 rounded-xs px-2 py-4 sm:grid-cols-[auto_minmax(0,1fr)] sm:gap-x-6"
 >
-	<span aria-hidden="true" class="series-booklet float-end mb-1 ms-3 w-16 sm:float-none sm:m-0 sm:w-24 sm:shrink-0">
+	<span aria-hidden="true" class="series-booklet col-start-2 row-start-1 w-14 self-center sm:col-start-1 sm:row-span-3 sm:w-24">
 		<SeriesIllustration series={group.id} class="series-cover" />
 	</span>
-	<div class="min-w-0">
-		<Tag class="font-serif text-xl leading-snug font-semibold text-balance">{group.title}</Tag>
-		{group.description && (
-			<p class="mt-1 font-serif text-sm leading-relaxed text-pretty text-printer-ink-light">{group.description}</p>
-		)}
-		<p class="mt-2 flex flex-wrap items-baseline gap-x-2 receipt-meta">
-			<span>{group.sections.length > 0 ? "专题索引" : "连续教程"}</span>
-			<span aria-hidden="true" class="text-printer-ink-light/40">·</span>
-			<span>{group.entries.length} 篇</span>
-			<span aria-hidden="true" class="text-printer-ink-light/40">·</span>
-			<span>{dateRange}</span>
-		</p>
-	</div>
+	<Tag class="col-start-1 row-start-1 self-center font-serif text-xl leading-snug font-semibold text-balance wrap-anywhere sm:col-start-2">{group.title}</Tag>
+	{group.description && (
+		<p class="col-span-full font-serif text-[0.9375rem] leading-relaxed text-pretty text-printer-ink-light sm:col-start-2">{group.description}</p>
+	)}
+	<p class="col-span-full mt-1 flex flex-wrap items-baseline gap-x-2 receipt-meta sm:col-start-2">
+		<span>{group.sections.length > 0 ? "专题索引" : "连续教程"}</span>
+		<span aria-hidden="true" class="text-printer-ink-light/40">·</span>
+		<span>{group.entries.length} 篇</span>
+		<span aria-hidden="true" class="text-printer-ink-light/40">·</span>
+		<span class="inline-flex flex-wrap gap-x-[0.5ch]"><span>{firstFull}</span>{firstFull !== lastFull && <span>– {rangeEnd}</span>}</span>
+	</p>
 </a>
 
 <style>
@@ -56,6 +52,14 @@ const dateRange =
 
 	.series-booklet:not(:has(img)) {
 		display: none;
+	}
+
+	.series-preview:not(:has(img)) {
+		grid-template-columns: minmax(0, 1fr);
+	}
+
+	.series-preview:not(:has(img)) > :not(.series-booklet) {
+		grid-column: 1;
 	}
 
 	.series-booklet::before,

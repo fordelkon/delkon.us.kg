@@ -208,6 +208,10 @@ const stylesheets = contentStyles(contentFrontmatter, {
 		const motion = window.matchMedia("(prefers-reduced-motion: reduce)");
 
 		scrollBtn.addEventListener("click", () => {
+			document.getElementById("post-title")?.focus({ preventScroll: true });
+
+			if (location.hash) history.replaceState(history.state, "", location.pathname + location.search);
+
 			document.documentElement.scrollTo({
 				behavior: motion.matches ? "instant" : "smooth",
 				top: 0,

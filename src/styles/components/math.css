@@ -14,6 +14,17 @@
 	white-space: normal;
 }
 
+/* Unmeasured formulas can scroll with JavaScript disabled. Short formulas
+   recover their native math baseline once the rendered widths are known. */
+@media screen {
+	.not-prose > .katex:not([data-formula-fits]) {
+		overflow-x: auto;
+		overscroll-behavior-inline: contain;
+		vertical-align: middle;
+		scrollbar-width: thin;
+	}
+}
+
 .math-block {
 	margin-block: 1.5em;
 	overflow-x: auto;
@@ -24,8 +35,9 @@
 	scrollbar-width: thin;
 }
 
-.math-block:focus-visible {
-	outline: 2px solid var(--color-printer-accent);
+.math-block:focus-visible,
+.not-prose > .katex:focus-visible {
+	outline: 2px solid var(--color-printer-link);
 	outline-offset: 2px;
 	border-radius: 2px;
 }

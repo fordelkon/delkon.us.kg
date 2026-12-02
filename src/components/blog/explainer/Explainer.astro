@@ -37,8 +37,8 @@ const conditionAt = (index: number) => control?.options[Math.floor(index / steps
 		)}
 		<div class="step-explainer-visual">
 			{frames.map((frame, index) => (
-				<div class="step-explainer-frame" data-condition={conditionAt(index)} data-readout={frame.readout} aria-hidden={interactive && index > 0 ? "true" : undefined}>
-					<div role={!interactive ? "img" : undefined} aria-label={!interactive ? description : undefined}>
+				<div class="step-explainer-frame" data-condition={conditionAt(index)} data-readout={frame.readout} inert={interactive && index > 0} aria-hidden={interactive && index > 0 ? "true" : undefined}>
+					<div class="explainer-artwork" role={!interactive ? "img" : undefined} aria-label={!interactive ? description : undefined}>
 						<Diagram frame={frame} id={interactive ? `${sceneId}-${index}-artwork` : undefined} marker={`${sceneId}-arrow-${index}`} height={scene.diagramHeight} />
 					</div>
 					<p class="explainer-note">{frame.note}</p>
@@ -76,9 +76,11 @@ const conditionAt = (index: number) => control?.options[Math.floor(index / steps
 					{frames.map((frame, index) => (
 						<li>
 							{control && index % steps === 0 && <strong>{control.label} · {conditionAt(index)}</strong>}
-							<svg class="explainer-diagram" viewBox={viewBox} aria-hidden="true" focusable="false">
-								<use href={`#${sceneId}-${index}-artwork`} />
-							</svg>
+							<div class="explainer-artwork">
+								<svg class="explainer-diagram" viewBox={viewBox} aria-hidden="true" focusable="false">
+									<use href={`#${sceneId}-${index}-artwork`} />
+								</svg>
+							</div>
 							<p>{frame.note}</p>
 						</li>
 					))}

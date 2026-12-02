@@ -203,6 +203,24 @@
 	margin-inline: auto;
 	font-size: var(--diagram-node-font-size);
 }
+
+@media screen {
+	.explainer-artwork {
+		overflow-x: auto;
+		overscroll-behavior-inline: contain;
+		scrollbar-width: thin;
+	}
+
+	.explainer-artwork .explainer-diagram {
+		/* A 360-unit viewBox with 15-unit labels needs 18rem for 0.75rem text. */
+		min-inline-size: 18rem;
+	}
+
+	.explainer-artwork:focus-visible {
+		outline: 2px solid var(--color-printer-link);
+		outline-offset: -2px;
+	}
+}
 .explainer-node {
 	color: var(--color-printer-ink);
 }

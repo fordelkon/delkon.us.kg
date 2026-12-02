@@ -120,6 +120,8 @@ export default {
 						},
 						blockquote: {
 							fontWeight: "400",
+							fontStyle: "normal",
+							quotes: "none",
 							borderInlineStartWidth: "2px",
 							borderColor: "color-mix(in oklab, var(--color-printer-ink) 20%, transparent)",
 							color: "color-mix(in oklab, var(--color-printer-ink) 75%, transparent)",

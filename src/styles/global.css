@@ -133,13 +133,28 @@
 		}
 	}
 
-	/* Leave room for the utility row when the sticky housing wraps. */
-	:target {
-		scroll-margin-block-start: calc(9.5rem + 4ex);
-	}
-	@media (max-width: 22rem) {
-		:target {
-			scroll-margin-block-start: calc(12.5rem + 4ex);
+	/* Keep focus and fragment navigation in the visible part of the paper. */
+	@media screen {
+		html {
+			scroll-padding-block-start: var(--housing-clearance, 10rem);
+		}
+		@media (22rem <= width < 40rem) {
+			html {
+				scroll-padding-block-start: var(--housing-clearance, 8rem);
+			}
+		}
+		@media (width < 22rem) {
+			html {
+				scroll-padding-block-start: var(--housing-clearance, 11.5rem);
+			}
+		}
+		@media (width < 80rem) and (height <= 28rem) {
+			html {
+				scroll-padding-block-start: 1rem;
+			}
+		}
+		html[data-tall-housing] {
+			scroll-padding-block-start: 1rem;
 		}
 	}
 
@@ -219,10 +234,11 @@
 
 @media screen {
 	.receipt-reading-column {
-		/* Allow 34 full-width characters per line and at least 1.5rem of paper margin. */
+		/* Keep the 34-character measure. On enlarged text, bound the
+		   paper margin by available screen space so it cannot consume the line. */
 		--receipt-reading-inset: max(
 			0px,
-			calc(1.5rem - var(--receipt-content-inset)),
+			calc(min(1.5rem, 6vi) - var(--receipt-content-inset)),
 			calc((100% - 34 * var(--receipt-reading-size)) / 2)
 		);
 	}
@@ -238,6 +254,54 @@
 .receipt-reading-column .receipt-reading-copy {
 	& > :where(h2, h3, h4, h5, h6) {
 		text-wrap: balance;
+	}
+
+	/* Use the paper margin to mark a new chapter and keep the type aligned. */
+	& > h2 {
+		position: relative;
+	}
+
+	@media screen {
+		& > h2::before {
+			content: "";
+			position: absolute;
+			inset-inline-end: calc(100% + 0.3em);
+			inset-block-start: 0.67em;
+			inline-size: 0.45em;
+			border-block-start: 2px solid var(--color-printer-accent);
+		}
+	}
+
+	& > :is(h3, h4) {
+		line-height: 1.4;
+	}
+
+	& > h4 {
+		font-weight: 700;
+	}
+
+	& > :where(p:has(+ p)) {
+		margin-block-end: 1em;
+	}
+
+	& > :where(p + p) {
+		margin-block-start: 1em;
+	}
+
+	& > :where(ul, ol) {
+		padding-inline-start: 1.45em;
+	}
+
+	& > :where(ul, ol) > li {
+		padding-inline-start: 0.125em;
+	}
+
+	& > blockquote > :first-child {
+		margin-block-start: 0;
+	}
+
+	& > blockquote > :last-child {
+		margin-block-end: 0;
 	}
 
 	& > p,

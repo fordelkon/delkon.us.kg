@@ -1,7 +1,7 @@
 ---
 import SeriesIllustration from "@/components/SeriesIllustration.astro";
 import { entryUrl } from "@/data/routes";
-import type { SeriesGroup } from "@/data/series";
+import { getChapterTitle, type SeriesGroup } from "@/data/series";
 
 interface Props {
 	group: SeriesGroup;
@@ -22,14 +22,6 @@ const chapters = group.entries.map((entry, index) => ({
 }));
 
 const grouped = Map.groupBy(chapters, (chapter) => chapter.stage);
-const seriesPrefix = group.title.replace(/系列$/u, "");
-
-function chapterTitle(title: string) {
-	if (title.startsWith(`${seriesPrefix}（`))
-		return title.replace(/^.+?（[一二三四五六七八九十百]+）：/u, "");
-
-	return title;
-}
 ---
 
 <nav id="section-chapters" aria-labelledby="阅读路线" class="mt-6">
@@ -46,7 +38,7 @@ function chapterTitle(title: string) {
 						<li>
 							<a class="receipt-row-link -mx-2 flex min-h-11 items-baseline gap-3 rounded-xs px-2 py-2" href={entryUrl(entry)}>
 								<span class="receipt-meta">{String(number).padStart(2, "0")}</span>
-								<span class="font-serif">{chapterTitle(entry.data.title)}</span>
+								<span class="min-w-0 font-serif leading-relaxed text-pretty wrap-anywhere">{getChapterTitle(entry.data.title, group)}</span>
 							</a>
 						</li>
 					))}

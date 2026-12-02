@@ -83,14 +83,12 @@
 }
 .prose-diagram-viewport {
 	overflow-x: auto;
+	overscroll-behavior-inline: contain;
 	padding-block: 0.5rem;
 }
-.prose-diagram-hint {
-	display: none;
-}
-@media screen and (max-width: 639px) {
+@media print {
 	.prose-diagram-hint {
-		display: block;
+		display: none;
 	}
 }
 .prose-diagram-viewport:focus-visible {
@@ -134,8 +132,8 @@
 	margin-top: 0.5rem;
 	color: var(--color-printer-ink-light);
 	font-family: var(--font-serif);
-	font-size: 0.8125rem;
+	font-size: 0.875rem;
 	line-height: 1.7;
-	text-align: center;
+	text-align: start;
 	text-wrap: pretty;
 }

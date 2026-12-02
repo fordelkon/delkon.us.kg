@@ -110,6 +110,19 @@ dialog.pf-modal::backdrop {
 		overflow-wrap: anywhere;
 	}
 
+	.pf-result-title {
+		font-weight: 600;
+		line-height: 1.45;
+		text-wrap: balance;
+	}
+
+	.pf-heading-chip {
+		border: 0;
+		border-inline-start: 2px solid var(--receipt-rule);
+		border-radius: 0;
+		background: transparent;
+	}
+
 	&:has(.pf-results:empty) .pf-summary:not(:empty) {
 		margin: 0;
 		padding-block: 0.5rem;
@@ -137,6 +150,7 @@ dialog.pf-modal::backdrop {
 
 	.pf-heading-link {
 		align-self: flex-start;
+		line-height: 1.5;
 	}
 
 	.pf-result-excerpt,
@@ -154,7 +168,7 @@ dialog.pf-modal::backdrop {
 			--pf-mark: var(--color-printer-ink);
 			background: var(--prose-highlight);
 			border-radius: 0.125em;
-			padding-inline: 0.1em;
+			padding-block: 0.04em;
 			font-weight: var(--font-weight-semibold);
 		}
 	}

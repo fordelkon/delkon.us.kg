@@ -14,8 +14,8 @@ const { entries } = Astro.props;
 	<ul class="receipt-register receipt-list" role="list">
 		{entries.map((entry) => (
 			<li>
-				<a class="receipt-row receipt-row-link receipt-compact-row rounded-xs" href={entryUrl(entry)}>
-					<span class="min-w-0 font-serif text-base leading-snug text-balance wrap-anywhere sm:text-lg">
+				<a class="receipt-row receipt-row-link receipt-compact-row grid grid-cols-[minmax(0,1fr)_auto] items-baseline gap-x-3" href={entryUrl(entry)}>
+					<span class="min-w-0 font-serif text-base leading-snug text-pretty wrap-anywhere sm:text-lg">
 						{entry.collection === "post" && entry.data.draft && (
 							<span class="text-printer-accent">(Draft) </span>
 						)}

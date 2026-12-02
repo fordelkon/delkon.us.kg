@@ -10,7 +10,7 @@ const meta = {
 <PageLayout meta={meta}>
 	<section class="not-found" aria-labelledby="not-found-title">
 		<div class="ascii-not-found" aria-hidden="true" />
-	<p class="not-found-code print-label-wide text-printer-ink-light">
+		<p lang="en" class="not-found-code print-label-wide text-printer-ink-light">
 			ERR_404 · PAPER NOT FOUND
 		</p>
 		<h1 id="not-found-title" class="receipt-title mt-3">
@@ -19,9 +19,9 @@ const meta = {
 		<p class="mt-4 font-serif text-sm leading-relaxed text-printer-ink/80">
 			请检查网址，或从文章目录继续浏览。
 		</p>
-		<div class="mt-6 flex flex-wrap items-center justify-center gap-x-5 gap-y-3">
+		<div class="mt-6 flex flex-wrap items-baseline justify-center gap-x-5 gap-y-2">
 			<a
-				class="receipt-row-link inline-flex min-h-10 items-center rounded-xs border border-(--receipt-rule) px-4 font-mono text-xs transition-colors hover:border-printer-accent/50 pointer-coarse:min-h-11"
+				class="inline-flex min-h-11 items-center rounded-xs bg-printer-ink px-4 font-mono text-sm text-printer-paper hover:bg-printer-link focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-printer-link"
 				href="/"
 			>
 				返回首页

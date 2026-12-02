@@ -61,13 +61,13 @@ const groupedByYear = groupPostsByYear(page.data.filter((post) => !pinnedIds.has
 	{groupedByYear.map(([yearKey, posts]) => (
 		<section class="mb-(--receipt-section-gap)" aria-labelledby={`year-${yearKey}`}>
 			<h2 id={`year-${yearKey}`} class="receipt-archive-heading">
-				<span class="sr-only">Posts in </span>
+				<span class="sr-only">文章年份 </span>
 				{yearKey}
 			</h2>
 			<ul class="receipt-register receipt-list" role="list">
 				{posts.map((post) => (
 					<li>
-						<PostPreview showSeries as="h3" post={post} withDesc />
+						<PostPreview showSeries as="h3" post={post} withDesc withinYear />
 					</li>
 				))}
 			</ul>

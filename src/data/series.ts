@@ -26,6 +26,15 @@ export interface SeriesContext {
 	next: SeriesEntry | undefined;
 }
 
+/** A series label and chapter number can supply the prefix in a reading list. */
+export function getChapterTitle(title: string, group: SeriesGroup) {
+	const prefix = group.title.replace(/系列$/u, "");
+
+	if (!title.startsWith(`${prefix}（`)) return title;
+
+	return title.replace(/^.+?（[一二三四五六七八九十百]+）：/u, "");
+}
+
 /** Qualified keys keep identically named posts and notes distinct. */
 function memberKey(entry: SeriesEntry) {
 	return `${entry.collection}/${entry.id}`;

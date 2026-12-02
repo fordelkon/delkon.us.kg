@@ -2,10 +2,10 @@
 import { ClientRouter } from "astro:transitions";
 import BaseHead from "@/components/BaseHead.astro";
 import Header from "@/components/layout/Header.astro";
+import ProseOverflow from "@/components/ProseOverflow.astro";
 import DeskStickers from "@/components/printed/DeskStickers.astro";
 import PaperViewport from "@/components/printed/PaperViewport.astro";
 import SkipLink from "@/components/SkipLink.astro";
-import TableOverflow from "@/components/TableOverflow.astro";
 import ThemeProvider from "@/components/ThemeProvider.astro";
 import { siteConfig } from "@/site.config";
 import type { ContentStylesheet } from "@/styles/content-styles";
@@ -49,7 +49,7 @@ const hasGutter = Astro.slots.has("gutter");
 		<div class="page-grid flex min-h-screen flex-col items-center px-(--desk-inline-inset) py-3 sm:py-8">
 			<div class="relative w-full max-w-3xl">
 				<!-- Keep the housing above the sheet as it retracts into the slot. -->
-				<div class="printer-sticky sticky z-30">
+				<printer-shell class="printer-sticky sticky z-30 block">
 					<!-- Opaque desk behind the rounded housing masks paper during native
 					     scrolling. Sized to the housing: the desk behind it shows the same
 					     viewport-fixed texture, so a wider backdrop only adds horizontal
@@ -59,7 +59,7 @@ const hasGutter = Astro.slots.has("gutter");
 						class="page-grid pointer-events-none absolute inset-x-0 top-0 bottom-2"
 					></div>
 					<Header showReadingProgress={showReadingProgress} />
-				</div>
+				</printer-shell>
 				<PaperViewport>
 					<slot />
 				</PaperViewport>
@@ -86,7 +86,7 @@ const hasGutter = Astro.slots.has("gutter");
 				}
 			</div>
 		</div>
-		<TableOverflow />
+		<ProseOverflow />
 		{showDeskStickers && <DeskStickers />}
 		<slot name="floating-controls" />
 		{import.meta.env.PROD && <pagefind-modal instance="site-search" />}
@@ -94,6 +94,29 @@ const hasGutter = Astro.slots.has("gutter");
 </html>
 
 <script>
+	class PrinterShell extends HTMLElement {
+		private measure = () => {
+			const root = document.documentElement;
+			const height = this.offsetHeight;
+			root.style.setProperty("--housing-clearance", `${height + 12}px`);
+			root.toggleAttribute("data-tall-housing", height > root.clientHeight / 3);
+		};
+
+		private observer = new ResizeObserver(this.measure);
+
+		connectedCallback() {
+			this.observer.observe(this);
+			window.addEventListener("resize", this.measure);
+		}
+
+		disconnectedCallback() {
+			this.observer.disconnect();
+			window.removeEventListener("resize", this.measure);
+		}
+	}
+
+	customElements.define("printer-shell", PrinterShell);
+
 	document.addEventListener("astro:before-swap", (event) => {
 		const { newDocument, navigationType, sourceElement } = event;
 		let focusTarget: HTMLElement | null = null;
@@ -136,9 +159,9 @@ const hasGutter = Astro.slots.has("gutter");
 
 <style>
 	.article-gutter {
-		--gutter-top: clamp(9.5rem, calc(100dvh - 24rem), 11.5rem);
+		--gutter-top: clamp(1rem, calc(100dvh - 28rem), 11.5rem);
 		position: sticky;
 		inset-block-start: var(--gutter-top);
-		block-size: calc(100dvh - var(--gutter-top) - 4rem);
+		block-size: calc(100dvh - var(--gutter-top) - clamp(1rem, 7dvh, 4rem));
 	}
 </style>

@@ -1,19 +1,16 @@
 ---
 import ProjectLink from "@/components/about/ProjectLink.astro";
 import SocialList from "@/components/SocialList.astro";
-
-interface Props {
-	quote: string;
-}
-
-const { quote } = Astro.props;
 ---
 
 <div class="receipt-reading-copy font-serif leading-[1.8] text-pretty text-printer-ink [&>p]:max-w-(--receipt-lede-measure) [&>p+p]:mt-4">
 	<p>
 		我是
 		delkon，西安电子科技大学人工智能学院的在读硕士，研究方向是脑电信号与视觉图像的表征对齐——探索如何从
-		EEG 中检索出人眼所见的图像，并让模型泛化到不同的被试。目前围绕这一方向开发实验框架
+		EEG 中检索出人眼所见的图像，并让模型泛化到不同的被试。
+	</p>
+	<p>
+		目前围绕这一方向开发实验框架
 		KGee（尚未公开），并复现{" "}
 		<ProjectLink href="https://arxiv.org/abs/2308.13234" icon="/icons/arxiv.png" name="NICE" />、
 		<ProjectLink href="https://arxiv.org/abs/2403.07721" icon="/icons/arxiv.png" name="ATMS" />、
@@ -51,8 +48,9 @@ const { quote } = Astro.props;
 		。
 	</p>
 	<p>值得聊的大概就这么多，Bye</p>
-	<blockquote lang="en" class="mt-7 border-y border-dashed border-(--receipt-rule-subtle) py-4 font-serif text-sm text-pretty italic leading-relaxed text-printer-ink-light sm:text-[0.9375rem]">
-		“{quote}”
+	<blockquote lang="en" class="mt-6 border-y border-dashed border-(--receipt-rule-subtle) py-4 text-center text-sm leading-relaxed text-balance wrap-anywhere italic text-printer-ink-light [hanging-punctuation:none] sm:text-[0.9375rem]">
+		<span class="inline-block max-w-full">“You can outsource your thinking,</span>{" "}
+		<span class="inline-block max-w-full">but you cannot outsource your understanding…”</span>
 	</blockquote>
 	<div class="mt-5 flex flex-wrap items-center gap-x-4 gap-y-2">
 		<a class="receipt-row-link inline-flex min-h-9 items-center gap-2 rounded-sm border border-(--receipt-rule) px-3 font-mono text-xs pointer-coarse:min-h-11" href="/#works">查看作品 <span aria-hidden="true">→</span></a>

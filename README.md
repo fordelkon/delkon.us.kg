@@ -38,10 +38,12 @@ Search requires a production build. Run `pnpm build` before previewing search. R
 Opening an article from a list focuses its title. Returning with the browser
 Back button restores the original list link and reading position, skipping the
 paper feed. The paper feed and status light respect reduced-motion preferences. The printer
-housing is pinned to the viewport while scrolling, so the paper appears to
+housing is pinned to the viewport while scrolling in portrait and desktop reading layouts, so the paper appears to
 retract into the feed slot as you scroll down and feed back out when you scroll
 up; sticky table-of-contents offsets and anchor scroll margins clear the pinned
-housing. The four navigation keys remain visible on phones. Search and theme
+housing. In short, narrow windows such as landscape phones, or when enlarged
+controls occupy more than a third of the viewport, the housing scrolls away
+to leave room for reading. The four navigation keys remain visible on phones. Search and theme
 controls move together to a second row when space is tight. A stationary
 workbench backdrop behind the rounded housing masks the scrolling sheet.
 The workbench texture shares a fixed viewport origin with that backdrop. The
@@ -81,7 +83,9 @@ Posts display a section index in the desktop gutter. Algorithm articles live in
 `content/posts/algorithm/`, with topic and language tags; their series remains at
 `/series/algorithm/`, grouped by topic. Series definitions can specify editorial
 ordering independently of publication dates; see [writing conventions](docs/writing.md#series).
-Overflowing prose tables expose a scroll hint and a keyboard-focusable scroll region. Search indexes each formula once from its semantic MathML, excluding
+Tables and Mermaid diagrams show a scroll hint when their rendered contents exceed
+the available width. Wide formulas and figures scroll inside the reading column.
+Search indexes each formula once from its semantic MathML, excluding
 the duplicate visual HTML and TeX annotation.
 
 Pagefind indexes articles and notes through `data-pagefind-body`; tag filters use article and note metadata. Feeds are available at `/rss.xml` and `/notes/rss.xml`.

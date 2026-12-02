@@ -25,7 +25,7 @@ const { showReadingProgress } = Astro.props;
 	<div class="relative px-3.5 pt-2.5 pb-2 sm:px-(--receipt-content-inset) sm:pt-4 sm:pb-3.5">
 		<!-- Brand plate -->
 		<div class="relative mb-2 flex items-center justify-between sm:mb-3.5 sm:items-start">
-			<brand-signature class="flex items-center gap-3 sm:gap-4" data-sticker-obstacle>
+			<brand-signature class="flex min-w-0 items-center gap-3 sm:gap-4" data-sticker-obstacle>
 				<div class="brand-avatar relative">
 					{siteConfig.showLogo && <BrandOrbit />}
 					<a
@@ -154,7 +154,8 @@ const { showReadingProgress } = Astro.props;
 <style>
 	.brand-title {
 		position: relative;
-		white-space: nowrap;
+		text-wrap: balance;
+		overflow-wrap: anywhere;
 	}
 
 	[data-brand-ink] {

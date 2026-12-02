@@ -37,6 +37,7 @@ class ExplainerElement extends HTMLElement {
 			const current = frames[selected];
 
 			for (const [step, frame] of frames.entries()) {
+				frame.inert = step !== selected;
 				frame.setAttribute("aria-hidden", String(step !== selected));
 			}
 

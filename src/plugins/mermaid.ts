@@ -88,9 +88,8 @@ export function satteriMermaidPlugin(): () => MdastPluginDefinition {
 					? "not-prose prose-diagram prose-diagram-responsive"
 					: "not-prose prose-diagram";
 
-				const hintMarkup = isResponsive
-					? ""
-					: '<p class="prose-diagram-hint" aria-hidden="true" data-pagefind-ignore="all">左右滑动查看完整图示；键盘聚焦后可用方向键。</p>';
+				const hintMarkup =
+					'<p class="prose-diagram-hint" aria-hidden="true" data-pagefind-ignore="all" hidden>横向滚动查看完整图示</p>';
 
 				const html = `<figure class="${figureClasses}">${hintMarkup}<div class="prose-diagram-viewport" tabindex="0" role="img" aria-label="${escapeHtml(title)}" aria-describedby="${captionId}" data-pagefind-ignore="all">${diagramMarkup}</div><figcaption id="${captionId}">${escapeHtml(description)}</figcaption></figure>`;
 
