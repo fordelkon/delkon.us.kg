@@ -7,7 +7,7 @@ export function bindStickerParallax(
 	canvas: HTMLCanvasElement,
 	getRenderer: () => Promise<StickerRenderer | undefined>,
 	canHover: () => boolean,
-): void {
+): () => void {
 	const enabled = matchMedia(
 		"(hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference)",
 	);
@@ -30,6 +30,8 @@ export function bindStickerParallax(
 		frame = 0;
 		x = y = targetX = targetY = lastTime = 0;
 
+		button?.style.removeProperty("--sticker-view");
+
 		if (button && canvas.parentElement === button) canvas.remove();
 		loaded = undefined;
 		button = undefined;
@@ -47,7 +49,7 @@ export function bindStickerParallax(
 				`/stickers/${sticker.dataset.stickerId}-depth.svg`,
 			);
 
-			if (button !== sticker || signal.aborted || !canHover()) return;
+			if (button !== sticker || leaving || signal.aborted || !canHover()) return;
 			loaded = { renderer, artwork, relief };
 			schedule();
 		} catch {
@@ -58,29 +60,35 @@ export function bindStickerParallax(
 	function paint(time: number): void {
 		frame = 0;
 
-		if (!button || !loaded || !canHover()) return;
+		if (!button || !canHover()) return;
 
 		const blend = 1 - Math.exp(-(lastTime ? time - lastTime : 16) / 45);
 		lastTime = time;
 		x += (targetX - x) * blend;
 		y += (targetY - y) * blend;
+		// Tilt only the print. Keep the hit target and peel coordinates on the desk.
+		button.style.setProperty(
+			"--sticker-view",
+			`perspective(240px) rotateX(${-y * 7}deg) rotateY(${x * 9}deg)`,
+		);
 
-		try {
-			loaded.renderer.hover(
-				loaded.artwork,
-				loaded.relief,
-				[button.offsetWidth, button.offsetHeight],
-				[x, y],
-			);
+		if (loaded) {
+			try {
+				loaded.renderer.hover(
+					loaded.artwork,
+					loaded.relief,
+					[button.offsetWidth, button.offsetHeight],
+					[x, y],
+				);
 
-			if (canvas.parentElement !== button) {
-				canvas.removeAttribute("style");
-				button.append(canvas);
+				if (canvas.parentElement !== button) {
+					canvas.removeAttribute("style");
+					button.append(canvas);
+				}
+			} catch {
+				canvas.remove();
+				loaded = undefined;
 			}
-		} catch {
-			reset();
-
-			return;
 		}
 
 		if (Math.max(Math.abs(targetX - x), Math.abs(targetY - y)) > 0.002) schedule();
@@ -101,10 +109,15 @@ export function bindStickerParallax(
 				if (!enabled.matches || event.pointerType === "touch" || event.buttons || !canHover())
 					return;
 
+				const entered = button !== sticker || leaving;
+
 				if (button !== sticker) {
 					reset();
 					button = sticker;
 					rotation = new DOMMatrixReadOnly(getComputedStyle(sticker).transform);
+				}
+
+				if (entered && !loaded && navigator.gpu) {
 					// A pointer crossing the desk shouldn't start the GPU and decode two textures.
 					hoverTimer = window.setTimeout(() => void load(sticker), 180);
 				}
@@ -123,7 +136,7 @@ export function bindStickerParallax(
 				targetX = nextX;
 				targetY = nextY;
 
-				if (loaded) schedule();
+				schedule();
 			},
 			options,
 		);
@@ -132,12 +145,7 @@ export function bindStickerParallax(
 			() => {
 				if (button !== sticker) return;
 
-				if (!loaded) {
-					reset();
-
-					return;
-				}
-
+				window.clearTimeout(hoverTimer);
 				targetX = targetY = 0;
 				leaving = true;
 				schedule();
@@ -150,4 +158,8 @@ export function bindStickerParallax(
 	root.addEventListener("keydown", reset, options);
 	enabled.addEventListener("change", reset, options);
 	signal.addEventListener("abort", reset, { once: true });
+
+	return () => {
+		loaded = undefined;
+	};
 }

@@ -16,5 +16,12 @@
 	if (any(source < vec2f(0.0)) || any(source > vec2f(1.0))) {
 		return vec4f(0.0);
 	}
-	return textureSampleLevel(artwork, imageSampler, source, 0.0);
+	let ink = textureSampleLevel(artwork, imageSampler, source, 0.0);
+	// A matte print catches light along raised contours as the sheet tilts.
+	// Both samples coincide at rest, preserving the original artwork and alpha.
+	let height = textureSampleLevel(relief, imageSampler, source, 0.0).r;
+	let neighbour = textureSampleLevel(relief, imageSampler, source - travel * 0.3, 0.0).r;
+	let light = clamp((height - neighbour) * 0.40, -0.11, 0.11);
+	let shaded = ink.rgb * (1.0 + min(0.0, light));
+	return vec4f(mix(shaded, vec3f(ink.a), max(0.0, light)), ink.a);
 }

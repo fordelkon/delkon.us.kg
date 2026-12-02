@@ -210,6 +210,12 @@ export function bindDeskPeel(root: HTMLElement): () => void {
 		renderer?.dispose();
 		renderer = undefined;
 		canvas.remove();
+		clearHoverTextures();
+
+		if (flight && active?.kind === "peel" && !active.button.hasAttribute("data-restoring")) {
+			drawFallback(active, active.fold);
+		}
+
 		schedule();
 	}
 
@@ -274,6 +280,13 @@ export function bindDeskPeel(root: HTMLElement): () => void {
 		lift.style.setProperty("--peel-attached", clipFold(size, fold, false));
 		lift.style.setProperty("--peel-loose", clipFold(size, fold, true));
 		lift.style.setProperty("--peel-reflection", reflect);
+		// Until the projected sheet turns edge-on, the reader still sees the printed face.
+		lift.style.setProperty(
+			"--peel-face",
+			compression > 1
+				? "grayscale(1) brightness(0) invert(0.88) sepia(0.13)"
+				: `brightness(${1 - compression * 0.2})`,
+		);
 
 		if (button.dataset.curl !== "css") button.dataset.curl = "css";
 	}
@@ -495,12 +508,13 @@ export function bindDeskPeel(root: HTMLElement): () => void {
 	}
 
 	const options = { signal: listeners.signal };
-	bindStickerParallax(
+
+	const clearHoverTextures = bindStickerParallax(
 		root,
 		listeners.signal,
 		canvas,
 		getRenderer,
-		() => !active && !gpuUnavailable,
+		() => !active,
 	);
 
 	reducedMotion.addEventListener("change", syncMotion, options);

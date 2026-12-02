@@ -17,7 +17,7 @@ export function bindHousingDrag(root: HTMLElement): (() => void) | undefined {
 
 	const buttons = root.querySelectorAll<HTMLButtonElement>("button");
 	const obstacles = housing.querySelectorAll<HTMLElement>("[data-sticker-obstacle]");
-	const interactive = matchMedia("(min-width: 24rem)");
+	const interactive = matchMedia("(min-width: 40rem)");
 	const listeners = new AbortController();
 	const placement = stickerPlacement("housing");
 	let active: Drag | undefined;

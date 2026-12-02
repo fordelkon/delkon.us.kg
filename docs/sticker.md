@@ -25,4 +25,4 @@ The upstream image mode samples a nearness map and resolves occlusions as the vi
 
 ### Interaction
 
-Pointer offsets are measured on the stationary hit target. Hover and peel share the GPU surface and artwork cache. Pressing the button hands control back to dragging or peeling. A reduced-motion preference, touch input, or an unavailable GPU leaves the normal printed face visible. [Pointer handling](../src/components/printed/desk-sticker-parallax.ts) · [GPU renderer](../src/components/printed/sticker-peel-gpu.ts)
+A fine pointer tilts the printed face around a stationary hit target. WebGPU adds local displacement and shading from the relief map. Hover and peel share a GPU surface and artwork cache. If the device is unavailable or lost, CSS supplies the tilt and curl. Pressing the sticker hands control to dragging or peeling. Touch input skips the hover effect, and reduced motion keeps the face flat while dragging. [Pointer handling](../src/components/printed/desk-sticker-parallax.ts) · [GPU renderer](../src/components/printed/sticker-peel-gpu.ts)
