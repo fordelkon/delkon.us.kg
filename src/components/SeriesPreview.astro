@@ -28,17 +28,17 @@ const dateRange =
 
 <a
 	href={seriesUrl(group.id)}
-	class="series-preview receipt-row-link -mx-2 flex items-center gap-4 rounded-xs px-2 py-4 sm:gap-6"
+	class="series-preview receipt-row-link -mx-2 flow-root rounded-xs px-2 py-4 sm:flex sm:items-center sm:gap-6"
 >
-	<span aria-hidden="true" class="series-booklet w-16 shrink-0 sm:w-24">
+	<span aria-hidden="true" class="series-booklet float-end mb-1 ms-3 w-16 sm:float-none sm:m-0 sm:w-24 sm:shrink-0">
 		<SeriesIllustration series={group.id} class="series-cover" />
 	</span>
-	<div class="grid min-w-0 gap-1">
+	<div class="min-w-0">
 		<Tag class="font-serif text-xl leading-snug font-semibold text-balance">{group.title}</Tag>
 		{group.description && (
-			<p class="font-serif text-sm leading-relaxed text-pretty text-printer-ink-light">{group.description}</p>
+			<p class="mt-1 font-serif text-sm leading-relaxed text-pretty text-printer-ink-light">{group.description}</p>
 		)}
-		<p class="mt-1 flex flex-wrap items-baseline gap-x-2 receipt-meta">
+		<p class="mt-2 flex flex-wrap items-baseline gap-x-2 receipt-meta">
 			<span>{group.sections.length > 0 ? "专题索引" : "连续教程"}</span>
 			<span aria-hidden="true" class="text-printer-ink-light/40">·</span>
 			<span>{group.entries.length} 篇</span>

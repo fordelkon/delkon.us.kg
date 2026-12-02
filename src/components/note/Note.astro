@@ -62,7 +62,7 @@ const noteTimeOptions: Intl.DateTimeFormatOptions = {
 				/>
 				{note.data.tags.length > 0 && <TagLinks tags={note.data.tags} />}
 			</div>
-			<Tag class="font-serif text-lg leading-snug font-semibold wrap-anywhere">
+			<Tag class="font-serif text-lg leading-snug font-semibold text-balance wrap-anywhere">
 				<a
 					class="rounded-xs text-printer-ink transition-colors hover:text-printer-link focus-visible:text-printer-link focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-printer-link motion-reduce:transition-none"
 					href={entryUrl(note)}
@@ -72,13 +72,13 @@ const noteTimeOptions: Intl.DateTimeFormatOptions = {
 			</Tag>
 		</header>
 		{InlineContent ? (
-			<div class="prose prose-sm receipt-reading-copy mt-3 max-w-none font-serif [&_table]:block [&_table]:overflow-x-auto">
+			<div class="prose prose-sm receipt-reading-copy mt-3 max-w-(--receipt-lede-measure) font-serif wrap-anywhere [&_table]:block [&_table]:overflow-x-auto">
 				<InlineContent />
 			</div>
 		) : summary && (
 			<>
 				{summary.text && (
-					<p class="mt-2.5 font-serif text-[0.9375rem] leading-[1.8] text-printer-ink-light">
+					<p class="mt-2.5 max-w-(--receipt-lede-measure) font-serif text-[0.9375rem] leading-[1.8] text-pretty wrap-anywhere text-printer-ink-light">
 						{summary.text}
 					</p>
 				)}
@@ -93,9 +93,9 @@ const noteTimeOptions: Intl.DateTimeFormatOptions = {
 		)}
 	</article>
 ) : (
-	<article data-pagefind-body>
-		<header class="flex flex-col items-start gap-2 border-b border-dashed border-(--receipt-rule) pb-5">
-			<Tag class="receipt-title">
+	<article class="receipt-reading-column wrap-break-word" data-pagefind-body>
+		<header class="receipt-reading-header flex flex-col items-start gap-2 border-b border-dashed border-(--receipt-rule) pb-5">
+			<Tag class="receipt-title max-w-full">
 				{note.data.title}
 			</Tag>
 			<div class="mt-1 flex flex-wrap items-center gap-x-4 gap-y-2 print-label text-printer-ink-light">

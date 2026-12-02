@@ -15,7 +15,7 @@ const { entries } = Astro.props;
 		{entries.map((entry) => (
 			<li>
 				<a class="receipt-row receipt-row-link receipt-compact-row rounded-xs" href={entryUrl(entry)}>
-					<span class="min-w-0 font-serif text-base leading-snug wrap-anywhere sm:text-lg">
+					<span class="min-w-0 font-serif text-base leading-snug text-balance wrap-anywhere sm:text-lg">
 						{entry.collection === "post" && entry.data.draft && (
 							<span class="text-printer-accent">(Draft) </span>
 						)}

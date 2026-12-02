@@ -26,21 +26,21 @@ const showSeriesLabel = Boolean(
 >
 	<Tag
 		class:list={[
-			"font-serif text-base leading-snug text-pretty sm:col-start-1 sm:row-start-1",
+			"min-w-0 font-serif text-base leading-snug text-balance wrap-anywhere sm:col-start-1 sm:row-start-1",
 			withDesc ? "font-semibold sm:text-lg" : "sm:text-[1.0625rem]",
 		]}
 	>
 		{post.data.draft && <span class="font-mono text-xs text-printer-accent">(Draft) </span>}
 		{post.data.title}
 	</Tag>
-	<span class="receipt-meta flex items-baseline gap-x-2 sm:col-start-2 sm:row-start-1 sm:justify-self-end">
+	<span class="receipt-meta flex flex-wrap items-baseline gap-x-2 sm:contents">
 		{showSeriesLabel && series && (
 			<>
-				<span class="max-w-36 truncate text-[0.6875rem] text-printer-ink-light/75">{series.group.title}</span>
-				<span aria-hidden="true" class="text-printer-ink-light/35">·</span>
+				<span class="whitespace-normal text-[0.6875rem] text-printer-ink-light/75 sm:col-span-full sm:row-start-2">{series.group.title}</span>
+				<span aria-hidden="true" class="text-printer-ink-light/35 sm:hidden">·</span>
 			</>
 		)}
-		<FormattedDate date={post.data.publishDate} />
+		<FormattedDate class="sm:col-start-2 sm:row-start-1 sm:justify-self-end" date={post.data.publishDate} />
 	</span>
 	{withDesc && (
 		<p class="mt-1 line-clamp-2 font-serif text-sm leading-relaxed text-printer-ink-light sm:col-span-full">

@@ -1,0 +1,72 @@
+<script>
+	import { clearCache, prepare, walkLineRanges } from "@chenglou/pretext";
+
+	function hasShortLastLine({ target, contentRect }: ResizeObserverEntry) {
+		const style = getComputedStyle(target);
+		const lines = contentRect.height / Number.parseFloat(style.lineHeight);
+
+		if (lines < 1.5 || lines > 4.5 || contentRect.width <= 0) return false;
+
+		const font = `${style.fontStyle} ${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
+
+		const prepared = prepare(target.textContent.trim(), font, {
+			letterSpacing: Number.parseFloat(style.letterSpacing) || 0,
+		});
+
+		let lastWidth = 0;
+
+		const count = walkLineRanges(prepared, contentRect.width, (line) => {
+			lastWidth = line.width;
+		});
+
+		return count >= 2 && count <= 4 && lastWidth < contentRect.width / 4;
+	}
+
+	document.addEventListener("astro:page-load", () => {
+		if (!CSS.supports("text-wrap", "balance") || !("Segmenter" in Intl)) return;
+
+		// Inline markup may have its own font, spacing, or controls.
+		const paragraphs = document.querySelectorAll(
+			".receipt-reading-column .receipt-reading-copy > p:not([class], :has(*)), [data-reading-lede]",
+		);
+
+		if (!paragraphs.length) return;
+
+		const observer = new ResizeObserver((entries) => {
+			const balanced = entries.map(hasShortLastLine);
+
+			for (const [index, entry] of entries.entries()) {
+				entry.target.toggleAttribute("data-balance-lines", balanced[index]);
+			}
+		});
+
+		function observeParagraphs() {
+			for (const paragraph of paragraphs) observer.observe(paragraph);
+		}
+
+		function refresh() {
+			clearCache();
+			observer.disconnect();
+			observeParagraphs();
+		}
+
+		observeParagraphs();
+		const theme = new MutationObserver(refresh);
+		theme.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
+		document.fonts.addEventListener("loadingdone", refresh);
+		document.addEventListener("astro:before-swap", () => {
+			observer.disconnect();
+			theme.disconnect();
+			document.fonts.removeEventListener("loadingdone", refresh);
+			clearCache();
+		}, { once: true });
+	});
+</script>
+
+<style is:global>
+	@media screen {
+		.receipt-reading-column :is(.receipt-reading-copy, .receipt-reading-header) > p[data-balance-lines] {
+			text-wrap: balance;
+		}
+	}
+</style>

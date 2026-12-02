@@ -34,35 +34,37 @@ const {
 		</div>
 	)
 }
-{(series || data.draft) && (
-	<div class="mb-2.5 flex flex-wrap items-center gap-x-3 gap-y-1">
-		{data.draft && <span class="font-mono text-xs text-printer-accent">(Draft)</span>}
-		{series && <SeriesBadge series={series} />}
-	</div>
-)}
-<h1 class="receipt-reading-title" id="post-title" tabindex="-1">
-	{data.title}
-</h1>
-{
-	data.description && (
-		<p class="mt-3 max-w-(--receipt-lede-measure) font-serif text-base leading-relaxed text-pretty text-printer-ink-light">
-			{data.description}
-		</p>
-	)
-}
-<div
-	class="mt-4 flex flex-wrap items-center gap-x-4 gap-y-1.5 print-label text-printer-ink-light"
->
-	<p class="tabular-nums">
-		<FormattedDate date={data.publishDate} /> · {readingTime}
-	</p>
+<header class="receipt-reading-header">
+	{(series || data.draft) && (
+		<div class="mb-2.5 flex flex-wrap items-center gap-x-3 gap-y-1">
+			{data.draft && <span class="font-mono text-xs text-printer-accent">(Draft)</span>}
+			{series && <SeriesBadge series={series} />}
+		</div>
+	)}
+	<h1 class="receipt-reading-title" id="post-title" tabindex="-1">
+		{data.title}
+	</h1>
 	{
-		data.updatedDate && (
-			<span class="tabular-nums">
-				更新于
-				<FormattedDate class="ms-1" date={data.updatedDate} />
-			</span>
+		data.description && (
+		<p data-reading-lede class="mt-3 max-w-(--receipt-lede-measure) font-serif text-base leading-relaxed text-pretty text-printer-ink-light">
+				{data.description}
+			</p>
 		)
 	}
-</div>
-{data.tags.length > 0 && <div class="mt-2.5"><TagLinks tags={data.tags} indexed /></div>}
+	<div
+		class="mt-4 flex flex-wrap items-center gap-x-4 gap-y-1.5 print-label text-printer-ink-light"
+	>
+		<p class="tabular-nums">
+			<FormattedDate date={data.publishDate} /> · {readingTime}
+		</p>
+		{
+			data.updatedDate && (
+				<span class="tabular-nums">
+					更新于
+					<FormattedDate class="ms-1" date={data.updatedDate} />
+				</span>
+			)
+		}
+	</div>
+	{data.tags.length > 0 && <div class="mt-2.5"><TagLinks tags={data.tags} indexed /></div>}
+</header>

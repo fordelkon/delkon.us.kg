@@ -2,6 +2,7 @@
 import { getCollection, render } from "astro:content";
 import type { GetStaticPaths, InferGetStaticPropsType } from "astro";
 import Note from "@/components/note/Note.astro";
+import ReadingWrap from "@/components/ReadingWrap.astro";
 import SeriesNav from "@/components/SeriesNav.astro";
 import { getSeriesContext } from "@/data/series";
 import PageLayout from "@/layouts/Base.astro";
@@ -49,4 +50,5 @@ const meta = {
 			<a class="receipt-section-link gap-1" href="/notes/"><span aria-hidden="true">←</span> 全部便签</a>
 		</footer>
 	)}
+	<ReadingWrap />
 </PageLayout>

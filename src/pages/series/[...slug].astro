@@ -38,7 +38,8 @@ const Content = seriesDocument?.Content;
 	meta={{ title: group.title, description: group.description ?? `按顺序阅读${group.title}。` }}
 >
 	<a class="receipt-section-link mb-4 gap-1" href="/series/"><span aria-hidden="true">←</span> 返回系列目录</a>
-	<header class="flex items-center justify-between gap-3">
+	<header class="flow-root sm:flex sm:items-center sm:justify-between sm:gap-3">
+		<SeriesIllustration series={group.id} class="float-end mb-1 ms-3 w-16 sm:order-last sm:float-none sm:m-0 sm:w-28 sm:shrink-0" />
 		<div class="min-w-0">
 			<h1 class="receipt-title">
 				{group.title}
@@ -53,7 +54,6 @@ const Content = seriesDocument?.Content;
 				<TagLinks tags={group.tags} />
 			</div>
 		</div>
-		<SeriesIllustration series={group.id} class="w-16 shrink-0 sm:w-28" />
 	</header>
 	{showChapterGuide && <SeriesChapterGuide group={group} stages={stages} />}
 	{group.sections.length > 0 && (
@@ -82,7 +82,7 @@ const Content = seriesDocument?.Content;
 		</nav>
 	)}
 	{Content && (
-		<div class="prose prose-sm receipt-reading-copy mt-6 max-w-none font-serif">
+		<div class="prose prose-sm receipt-reading-copy mt-6 max-w-(--receipt-lede-measure) font-serif text-pretty">
 			<Content />
 		</div>
 	)}

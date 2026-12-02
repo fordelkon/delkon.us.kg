@@ -9,6 +9,7 @@ import PostGraph from "@/components/blog/PostGraph.astro";
 import PostLinkList from "@/components/blog/PostLinkList.astro";
 import TOC from "@/components/blog/TOC.astro";
 import WebMentions from "@/components/blog/webmentions/index.astro";
+import ReadingWrap from "@/components/ReadingWrap.astro";
 import SeriesNav from "@/components/SeriesNav.astro";
 import { getPostExplainer } from "@/data/post-explainers";
 import { orderLinkedPosts, type PostNeighborhood } from "@/data/post-links";
@@ -62,7 +63,7 @@ const stylesheets = contentStyles(contentFrontmatter, {
 	showDeskStickers={false}
 	showReadingProgress
 >
-	<article class="grow wrap-break-word" data-pagefind-body>
+	<article class="receipt-reading-column grow wrap-break-word" data-pagefind-body>
 		<div
 			id="blog-hero"
 			class:list={[
@@ -134,32 +135,14 @@ const stylesheets = contentStyles(contentFrontmatter, {
 			</svg>
 		</button>
 	</div>
+	<ReadingWrap />
 </BaseLayout>
 
 <style>
 	@media screen and (width < 28rem) {
-		/* Reclaim one character per line on the smallest receipts. */
+		/* Leave room for wide article content on the smallest receipts. */
 		:global(#main):has(> article) {
 			--receipt-content-inset: clamp(0.5rem, calc(6.25vw - 0.75rem), 1rem);
-		}
-	}
-
-	.receipt-reading-copy > :global(:is(h2, h3)) {
-		text-wrap: balance;
-	}
-
-	.receipt-reading-copy > :global(p),
-	.receipt-reading-copy > :global(blockquote > p),
-	.receipt-reading-copy > :global(:is(ul, ol) li) {
-		text-align: justify;
-		text-wrap: pretty;
-
-		@media (width < 40rem) {
-			/* Keep adjacent full-width punctuation at its natural spacing. */
-			text-spacing-trim: space-all;
-			@supports not (text-spacing-trim: space-all) {
-				font-feature-settings: normal;
-			}
 		}
 	}
 

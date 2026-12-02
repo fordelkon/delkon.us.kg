@@ -217,6 +217,43 @@
 	hanging-punctuation: first allow-end last;
 }
 
+@media screen {
+	.receipt-reading-column {
+		/* Allow 34 full-width characters per line and at least 1.5rem of paper margin. */
+		--receipt-reading-inset: max(
+			0px,
+			calc(1.5rem - var(--receipt-content-inset)),
+			calc((100% - 34 * var(--receipt-reading-size)) / 2)
+		);
+	}
+
+	.receipt-reading-column .receipt-reading-header,
+	.receipt-reading-column
+		.receipt-reading-copy
+		> :where(p, h1, h2, h3, h4, h5, h6, ul, ol, dl, blockquote) {
+		margin-inline: var(--receipt-reading-inset);
+	}
+}
+
+.receipt-reading-column .receipt-reading-copy {
+	& > :where(h2, h3, h4, h5, h6) {
+		text-wrap: balance;
+	}
+
+	& > p,
+	& > :where(ul, ol, blockquote) :where(li, p) {
+		text-wrap: pretty;
+
+		@media (width < 40rem) {
+			/* Keep adjacent full-width punctuation at its natural spacing. */
+			text-spacing-trim: space-all;
+			@supports not (text-spacing-trim: space-all) {
+				font-feature-settings: normal;
+			}
+		}
+	}
+}
+
 .prose :is(.table-scroll-hint, .prose-diagram-hint) {
 	margin: 0 0 0.5rem;
 	color: var(--color-printer-ink-light);
