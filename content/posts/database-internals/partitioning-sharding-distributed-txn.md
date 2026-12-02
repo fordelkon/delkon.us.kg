@@ -2,7 +2,7 @@
 title: "数据库内核（十）：分区、分片重平衡与分布式事务"
 description: "从订单分区与跨节点分片出发，解释路由、在线迁移的写屏障，以及两阶段提交和 Saga 如何处理失败。"
 publishDate: "2027-01-16T12:00:00+08:00"
-tags: ["database", "python"]
+tags: ["database", "go", "python"]
 ---
 
 财务要核对一月份的订单总额，客服却只拿着订单号 `501` 来查明细。订单表按月份分区后，财务查询只需扫一月分区。如果订单按租户分到几台服务器，客服缺少租户编号时，可能要向每台服务器查一次。前一种拆分决定同一实例扫哪些表，后一种拆分决定请求发给哪些节点。
@@ -80,6 +80,48 @@ MongoDB 8.0 在评估分片键时总结了三条决定集群能否水平扩展�
 
 当单个租户占了九成写入流量，可把分片键改为 `(tenant_id, bucket)`。按 `bucket = hash(order_id) % B` 把该租户的订单分入 $B$ 个桶，再把桶分配到不同分片[^key]。例如 8 个桶分给 8 个分片时，单笔订单可以直接路由，全租户订单列表则可能需要查询 8 个分片。实际负载是否分散，取决于散列结果和桶的分配。
 
+这里的虚拟节点倾斜检验属于纯离线散列环统计，不涉及多协程并发或超时唤醒；继续沿用 Python 标准库 `hashlib` 与 `bisect`，在二十余行内就能把 6 台分片节点、10,000 个订单键在 `v=1` 与 `v=100` 下的最大/最小负载比定量对比清楚：
+
+```python title="vnode_skew.py"
+from __future__ import annotations
+
+import bisect
+import hashlib
+
+
+def hash_pos(key: str) -> int:
+    digest = hashlib.md5(key.encode("utf-8")).digest()
+    return int.from_bytes(digest[:8], "big")
+
+
+def vnode_skew(
+    nodes: list[str], vnodes: int, n_keys: int = 10000
+) -> tuple[float, int, int]:
+    ring = sorted((hash_pos(f"{n}#v{i}"), n) for n in nodes for i in range(vnodes))
+    positions = [pos for pos, _ in ring]
+    counts = {n: 0 for n in nodes}
+    for k in range(n_keys):
+        idx = bisect.bisect_left(positions, hash_pos(f"order:{k}")) % len(ring)
+        counts[ring[idx][1]] += 1
+    lo, hi = min(counts.values()), max(counts.values())
+    return round(hi / lo, 2), lo, hi
+
+
+if __name__ == "__main__":
+    for v in (1, 100):
+        ratio, lo, hi = vnode_skew(["S1", "S2", "S3", "S4", "S5", "S6"], vnodes=v)
+        print(f"vnode_skew v={v:<3} ratio={ratio} min={lo} max={hi}")
+```
+
+在 Python 3.9.6 与 Python 3.14.0 下运行得到的完全一致输出如下：
+
+```text
+vnode_skew v=1   ratio=11.14 min=334 max=3721
+vnode_skew v=100 ratio=1.28 min=1427 max=1824
+```
+
+每台物理机从仅挂 1 个环点增至 100 个虚拟节点后，最忙分片与最闲分片的负载比从 `11.14` 收敛至 `1.28`（区间从 `334–3721` 收窄到 `1427–1824`），直接印证了标准差按 $O(1/\sqrt{v})$ 压低的工程效果[^karger][^dynamo]。
+
 ### 文档分区本地索引与词项分区全局索引
 
 一旦客服仅凭非分片键 `order_id = 501` 发起检索，如何在分片集群中建立二级索引？这里存在两条结构截然相反的路径，代表写入开销与读取扇出之间的硬权衡[^ddia6]：
@@ -117,6 +159,100 @@ $$
 4. 原子更新带代次的路由目录：向高可用元数据目录（通常由 [Raft 共识组](/posts/database-internals/replication-ha-consensus-foundations/#raft-共识状态机与日志安全性)维护）提交原子更新，把 `[50, 75)` 所有权从 B 改写为 C，同时递增路由版本号（`route_epoch: 1 → 2`）[^migrate]。
 5. 陈旧路由器拦截与重定向：由于 B 在第 3 步已先一步推进了本地代次并放弃 `[50, 75)`，即便随后发生短暂网络分区，缓存着旧目录 `epoch = 1` 的路由器只要继续把针对租户 `52` 的读写发往 B，B 就能确定地比对本地代次与归属范围，当场拒绝并返回 `StaleConfig` / 重定向响应，强制调用方刷新路由目录后重试 C[^routing]。
 6. 异步安全清理：确认不再有旧快照长读请求停留在 B 的 `[50, 75)` 范围后，后台异步删除 B 上已迁出的孤立数据[^migrate]。
+
+从本节开始，后续三个分布式控制面实验切到 **Go**（标准库单文件 `package main`，保存后直接执行 `go run <file>.go`）：CockroachDB 路由层、TiDB PD 与 etcd 等分布式控制面普遍采用 Go 实现，强类型结构体与方法能直接把节点本地代次 `Epoch`、写屏障范围 `WriteBarrier` 与所有权边界刻进分片状态机。下面的 `shard_epoch.go` 演示快照拷贝后发生并发写 `502` 时为什么必须先立屏障并追平尾部增量，再推进代次拦截陈旧路由：
+
+```go title="shard_epoch.go"
+package main
+
+import (
+	"fmt"
+	"slices"
+)
+
+type Range struct{ Lo, Hi int }
+
+func (r Range) Has(k int) bool { return r.Lo <= k && k < r.Hi }
+
+type Order struct{ Tenant, ID int }
+
+type Shard struct {
+	Name                string
+	Epoch               int
+	Owned, WriteBarrier Range
+	Rows                []Order
+}
+
+func (s *Shard) Write(tenant, id, epoch int) string {
+	if s.WriteBarrier.Has(tenant) {
+		return fmt.Sprintf("WRITE_BARRIER shard=%s tenant=%d", s.Name, tenant)
+	}
+	if epoch < s.Epoch || !s.Owned.Has(tenant) {
+		return fmt.Sprintf("StaleConfig shard=%s cli=%d loc=%d", s.Name, epoch, s.Epoch)
+	}
+	s.Rows = append(s.Rows, Order{tenant, id})
+	return "OK"
+}
+
+func (s *Shard) Read(id, tenant, epoch int) (string, []Order) {
+	if epoch < s.Epoch || (tenant >= 0 && !s.Owned.Has(tenant)) {
+		return "StaleConfig", nil
+	}
+	var out []Order
+	for _, r := range s.Rows {
+		if r.ID == id && s.Owned.Has(r.Tenant) && (tenant < 0 || r.Tenant == tenant) {
+			out = append(out, r)
+		}
+	}
+	return "OK", out
+}
+
+func copyRange(src, dst *Shard, r Range) {
+	dst.Rows = nil
+	for _, o := range src.Rows {
+		if r.Has(o.Tenant) {
+			dst.Rows = append(dst.Rows, o)
+		}
+	}
+}
+
+func main() {
+	b := &Shard{Name: "B", Epoch: 1, Owned: Range{50, 100}, Rows: []Order{{52, 501}, {83, 801}}}
+	c := &Shard{Name: "C", Epoch: 1}
+	route := func(ep, k int) *Shard {
+		if ep >= 2 && k < 75 {
+			return c
+		}
+		return b
+	}
+	copyRange(b, c, Range{50, 75})
+	route(1, 52).Write(52, 502, 1)
+	fmt.Println("before_delta_c:", c.Rows)
+	b.WriteBarrier = Range{50, 75}
+	fmt.Println("barrier:", route(1, 52).Write(52, 503, 1))
+	copyRange(b, c, Range{50, 75})
+	b.Owned, b.WriteBarrier, b.Epoch = Range{75, 100}, Range{}, 2
+	c.Owned, c.Epoch = Range{50, 75}, 2
+	staleRd, _ := route(1, 52).Read(502, 52, 1)
+	fmt.Println("stale_router:", staleRd, "|", route(1, 52).Write(52, 503, 1))
+	_, bHits := b.Read(502, -1, 2)
+	_, cHits := c.Read(502, -1, 2)
+	b.Rows = slices.DeleteFunc(b.Rows, func(o Order) bool { return !b.Owned.Has(o.Tenant) })
+	_, got := route(2, 52).Read(502, 52, 2)
+	fmt.Printf("handover: c=%v scatter=%v b_left=%v\n", got, append(bHits, cHits...), b.Rows)
+}
+```
+
+使用 Go 1.25.4 运行 `go run shard_epoch.go` 的实测输出：
+
+```text
+before_delta_c: [{52 501}]
+barrier: WRITE_BARRIER shard=B tenant=52
+stale_router: StaleConfig | StaleConfig shard=B cli=1 loc=2
+handover: c=[{52 502}] scatter=[{52 502}] b_left=[{83 801}]
+```
+
+`before_delta_c` 显示快照拷贝后新到的订单 `502` 尚未到达 C，若缺少第 3 步 `WriteBarrier` 与尾部增量追赶便贸然切目录，就会直接丢单；而在交割推进 `Epoch=2` 后，`epoch=1` 的陈旧读/写打到 B 均立刻被 `StaleConfig` 拦截。尤其注意 `scatter=[{52 502}]` 发生在清理 B 的孤立数据之前——即使此时 B、C 磁盘上同时存着 `502`，读路径按当前所有权过滤也不会重复计数。
 
 ### 分片所有权转移与副本同步的叠放
 
@@ -190,6 +326,122 @@ PostgreSQL 用 `PREPARE TRANSACTION` 支持外部 XA/2PC 事务管理器，且�
 3. CockroachDB（HLC 与不确定性读取重启）：在普通云机器与 NTP 同步条件下没有原子钟，CockroachDB 采用**混合逻辑时钟**（Hybrid Logical Clock，HLC）并在事务启动读取时刻 $T_{\text{read}}$ 划出宽度为 `max_offset` 的不确定性窗口 $(T_{\text{read}}, T_{\text{read}} + \text{max\_offset}]$[^crdb]。若事务读到某条落在该窗口内的新写入 $T_{\text{write}}$（无法区分对方究竟发生在因果过去还是时钟超前导致的未来），系统通过推进时间戳或触发**不确定性读取重启**（uncertainty read restart）把自身推到 $T_{\text{write}}$ 之后重读，以轻量的重试代价换取可串行化隔离[^crdb]。
 4. Percolator 与 TiDB / TiKV（TSO + 主锁原子见证）：Google Percolator 以及在其之上发展出并行提交与悲观锁优化的 TiDB / TiKV，引入中心高可用**时间戳授时器**（Timestamp Oracle，TSO；TiDB 中由 PD 分配单调递增的 `start_ts` 与 `commit_ts`）彻底消除了分布式时钟漂移区间[^percolator][^tikv]。协议把锁与提交状态直接下沉到存储引擎的 `data`、`lock`、`write` 列族中：`Prewrite` 阶段客户端任选一个写入键作为**主锁**（Primary Lock），其余键写为在 `lock` 列族中指向该主锁位置的从锁（Secondary Locks）；进入 `Commit` 阶段后，客户端先以单行原子操作将主锁从 `lock` 列族移除并在 `write` 列族写入 `commit_ts` 记录。**主锁提交记录在存储层的原子落盘才是整笔跨分片事务的唯一提交见证**：即便协调客户端在清理其余从锁前崩溃，后续任何撞上残留从锁的并发事务只需回查主锁的 `write` / `lock` 状态，就能确定地前滚提交或回滚清理从锁，彻底摆脱协调进程失联导致的阻塞[^percolator][^tikv]。
 
+要在代码层面把「参与者持锁等待外部决议、超时阻塞以及协调者读盘重放放锁」真实跑通，Go 原生的 `context.WithTimeout`、`sync.Mutex` 与通道广播刚好对应 RPC 阻塞窗口与异步唤醒机制。下面的 `twopc_recovery.go` 让 `Coordinator` WAL 与多键 `Participant` WAL 分别模拟「决议落盘前崩溃（默认中止）」和「`COMMIT` 落盘后崩溃导致并发 `tx102` 阻塞超时的存疑窗口」：
+
+```go title="twopc_recovery.go"
+package main
+
+import (
+	"context"
+	"fmt"
+	"sync"
+	"time"
+)
+
+type Op struct {
+	Key   string
+	Delta int
+}
+
+type Participant struct {
+	name   string
+	mu     sync.Mutex
+	notify chan struct{}
+	bal    map[string]int
+	locks  map[string]string
+	wal    map[string][]Op
+}
+
+func (p *Participant) Prepare(ctx context.Context, tx string, ops []Op) string {
+	for {
+		p.mu.Lock()
+		ch, owner, key := p.notify, "", ""
+		for _, op := range ops {
+			if owner = p.locks[op.Key]; owner != "" && owner != tx {
+				key = op.Key
+				break
+			}
+		}
+		if key == "" {
+			for _, op := range ops {
+				p.locks[op.Key] = tx
+			}
+			p.wal[tx] = append(p.wal[tx], ops...)
+			p.mu.Unlock()
+			return "YES"
+		}
+		p.mu.Unlock()
+		select {
+		case <-ch:
+		case <-ctx.Done():
+			return fmt.Sprintf("%s:%s LOCKED_IN_DOUBT_BY %s (%v)", p.name, key, owner, ctx.Err())
+		}
+	}
+}
+
+func (p *Participant) Finalize(tx, decision string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for _, op := range p.wal[tx] {
+		if decision == "COMMIT" {
+			p.bal[op.Key] += op.Delta
+		}
+		delete(p.locks, op.Key)
+	}
+	delete(p.wal, tx)
+	close(p.notify)
+	p.notify = make(chan struct{})
+}
+
+type Coordinator map[string]string
+
+func (c Coordinator) Recover(tx string, ps ...*Participant) string {
+	dec, ok := c[tx]
+	if !ok {
+		dec = "ABORT" // Presumed Abort: no COMMIT record in coordinator WAL.
+	}
+	for _, p := range ps {
+		p.Finalize(tx, dec)
+	}
+	return dec
+}
+
+func main() {
+	newP := func(name string, bal map[string]int) *Participant {
+		return &Participant{name: name, notify: make(chan struct{}), bal: bal,
+			locks: map[string]string{}, wal: map[string][]Op{}}
+	}
+	orders := newP("orders", map[string]int{"count": 0})
+	stock := newP("stock", map[string]int{"sku7": 5, "sku8": 3})
+	coord, bg := Coordinator{}, context.Background()
+
+	orders.Prepare(bg, "tx100", []Op{{"count", 1}})
+	stock.Prepare(bg, "tx100", []Op{{"sku7", -1}, {"sku8", 1}})
+	fmt.Println("presumed_abort:", coord.Recover("tx100", orders, stock), orders.bal, stock.bal)
+
+	orders.Prepare(bg, "tx101", []Op{{"count", 1}})
+	stock.Prepare(bg, "tx101", []Op{{"sku7", -2}, {"sku8", 2}})
+	coord["tx101"] = "COMMIT"
+	ctx, cancel := context.WithTimeout(bg, 15*time.Millisecond)
+	fmt.Println("during_crash:", stock.Prepare(ctx, "tx102", []Op{{"sku7", -1}}))
+	cancel()
+	dec := coord.Recover("tx101", orders, stock)
+	stock.Prepare(bg, "tx102", []Op{{"sku7", -1}})
+	stock.Finalize("tx102", "COMMIT")
+	fmt.Println("after_recovery:", dec, orders.bal, stock.bal)
+}
+```
+
+使用 Go 1.25.4 运行 `go run twopc_recovery.go` 的实测输出：
+
+```text
+presumed_abort: ABORT map[count:0] map[sku7:5 sku8:3]
+during_crash: stock:sku7 LOCKED_IN_DOUBT_BY tx101 (context deadline exceeded)
+after_recovery: COMMIT map[count:1] map[sku7:2 sku8:5]
+```
+
+协调者在 `tx100` 尚未写下任何决议记录时重启，`Recover` 依据默认中止直接释放两片锁与预写记录；而在 `tx101` 持久化 `COMMIT` 后发生协调者失联时，`tx102` 申请 `sku7` 会在 `15 ms` 的超时窗口内卡死在 `LOCKED_IN_DOUBT_BY tx101`，直至协调者读出 WAL 并重放 `COMMIT` 放锁后，`tx102` 才得以继续将 `sku7` 扣减到 `2`。
+
 ### 跨分片分布式死锁：局部检测盲区与处理策略
 
 一旦悲观分布式事务在多个分片上结合严格两阶段封锁（Strict 2PL）与 2PC，就会遇到单机锁表看不见的**跨分片分布式死锁**[^distributed]。假设并发事务 $T_1$ 先在分片 A 持锁 `k1`、再向分片 B 申请锁 `k2`，同时 $T_2$ 先在分片 B 持锁 `k2`、再向分片 A 申请锁 `k1`：
@@ -254,11 +506,115 @@ flowchart LR
 不要把「发起第三方扣款」放在第一步、把「检查并预留内部库存」放在最后一步。优先执行可低成本撤销的语义锁预留，把不可逆外部调用作为枢轴分界线；同时在持久化编排日志里为每一条补偿和尾步操作登记幂等键，才能让超时重放不至于把库存越补越多[^saga-io]。
 :::
 
-## 实验：分区裁剪、重平衡故障与 2PC/Saga 模拟
+工业界成熟的编排式工作流与分布式事务框架（例如 Go 生态的 Temporal 与 DTM）同样把正向前进、语义锁校验、枢轴分界与幂等补偿收敛在强类型的控制面状态机中。下面的 `saga_pivot.go` 在单个 Go 程序里验证三条边界：订单处于 `PENDING` 语义锁期间拒绝并发篡改；枢轴支付失败后触发逆向补偿且重复释放库存直接幂等跳过；枢轴成功后重复确认同样幂等收敛，超卖预留则被库存护栏拦下：
 
-下面先用 PostgreSQL 18 验证单库表分区裁剪的计划行为，并附带 `PREPARE TRANSACTION` 与动态裁剪的读者扩展 SQL；再运行一段只使用 Python 标准库的模拟器，把虚拟节点倾斜、范围重平衡写屏障、2PC 协调者崩溃恢复与 Saga 语义锁补偿放进同一套可执行检验里。
+```go title="saga_pivot.go"
+package main
 
-### 实验一：PostgreSQL 18 分区裁剪实测与扩展练习
+import "fmt"
+
+type Order struct {
+	SKU, Status string
+	Qty         int
+}
+
+type Saga struct {
+	stock, reserved map[string]int
+	orders          map[int]*Order
+	done            map[string]bool
+}
+
+func (s *Saga) Reserve(sku string, qty int) string {
+	if s.stock[sku] < qty {
+		return fmt.Sprintf("INSUFFICIENT_STOCK %s=%d", sku, s.stock[sku])
+	}
+	s.stock[sku] -= qty
+	s.reserved[sku] += qty
+	return "RESERVED"
+}
+
+func (s *Saga) Release(tx, sku string, qty int) string {
+	k := tx + ":rel:" + sku
+	if s.done[k] {
+		return "COMP_IDEMPOTENT_SKIP"
+	}
+	if s.reserved[sku] < qty {
+		return "COMP_UNDERFLOW"
+	}
+	s.reserved[sku] -= qty
+	s.stock[sku] += qty
+	s.done[k] = true
+	return "COMP_RELEASED"
+}
+
+func (s *Saga) ExternalModify(caller string, id int, status string) string {
+	if s.orders[id].Status == "PENDING" {
+		return fmt.Sprintf("SEMANTIC_LOCKED caller=%s order=%d status=PENDING", caller, id)
+	}
+	s.orders[id].Status = status
+	return "UPDATED"
+}
+
+func (s *Saga) PayPivot(id int, fail bool) string {
+	if fail {
+		return fmt.Sprintf("PIVOT_PAYMENT_FAILED order=%d", id)
+	}
+	return "PIVOT_PAID"
+}
+
+func (s *Saga) CancelOrder(id int) string {
+	if s.orders[id].Status == "CANCELLED" {
+		return "COMP_IDEMPOTENT_SKIP"
+	}
+	s.orders[id].Status = "CANCELLED"
+	return "COMP_CANCELLED"
+}
+
+func (s *Saga) ConfirmOrder(id int) string {
+	o := s.orders[id]
+	if o.Status == "CONFIRMED" {
+		return "RETRY_IDEMPOTENT_SKIP"
+	}
+	if o.Status != "PENDING" || s.reserved[o.SKU] < o.Qty {
+		return "CONFIRM_REJECTED"
+	}
+	s.reserved[o.SKU] -= o.Qty
+	o.Status = "CONFIRMED"
+	return "ORDER_CONFIRMED"
+}
+
+func main() {
+	s := &Saga{map[string]int{"sku7": 5}, map[string]int{}, map[int]*Order{}, map[string]bool{}}
+	s.Reserve("sku7", 2)
+	s.orders[201] = &Order{SKU: "sku7", Qty: 2, Status: "PENDING"}
+	fmt.Printf("intermediate: stock=%d reserved=%d order201=%s\n",
+		s.stock["sku7"], s.reserved["sku7"], s.orders[201].Status)
+	fmt.Println("semantic_lock:", s.ExternalModify("s_other", 201, "CANCELLED"))
+	payMsg := s.PayPivot(201, true)
+	c1, c2, c3 := s.CancelOrder(201), s.Release("s1", "sku7", 2), s.Release("s1", "sku7", 2)
+	fmt.Printf("compensated: %s %s %s %s stock=%d\n", payMsg, c1, c2, c3, s.stock["sku7"])
+	s.Reserve("sku7", 2)
+	s.orders[202] = &Order{SKU: "sku7", Qty: 2, Status: "PENDING"}
+	s.PayPivot(202, false)
+	f1, f2 := s.ConfirmOrder(202), s.ConfirmOrder(202)
+	fmt.Printf("pivot_commit: %s %s stock=%d %s\n", f1, f2, s.stock["sku7"], s.Reserve("sku7", 4))
+}
+```
+
+使用 Go 1.25.4 运行 `go run saga_pivot.go` 的实测输出：
+
+```text
+intermediate: stock=3 reserved=2 order201=PENDING
+semantic_lock: SEMANTIC_LOCKED caller=s_other order=201 status=PENDING
+compensated: PIVOT_PAYMENT_FAILED order=201 COMP_CANCELLED COMP_RELEASED COMP_IDEMPOTENT_SKIP stock=5
+pivot_commit: ORDER_CONFIRMED RETRY_IDEMPOTENT_SKIP stock=3 INSUFFICIENT_STOCK sku7=3
+```
+
+`s1` 在释放库存 `Release` 时哪怕遭遇超时重试，第二次调用也会被幂等键 `s1:rel:sku7` 跳过，避免把可用库存错补成 `7`；而跨越枢轴 `PayPivot` 之后，`ConfirmOrder` 只能向前幂等重试收敛，剩余 `3` 件库存也拦下了后续 `4` 件的超卖请求。
+
+## 实验：PostgreSQL 18 分区裁剪与 2PC 持锁实测
+
+前面各节已经用独立的 Python 与 Go 控制面程序验证了虚拟节点负载倾斜、范围迁移写屏障、2PC 崩溃恢复与 Saga 语义锁补偿；下面回到真实的 PostgreSQL 18 实例，实测单库表分区裁剪的计划行为，并附带动态裁剪与 `PREPARE TRANSACTION` 持锁阻塞的读者扩展 SQL[^pg][^prepare]。
 
 在本地 PostgreSQL 18 的 `psql` 中运行以下单事务临时分区脚本，所有对象均建在回滚事务内，不污染既有库表；本实验观察扫描节点对不同时间窗口的裁剪结果，不以耗时对比为准[^pg]：
 
@@ -316,402 +672,6 @@ WHERE NOT granted OR relation = 'stock_2pc'::regclass;
 COMMIT PREPARED 'tx_order_101';
 DROP TABLE stock_2pc;
 ```
-
-### 实验二：Python 重平衡写屏障、2PC 阻塞与 Saga 补偿模拟
-
-这一实验改用 Python 标准库而非 SQL 或 C++：借助 `hashlib`、`bisect`、字典与 `@dataclass`，几十行内就能把一致性哈希环倾斜度量、分片节点各自持有的局部代次（`local_epoch`）与写屏障状态、2PC 协调者 WAL 恢复以及 Saga 幂等补偿日志清晰地串进同一可执行脚本，把协议状态机本身（而非进程与磁盘包装代码）推到台前。脚本依次检验四个核心场景：
-
-1. 第一部分（一致性哈希虚拟节点倾斜验证）：在 6 个节点、10,000 个键上对比 `v=1` 与 `v=100` 的最大/最小分片负载比，定量验证虚拟节点如何平滑哈希环方差。
-2. 第二部分（在线重平衡写屏障与节点本地代次拦截）：用两个独立 `ShardedCluster` 实例对照——缺少屏障的朴素切换直接丢失写入期间的订单 `502`；完整状态机先对分片 B 的 `[50, 75)` 加 `write_barrier` 拦截并发写入、追平增量并让 B 显式交出所有权、同步推进节点 `local_epoch` 与目录 `epoch=2`，随后携带 `client_epoch=1` 的陈旧读/写请求命中 B 时均直接收到 `StaleConfig`，且清理前的散射查询也不会重复计数。
-3. 第三部分（多键 2PC、默认中止与 WAL 询问恢复）：升级 `TwoPCParticipant` 支持单事务多键操作，验证两类协调者崩溃场景——崩溃在决议落盘前时，参与者询问恢复按默认中止回滚放锁；崩溃在持久化 `COMMIT` 之后时，并发 `tx102` 先被 `LOCKED_IN_DOUBT_BY tx101` 阻塞，协调者恢复后补发 `COMMIT` 并推进 `tx102`。
-4. 第四部分（Saga 语义锁、非负库存护栏与枢轴/幂等验证）：`s1` 预留库存并创建 `PENDING` 语义锁订单，外部并发修改 `s_other` 被当场拦截；枢轴扣款失败后按逆序补偿并重放重复释放，库存精准归位 `5`；随后 `s2` 跨过枢轴并幂等重放确认步，`s3` 超卖预留被非负库存护栏拦下。
-
-```python title="sim_post10_shard_2pc_saga.py"
-from __future__ import annotations
-
-import bisect
-import hashlib
-from dataclasses import dataclass, field
-
-
-# Part 1: Consistent Hashing Virtual Node Load Skew Verification
-def hash_pos(key: str) -> int:
-    digest = hashlib.md5(key.encode("utf-8")).digest()
-    return int.from_bytes(digest[:8], "big")
-
-
-def vnode_skew(
-    nodes: list[str], vnodes: int, n_keys: int = 10000
-) -> tuple[float, int, int]:
-    ring = sorted((hash_pos(f"{n}#v{i}"), n) for n in nodes for i in range(vnodes))
-    positions = [pos for pos, _ in ring]
-    counts = {n: 0 for n in nodes}
-    for k in range(n_keys):
-        idx = bisect.bisect_left(positions, hash_pos(f"order:{k}")) % len(ring)
-        counts[ring[idx][1]] += 1
-    lo, hi = min(counts.values()), max(counts.values())
-    return round(hi / lo, 2), lo, hi
-
-
-ratio_v1, lo_v1, hi_v1 = vnode_skew(["S1", "S2", "S3", "S4", "S5", "S6"], vnodes=1)
-ratio_v100, lo_v100, hi_v100 = vnode_skew(["S1", "S2", "S3", "S4", "S5", "S6"], vnodes=100)
-print(f"vnode_skew v=1:   ratio={ratio_v1} min={lo_v1} max={hi_v1}")
-print(f"vnode_skew v=100: ratio={ratio_v100} min={lo_v100} max={hi_v100}")
-
-
-# Part 2: Range Rebalancing State Machine with Node-Local Epoch & Write Barrier
-@dataclass
-class ShardNode:
-    name: str
-    owned_ranges: list[tuple[int, int]]
-    rows: list[tuple[int, int]] = field(default_factory=list)
-    local_epoch: int = 1
-    write_barrier: tuple[int, int] | None = None
-
-    def owns(self, tenant: int) -> bool:
-        return any(lo <= tenant < hi for lo, hi in self.owned_ranges)
-
-    def write(self, tenant: int, order_id: int, client_epoch: int) -> tuple[bool, str]:
-        barrier = self.write_barrier
-        if barrier is not None and barrier[0] <= tenant < barrier[1]:
-            return False, f"WRITE_BARRIER shard={self.name} tenant={tenant}"
-        if client_epoch < self.local_epoch or not self.owns(tenant):
-            return False, (
-                f"StaleConfig shard={self.name} "
-                f"client_epoch={client_epoch} local_epoch={self.local_epoch}"
-            )
-        self.rows.append((tenant, order_id))
-        return True, f"WROTE ({tenant}, {order_id}) -> {self.name}@{self.local_epoch}"
-
-    def read(
-        self, order_id: int, tenant: int | None, client_epoch: int
-    ) -> tuple[str, list[tuple[int, int]]]:
-        if client_epoch < self.local_epoch:
-            return "StaleConfig", []
-        if tenant is not None and not self.owns(tenant):
-            return "StaleConfig", []
-        hits = [
-            (t, i)
-            for t, i in self.rows
-            if i == order_id and self.owns(t) and (tenant is None or t == tenant)
-        ]
-        return "OK", hits
-
-
-@dataclass
-class ShardedCluster:
-    shards: dict[str, ShardNode]
-    # Cached routing snapshots keyed by router epoch.
-    router_caches: dict[int, list[tuple[int, int, str]]]
-    current_epoch: int = 1
-
-    @classmethod
-    def initial(cls) -> ShardedCluster:
-        shards = {
-            "A": ShardNode("A", [(0, 50)], [(7, 101)]),
-            "B": ShardNode("B", [(50, 100)], [(52, 501), (83, 801)]),
-            "C": ShardNode("C", [], []),
-        }
-        return cls(shards=shards, router_caches={1: [(0, 50, "A"), (50, 100, "B")]})
-
-    def _route_for(self, tenant: int, epoch: int) -> str:
-        for lo, hi, node in self.router_caches[epoch]:
-            if lo <= tenant < hi:
-                return node
-        raise KeyError(f"no route for tenant={tenant} at epoch={epoch}")
-
-    def write_order(
-        self, tenant: int, order_id: int, client_epoch: int
-    ) -> tuple[bool, str]:
-        target = self._route_for(tenant, client_epoch)
-        return self.shards[target].write(tenant, order_id, client_epoch)
-
-    def lookup(
-        self, order_id: int, tenant: int | None = None, client_epoch: int = 1
-    ) -> tuple[str, list[tuple[int, int]]]:
-        if tenant is not None:
-            target = self._route_for(tenant, client_epoch)
-            status, rows = self.shards[target].read(order_id, tenant, client_epoch)
-            return (target, sorted(rows)) if status == "OK" else (status, [])
-        nodes = sorted({node for _, _, node in self.router_caches[client_epoch]})
-        hits: list[tuple[int, int]] = []
-        for node in nodes:
-            status, rows = self.shards[node].read(order_id, None, client_epoch)
-            if status != "OK":
-                return status, []
-            hits.extend(rows)
-        return "".join(nodes), sorted(hits)
-
-
-def activate_split(cluster: ShardedCluster) -> None:
-    cluster.shards["B"].owned_ranges = [(75, 100)]
-    cluster.shards["B"].write_barrier = None
-    cluster.shards["B"].local_epoch = 2
-    cluster.shards["C"].owned_ranges = [(50, 75)]
-    cluster.shards["C"].local_epoch = 2
-    cluster.router_caches[2] = [(0, 50, "A"), (50, 75, "C"), (75, 100, "B")]
-    cluster.current_epoch = 2
-
-
-# Naive switch without barrier loses order 502 written during snapshot copy.
-naive = ShardedCluster.initial()
-naive.shards["C"].rows = [r for r in naive.shards["B"].rows if 50 <= r[0] < 75]
-assert naive.write_order(52, 502, client_epoch=1)[0]
-activate_split(naive)
-assert naive.lookup(502, tenant=52, client_epoch=2) == ("C", [])
-print("rebalance_naive_switch: order 502 missing on C")
-
-# Safe migration: snapshot -> write -> barrier -> delta -> surrender -> bump epoch.
-safe = ShardedCluster.initial()
-print("rebalance_before:", safe.lookup(501, 52, 1), safe.lookup(501, None, 1))
-safe.shards["C"].rows = [r for r in safe.shards["B"].rows if 50 <= r[0] < 75]
-assert safe.write_order(52, 502, client_epoch=1)[0]
-
-safe.shards["B"].write_barrier = (50, 75)
-bar_ok, bar_msg = safe.write_order(52, 503, client_epoch=1)
-assert not bar_ok
-print("rebalance_barrier:", bar_msg)
-
-safe.shards["C"].rows = [r for r in safe.shards["B"].rows if 50 <= r[0] < 75]
-activate_split(safe)
-
-stale_read = safe.lookup(502, tenant=52, client_epoch=1)
-stale_write_ok, stale_write_msg = safe.write_order(52, 503, client_epoch=1)
-assert stale_read == ("StaleConfig", []) and not stale_write_ok
-print("rebalance_stale_router:", stale_read, stale_write_msg)
-
-# Before async cleanup on B, scatter lookup(epoch=2) avoids double counting.
-scatter_res = safe.lookup(502, None, 2)
-assert scatter_res == ("ABC", [(52, 502)])
-safe.shards["B"].rows = [
-    r for r in safe.shards["B"].rows if safe.shards["B"].owns(r[0])
-]
-print(
-    "rebalance_after:",
-    safe.lookup(501, 52, 2),
-    safe.lookup(502, 52, 2),
-    "scatter=",
-    scatter_res[0],
-    "B_keys=",
-    safe.shards["B"].rows,
-)
-
-
-# Part 3: 2PC Multi-Key Participant, Presumed Abort & WAL Inquiry Recovery
-@dataclass
-class TwoPCParticipant:
-    name: str
-    balances: dict[str, int]
-    locks: dict[str, str] = field(default_factory=dict)
-    prepared: dict[str, list[tuple[str, int]]] = field(default_factory=dict)
-
-    def prepare(self, tx_id: str, ops: list[tuple[str, int]]) -> tuple[bool, str]:
-        for key, delta in ops:
-            if key in self.locks and self.locks[key] != tx_id:
-                return False, f"{self.name}:{key} LOCKED_IN_DOUBT_BY {self.locks[key]}"
-            pending = sum(d for k, d in self.prepared.get(tx_id, []) if k == key)
-            if self.balances[key] + pending + delta < 0:
-                return False, f"{self.name}:{key} INSUFFICIENT"
-        for key, _ in ops:
-            self.locks[key] = tx_id
-        self.prepared.setdefault(tx_id, []).extend(ops)
-        return True, "YES"
-
-    def finalize(self, tx_id: str, decision: str) -> None:
-        ops = self.prepared.pop(tx_id, [])
-        if decision == "COMMIT":
-            for key, delta in ops:
-                self.balances[key] += delta
-        for key in [k for k, owner in self.locks.items() if owner == tx_id]:
-            del self.locks[key]
-
-
-@dataclass
-class TwoPCCoordinator:
-    wal: dict[str, str] = field(default_factory=dict)
-
-    def inquire(self, tx_id: str) -> str:
-        # Presumed Abort: absence of COMMIT record in WAL resolves to ABORT.
-        return self.wal.get(tx_id, "ABORT")
-
-
-shard_orders = TwoPCParticipant("orders", {"count": 0})
-shard_stock = TwoPCParticipant("stock", {"sku7": 5, "sku8": 3})
-coord = TwoPCCoordinator()
-
-# Case 1: Crash BEFORE commit decision -> inquiry resolves via Presumed Abort.
-assert shard_orders.prepare("tx100", [("count", 1)])[0]
-assert shard_stock.prepare("tx100", [("sku7", -1), ("sku8", 1)])[0]
-probe_ok, probe_msg = shard_stock.prepare("tx_probe", [("sku8", -1)])
-assert not probe_ok
-print("2pc_before_decision_block:", probe_msg)
-dec_100 = coord.inquire("tx100")
-shard_orders.finalize("tx100", dec_100)
-shard_stock.finalize("tx100", dec_100)
-print("2pc_presumed_abort:", dec_100, shard_orders.balances, shard_stock.balances)
-
-# Case 2: Crash AFTER persisting COMMIT -> inquiry commits multi-key tx101.
-assert shard_orders.prepare("tx101", [("count", 1)])[0]
-assert shard_stock.prepare("tx101", [("sku7", -2), ("sku8", 2)])[0]
-coord.wal["tx101"] = "COMMIT"
-tx102_ok, tx102_msg = shard_stock.prepare("tx102", [("sku7", -1)])
-assert not tx102_ok
-print("2pc_during_coord_crash:", tx102_msg)
-
-dec_101 = coord.inquire("tx101")
-shard_orders.finalize("tx101", dec_101)
-shard_stock.finalize("tx101", dec_101)
-assert shard_stock.prepare("tx102", [("sku7", -1)])[0]
-shard_stock.finalize("tx102", "COMMIT")
-print("2pc_after_recovery:", shard_orders.balances, shard_stock.balances)
-
-
-# Part 4: Saga with Semantic Lock, Non-Negative Stock, Pivot & Idempotent Steps
-@dataclass
-class SagaOrder:
-    order_id: int
-    sku: str
-    qty: int
-    status: str
-
-
-@dataclass
-class SagaEngine:
-    stock: dict[str, int]
-    reserved: dict[str, int] = field(default_factory=dict)
-    orders: dict[int, SagaOrder] = field(default_factory=dict)
-    applied_keys: set[tuple[str, str]] = field(default_factory=set)
-
-    def reserve_stock(self, tx_id: str, sku: str, qty: int) -> tuple[bool, str]:
-        idem = (tx_id, f"reserve:{sku}")
-        if idem in self.applied_keys:
-            return True, "STEP_IDEMPOTENT_SKIP"
-        if qty <= 0 or self.stock.get(sku, 0) < qty:
-            return False, f"INSUFFICIENT_STOCK {sku}={self.stock.get(sku, 0)}"
-        self.stock[sku] -= qty
-        self.reserved[sku] = self.reserved.get(sku, 0) + qty
-        self.applied_keys.add(idem)
-        return True, "RESERVED"
-
-    def release_stock(self, tx_id: str, sku: str, qty: int) -> tuple[bool, str]:
-        idem = (tx_id, f"release:{sku}")
-        if idem in self.applied_keys:
-            return True, "COMP_IDEMPOTENT_SKIP"
-        if qty <= 0 or self.reserved.get(sku, 0) < qty:
-            return False, "COMP_RESERVE_UNDERFLOW"
-        self.reserved[sku] -= qty
-        self.stock[sku] += qty
-        self.applied_keys.add(idem)
-        return True, "COMP_RELEASED"
-
-    def create_order(
-        self, tx_id: str, order_id: int, sku: str, qty: int
-    ) -> tuple[bool, str]:
-        idem = (tx_id, f"create:{order_id}")
-        if idem in self.applied_keys:
-            return True, "STEP_IDEMPOTENT_SKIP"
-        self.orders[order_id] = SagaOrder(order_id, sku, qty, status="PENDING")
-        self.applied_keys.add(idem)
-        return True, "ORDER_PENDING"
-
-    def external_modify(
-        self, tx_id: str, order_id: int, new_status: str
-    ) -> tuple[bool, str]:
-        order = self.orders[order_id]
-        if order.status == "PENDING":
-            return False, f"SEMANTIC_LOCKED caller={tx_id} order={order_id} status=PENDING"
-        order.status = new_status
-        return True, f"UPDATED order={order_id} status={new_status}"
-
-    def cancel_order(self, tx_id: str, order_id: int) -> tuple[bool, str]:
-        idem = (tx_id, f"cancel:{order_id}")
-        if idem in self.applied_keys:
-            return True, "COMP_IDEMPOTENT_SKIP"
-        self.orders[order_id].status = "CANCELLED"
-        self.applied_keys.add(idem)
-        return True, "COMP_CANCELLED"
-
-    def charge_payment(self, tx_id: str, order_id: int, fail: bool) -> tuple[bool, str]:
-        idem = (tx_id, f"pay:{order_id}")
-        if idem in self.applied_keys:
-            return True, "PIVOT_IDEMPOTENT_SKIP"
-        if fail:
-            return False, f"PIVOT_PAYMENT_FAILED order={order_id}"
-        self.applied_keys.add(idem)
-        return True, "PIVOT_PAID"
-
-    def confirm_order(self, tx_id: str, order_id: int) -> tuple[bool, str]:
-        idem = (tx_id, f"confirm:{order_id}")
-        if idem in self.applied_keys:
-            return True, "RETRY_IDEMPOTENT_SKIP"
-        order = self.orders[order_id]
-        if self.reserved.get(order.sku, 0) < order.qty:
-            return False, "CONFIRM_RESERVE_UNDERFLOW"
-        self.reserved[order.sku] -= order.qty
-        order.status = "CONFIRMED"
-        self.applied_keys.add(idem)
-        return True, "ORDER_CONFIRMED"
-
-
-saga = SagaEngine(stock={"sku7": 5})
-
-# S1: Compensable steps -> semantic lock -> pivot fails -> reverse compensate.
-assert saga.reserve_stock("s1", "sku7", 2)[0]
-assert saga.create_order("s1", 201, "sku7", 2)[0]
-mid = (saga.stock["sku7"], saga.reserved["sku7"], saga.orders[201].status)
-print("saga_intermediate:", mid)
-lock_ok, lock_msg = saga.external_modify("s_other", 201, "CANCELLED")
-assert not lock_ok
-print("saga_semantic_lock:", lock_msg)
-
-pay_ok, pay_msg = saga.charge_payment("s1", 201, fail=True)
-assert not pay_ok
-c1 = saga.cancel_order("s1", 201)
-c2 = saga.release_stock("s1", "sku7", 2)
-c3 = saga.release_stock("s1", "sku7", 2)
-assert saga.stock["sku7"] == 5 and saga.reserved["sku7"] == 0
-print(
-    "saga_compensated:",
-    pay_msg,
-    c1[1],
-    c2[1],
-    c3[1],
-    "stock=",
-    saga.stock["sku7"],
-)
-
-# S2: Pivot succeeds -> post-pivot retriable confirm + stock guard.
-assert saga.reserve_stock("s2", "sku7", 2)[0]
-assert saga.create_order("s2", 202, "sku7", 2)[0]
-assert saga.charge_payment("s2", 202, fail=False)[0]
-f1 = saga.confirm_order("s2", 202)
-f2 = saga.confirm_order("s2", 202)
-over_ok, over_msg = saga.reserve_stock("s3", "sku7", 4)
-assert not over_ok
-print("saga_pivot_commit:", f1[1], f2[1], "stock=", saga.stock["sku7"], over_msg)
-```
-
-下面是在 Python 3.9.6 与 Python 3.14.0 下运行得到的完整一致输出，分别对应虚拟节点方差收敛、写屏障与代次拒绝、2PC 双阶段崩溃恢复及 Saga 语义锁/枢轴/幂等补偿：
-
-```text
-vnode_skew v=1:   ratio=11.14 min=334 max=3721
-vnode_skew v=100: ratio=1.28 min=1427 max=1824
-rebalance_naive_switch: order 502 missing on C
-rebalance_before: ('B', [(52, 501)]) ('AB', [(52, 501)])
-rebalance_barrier: WRITE_BARRIER shard=B tenant=52
-rebalance_stale_router: ('StaleConfig', []) StaleConfig shard=B client_epoch=1 local_epoch=2
-rebalance_after: ('C', [(52, 501)]) ('C', [(52, 502)]) scatter= ABC B_keys= [(83, 801)]
-2pc_before_decision_block: stock:sku8 LOCKED_IN_DOUBT_BY tx100
-2pc_presumed_abort: ABORT {'count': 0} {'sku7': 5, 'sku8': 3}
-2pc_during_coord_crash: stock:sku7 LOCKED_IN_DOUBT_BY tx101
-2pc_after_recovery: {'count': 1} {'sku7': 2, 'sku8': 5}
-saga_intermediate: (3, 2, 'PENDING')
-saga_semantic_lock: SEMANTIC_LOCKED caller=s_other order=201 status=PENDING
-saga_compensated: PIVOT_PAYMENT_FAILED order=201 COMP_CANCELLED COMP_RELEASED COMP_IDEMPOTENT_SKIP stock= 5
-saga_pivot_commit: ORDER_CONFIRMED RETRY_IDEMPOTENT_SKIP stock= 3 INSUFFICIENT_STOCK sku7=3
-```
-
-实验简化了网络延迟与磁盘异步刷盘，只用于验证状态机与并发边界：从 `vnode_skew` 可见，每节点从 1 个环点增至 100 个虚拟节点后最大/最小分片负载比从 `11.14` 降至 `1.28`；从 `rebalance_after` 可见，不带租户的散射查询在目录切换后需询问 `ABC` 三片，携带租户 `52` 则精准命中 `C`；一旦跨分片做复杂聚合或连接成为常态，就值得在读路径上用下一篇讨论的[反规范化读模型与变更日志投影](/posts/database-internals/denormalization-query-oriented-modeling/#什么时候用冗余换读取建模与预算)替代实时跨片扇出。
 
 ## 总结
 

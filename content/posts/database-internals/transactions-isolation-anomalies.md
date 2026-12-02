@@ -308,198 +308,319 @@ PostgreSQL 18.6 实测首次采样在 `wait_edges` 仅见 `lock_a → lock_b`；
 实验仅在本地一次性测试库执行，结束后退出会话并销毁测试库，勿将 `deadlock_timeout = '15s'` 带入生产。捕获 `40P01` 或 `40001` 时须先 `ROLLBACK`，再从 `BEGIN` 重读并重算整笔事务，不能重发先前算出的字面量[^10][^16]。
 :::
 
-### 实验二：Rust 锁管理器、Wait-Die/Wound-Wait 与一致加锁顺序
+### 实验二：Rust 锁管理器、WFG 环检测与 Wait-Die / Wound-Wait
 
-沿用[并发编程系列](/posts/concurrency/deadlock-livelock-correctness/)的做法，这里不采用会用 GIL 串行化线程字节码的 Python，也不使用易因字符串拼写或手动 `finally` 遗漏而掩盖并发缺陷的动态接口，而是采用零外部依赖的单文件 Rust 程序 `lock_manager_sim.rs`（以 `rustc --edition 2021 -O lock_manager_sim.rs -o lock_manager_sim && ./lock_manager_sim` 编译运行）：
+沿用[并发编程系列](/posts/concurrency/deadlock-livelock-correctness/)的做法，这里不采用会用 GIL 串行化线程字节码的 Python，也不使用易因字符串拼写或手动 `finally` 遗漏而掩盖并发缺陷的动态接口，而是采用零外部依赖的 Rust 程序 `lock_manager_sim.rs`。为便于分层阅读，源码按职责拆为前后两段（依次合并保存为 `lock_manager_sim.rs` 即可用 `rustc --edition 2021 -O lock_manager_sim.rs -o lock_manager_sim && ./lock_manager_sim` 编译运行）：
+
+第一段定义锁表、RAII 事务守卫与时间戳预防策略：
 
 - `enum LockMode { Shared, Exclusive }` 在类型层面封闭锁模式，持有 `Exclusive` 后再次请求 `Shared` 时保留 `Exclusive`，从根源杜绝非法的 `X -> S` 隐式降级；
-- `Tx` 所有权守卫在 `Drop` 时自动调用释放逻辑，配合 `commit()` 统一释放全部 `S`/`X` 锁，精确实现强严格两阶段封锁（Rigorous 2PL / SS2PL），并用单把全局 `Mutex` 模拟锁表分区原子采样；
-- `std::thread::scope` 驱动真实 OS 线程并发运行，重点落实三个核心不变量：（1）`blockers()` 同时计入已授予冲突集合与 FIFO 队列前方冲突等待者，供 `detect_deadlock()`、`WaitDie` 与 `WoundWait` 共用；（2）`Wound-Wait` 下即便被击伤事务不再申请新锁，在 `commit()` 时仍会检出击伤状态并中止；（3）一致加锁顺序先做 `if src == dst` 自转账短路，避免重复自等。
+- `Tx<'a>` 守卫在 `Drop` 时统一调用 `release_all()` 释放全部 `S`/`X` 锁，实现强严格两阶段封锁（Rigorous 2PL / SS2PL），并用单把 `Mutex` 配合 `Condvar` 模拟锁表分区原子采样与条件等待；
+- `blockers()` 同时计入已授予冲突集合与 FIFO 等待队列前缀，既防止后到读者越过排队写者，又为 `WaitDie`、`WoundWait`（以单调递增的 `u64` 事务编号兼作时间戳，数值越小越老）与等待图检测共享同一套冲突判定。
 
-```rust title="lock_manager_sim.rs"
+```rust title="lock_manager_sim.rs (1/2)"
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
-use std::sync::{Arc, Barrier, Condvar, Mutex};
-use std::thread;
+use std::sync::{Condvar, Mutex};
 
-type Id = &'static str; type Outcome = Result<(), String>;
+type Res = &'static str;
+type Outcome = Result<(), &'static str>;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-enum LockMode { Shared, Exclusive }
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
-enum Policy { #[default] Detect, WaitDie, WoundWait }
-#[derive(Default)]
-struct Res { granted: HashMap<Id, LockMode>, waiters: VecDeque<(Id, LockMode)> }
-#[derive(Default)] struct Table {
-    policy: Policy, res: BTreeMap<Id, Res>, ts: HashMap<Id, u64>, err: HashMap<Id, String>,
-}
-// One global Mutex models atomic WFG sampling; real engines shard lock-table buckets.
-#[derive(Clone)] struct LockManager(Arc<(Mutex<Table>, Condvar)>);
-struct Tx<'a> { lm: &'a LockManager, id: Id, done: bool }
-impl Tx<'_> {
-    fn lock(&self, r: Id, m: LockMode) -> Outcome { self.lm.lock(self.id, r, m) }
-    fn commit(mut self) -> Outcome { self.done = true; self.lm.end(self.id, true) }
-}
-impl Drop for Tx<'_> {
-    fn drop(&mut self) { if !self.done { let _ = self.lm.end(self.id, false); } }
+enum LockMode {
+    Shared,
+    Exclusive,
 }
 
-fn blockers(r: &Res, txn: Id, mode: LockMode, limit: usize) -> Vec<Id> {
-    let ok = |m| (m, mode) == (LockMode::Shared, LockMode::Shared);
-    let g = r.granted.iter().filter(|(&h, &m)| h != txn && !ok(m)).map(|(&h, _)| h);
-    let w = r.waiters.iter().take(limit).filter(|&&(w, m)| w != txn && !ok(m));
-    g.chain(w.map(|&(w, _)| w)).collect::<BTreeSet<_>>().into_iter().collect()
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Policy {
+    #[default]
+    Detect,
+    WaitDie,
+    WoundWait,
+}
+
+#[derive(Default)]
+struct LockEntry {
+    granted: HashMap<u64, LockMode>,
+    waiters: VecDeque<(u64, LockMode)>,
+}
+
+#[derive(Default)]
+struct State {
+    locks: BTreeMap<Res, LockEntry>,
+    aborted: HashMap<u64, &'static str>,
+}
+
+#[derive(Default)]
+struct LockManager {
+    policy: Policy,
+    state: Mutex<State>,
+    cv: Condvar,
+}
+
+struct Tx<'a> {
+    lm: &'a LockManager,
+    id: u64,
+}
+
+impl Tx<'_> {
+    fn lock(&self, res: Res, mode: LockMode) -> Outcome {
+        self.lm.lock(self.id, res, mode)
+    }
+
+    fn commit(self) -> Outcome {
+        let state = self.lm.state.lock().unwrap();
+        state.aborted.get(&self.id).copied().map_or(Ok(()), Err)
+    }
+}
+
+impl Drop for Tx<'_> {
+    fn drop(&mut self) {
+        self.lm.release_all(self.id);
+    }
+}
+
+fn blockers(entry: &LockEntry, txn: u64, mode: LockMode, limit: usize) -> BTreeSet<u64> {
+    let ok = |held| (mode, held) == (LockMode::Shared, LockMode::Shared);
+    let granted = entry.granted.iter().map(|(&id, &m)| (id, m));
+    let queued = entry.waiters.iter().take(limit).copied();
+    granted
+        .chain(queued)
+        .filter(|&(id, m)| id != txn && !ok(m))
+        .map(|(id, _)| id)
+        .collect()
 }
 
 impl LockManager {
     fn new(policy: Policy) -> Self {
-        Self(Arc::new((Mutex::new(Table { policy, ..Table::default() }), Condvar::new())))
+        Self {
+            policy,
+            ..Self::default()
+        }
     }
-    fn begin(&self, id: Id, ts: u64) -> Tx<'_> {
-        let mut s = self.0.0.lock().unwrap();
-        s.ts.insert(id, ts); s.err.remove(id); Tx { lm: self, id, done: false }
+
+    fn begin(&self, id: u64) -> Tx<'_> {
+        self.state.lock().unwrap().aborted.remove(&id);
+        Tx { lm: self, id }
     }
-    fn lock(&self, txn: Id, res: Id, mode: LockMode) -> Outcome {
-        let ((_, cv), mut s) = (&*self.0, self.0.0.lock().unwrap());
-        if let Some(err) = s.err.get(txn) { return Err(err.clone()); }
-        let (ts_t, e) = (s.ts[txn], s.res.entry(res).or_default());
+
+    fn lock(&self, txn: u64, res: Res, mode: LockMode) -> Outcome {
+        let mut state = self.state.lock().unwrap();
+        if let Some(&reason) = state.aborted.get(&txn) {
+            return Err(reason);
+        }
+        let entry = state.locks.entry(res).or_default();
         // Retain Exclusive on Shared re-acquire; forbid implicit X -> S downgrade.
-        if e.granted.get(txn).is_some_and(|&h| h >= mode) { return Ok(()); }
-        let blk = blockers(e, txn, mode, e.waiters.len());
-        if s.policy == Policy::WaitDie && blk.iter().any(|b| ts_t > s.ts[b]) {
-            let err = format!("wait-die: ts={ts_t} died vs {blk:?}");
-            s.err.insert(txn, err.clone()); return Err(err);
+        if entry.granted.get(&txn).is_some_and(|&held| held >= mode) {
+            return Ok(());
         }
-        if s.policy == Policy::WoundWait { for b in blk { if ts_t < s.ts[b] {
-            s.err.entry(b).or_insert_with(|| format!("wounded by {txn}")); cv.notify_all();
-        }}}
-        s.res.get_mut(res).unwrap().waiters.push_back((txn, mode)); cv.notify_all();
-        loop {
-            let pos = s.res[res].waiters.iter().position(|&(t, _)| t == txn).unwrap();
-            let err = s.err.get(txn).cloned();
-            let ok = err.is_none() && blockers(&s.res[res], txn, mode, pos).is_empty();
-            if err.is_some() || ok {
-                let e = s.res.get_mut(res).unwrap(); e.waiters.remove(pos);
-                if ok { e.granted.insert(txn, mode); }
-                cv.notify_all(); return err.map_or(Ok(()), Err);
+        let blk = blockers(entry, txn, mode, entry.waiters.len());
+        if self.policy == Policy::WaitDie && blk.iter().any(|&b| txn > b) {
+            state.aborted.insert(txn, "wait-die");
+            return Err("wait-die");
+        }
+        if self.policy == Policy::WoundWait {
+            for b in blk.into_iter().filter(|&b| txn < b) {
+                state.aborted.entry(b).or_insert("wounded");
             }
-            s = cv.wait(s).unwrap();
+        }
+        let entry = state.locks.get_mut(res).unwrap();
+        entry.waiters.push_back((txn, mode));
+        self.cv.notify_all();
+        loop {
+            let entry = &state.locks[res];
+            let pos = entry.waiters.iter().position(|&(t, _)| t == txn).unwrap();
+            let err = state.aborted.get(&txn).copied();
+            if err.is_some() || blockers(entry, txn, mode, pos).is_empty() {
+                let entry = state.locks.get_mut(res).unwrap();
+                entry.waiters.remove(pos);
+                if err.is_none() {
+                    entry.granted.insert(txn, mode);
+                }
+                self.cv.notify_all();
+                return err.map_or(Ok(()), Err);
+            }
+            state = self.cv.wait(state).unwrap();
         }
     }
-    fn end(&self, txn: Id, chk: bool) -> Outcome {
-        let ((_, cv), mut s) = (&*self.0, self.0.0.lock().unwrap());
-        let err = chk.then(|| s.err.get(txn).cloned()).flatten();
-        for e in s.res.values_mut() { e.granted.remove(txn); }
-        cv.notify_all(); err.map_or(Ok(()), Err)
-    }
-    fn wait_q(&self, txn: Id, res: Id) {
-        let ((_, cv), mut s) = (&*self.0, self.0.0.lock().unwrap());
-        while !s.err.contains_key(txn) && !s.res.get(res)
-            .is_some_and(|e| e.waiters.iter().any(|&(w, _)| w == txn))
-        { s = cv.wait(s).unwrap(); }
-    }
-    fn detect_deadlock(&self) -> Option<(Vec<Id>, Id)> {
-        let ((_, cv), mut s) = (&*self.0, self.0.0.lock().unwrap());
-        let mut g: BTreeMap<Id, BTreeSet<Id>> = BTreeMap::new();
-        for e in s.res.values() { for (i, &(wt, wm)) in e.waiters.iter().enumerate() {
-            g.entry(wt).or_default().extend(blockers(e, wt, wm, i)); }}
-        fn dfs(u: Id, g: &BTreeMap<Id, BTreeSet<Id>>, c: &mut HashMap<Id, u8>,
-               p: &mut Vec<Id>) -> Option<Vec<Id>> { c.insert(u, 1); p.push(u);
-            for &v in g.get(u).into_iter().flatten() { match c.get(v) {
-                Some(1) => return Some(p[p.iter().position(|&x| x == v).unwrap()..].into()),
-                None => if let Some(k) = dfs(v, g, c, p) { return Some(k); },
-                _ => {}
-            }}
-            p.pop(); c.insert(u, 2); None
+
+    fn release_all(&self, txn: u64) {
+        let mut state = self.state.lock().unwrap();
+        for entry in state.locks.values_mut() {
+            entry.granted.remove(&txn);
         }
-        let (mut c, mut p) = (HashMap::new(), Vec::new());
-        let cyc = g.keys().find_map(|&n| (!c.contains_key(n))
-            .then(|| dfs(n, &g, &mut c, &mut p)).flatten())?;
-        let v = *cyc.iter().max_by_key(|&&t| (s.ts[t], t)).unwrap();
-        s.err.insert(v, format!("WFG ({} -> {})", cyc.join(" -> "), cyc[0]));
-        cv.notify_all(); Some((cyc, v))
+        self.cv.notify_all();
     }
+
+    fn wait_queued(&self, txn: u64, res: Res) {
+        let mut state = self.state.lock().unwrap();
+        while !state.aborted.contains_key(&txn) {
+            let waiters = state.locks.get(res).map(|e| &e.waiters);
+            if waiters.is_some_and(|q| q.iter().any(|&(w, _)| w == txn)) {
+                break;
+            }
+            state = self.cv.wait(state).unwrap();
+        }
+    }
+}
+```
+
+第二段补充等待图三色 DFS 环检测 `detect_deadlock()`（挑选环上最大编号即最年轻事务作为牺牲者），并用 `std::thread::scope` 驱动真实 OS 线程覆盖四组交错场景（至于应用层“按主键值升序加锁并短路 `from == to`”的零改动预防示例，见[固定加锁顺序](/posts/concurrency/deadlock-livelock-correctness/#固定加锁顺序)）：
+
+```rust title="lock_manager_sim.rs (2/2)"
+use std::sync::Barrier;
+use std::thread;
+
+impl LockManager {
+    fn detect_deadlock(&self) -> Option<(Vec<u64>, u64)> {
+        type Graph = BTreeMap<u64, BTreeSet<u64>>;
+        type Seen = HashMap<u64, u8>;
+        fn dfs(u: u64, g: &Graph, vis: &mut Seen, path: &mut Vec<u64>) -> Option<Vec<u64>> {
+            vis.insert(u, 1);
+            path.push(u);
+            for &v in g.get(&u).into_iter().flatten() {
+                if vis.get(&v) == Some(&1) {
+                    return Some(path[path.iter().position(|&x| x == v)?..].to_vec());
+                }
+                if !vis.contains_key(&v) {
+                    if let Some(cycle) = dfs(v, g, vis, path) {
+                        return Some(cycle);
+                    }
+                }
+            }
+            path.pop();
+            vis.insert(u, 2);
+            None
+        }
+        let mut state = self.state.lock().unwrap();
+        let mut graph = Graph::new();
+        for entry in state.locks.values() {
+            for (pos, &(waiter, mode)) in entry.waiters.iter().enumerate() {
+                let blk = blockers(entry, waiter, mode, pos);
+                graph.entry(waiter).or_default().extend(blk);
+            }
+        }
+        let (mut vis, mut path) = (Seen::new(), Vec::new());
+        let cycle = graph.keys().find_map(|&n| {
+            (!vis.contains_key(&n))
+                .then(|| dfs(n, &graph, &mut vis, &mut path))
+                .flatten()
+        })?;
+        let victim = *cycle.iter().max().unwrap();
+        state.aborted.insert(victim, "deadlock");
+        self.cv.notify_all();
+        Some((cycle, victim))
+    }
+}
+
+type Req = (Res, LockMode);
+
+fn two_step(lm: &LockManager, id: u64, a: Req, b: Req, gate: &Barrier) -> Outcome {
+    let tx = lm.begin(id);
+    tx.lock(a.0, a.1)?;
+    gate.wait();
+    tx.lock(b.0, b.1)?;
+    tx.commit()
 }
 
 fn main() {
     use LockMode::{Exclusive as X, Shared as S};
-    let (lm, g, g2) = (LockManager::new(Policy::Detect), Barrier::new(2), Barrier::new(2));
     let (r1, r2) = ("orders:907", "orders:908");
-    // 1. WFG: (a) 3-txn FIFO cycle T1->T3->T2->T1; (b) S->X upgrade + no X->S downgrade.
-    thread::scope(|sc| {
-        let h1 = sc.spawn(|| { let t = lm.begin("T1", 1); t.lock(r1, S)?; g.wait();
-            t.lock(r2, X)?; t.commit() });
-        let h2 = sc.spawn(|| { lm.wait_q("T1", r2);
-            let t = lm.begin("T2", 2); t.lock(r1, X)?; t.commit() });
-        let h3 = sc.spawn(|| { let t = lm.begin("T3", 3); t.lock(r2, X)?; g.wait();
-            lm.wait_q("T2", r1); t.lock(r1, S)?; t.commit() });
-        lm.wait_q("T3", r1); let (cyc, v) = lm.detect_deadlock().unwrap();
-        assert_eq!((cyc.as_slice(), v), (&["T1", "T3", "T2"][..], "T3"));
-        assert!(h1.join().unwrap().is_ok() && h2.join().unwrap().is_ok());
-        println!("[1a] FIFO WFG: victim={v}, {}", h3.join().unwrap().unwrap_err());
-        let u1 = sc.spawn(|| { let t = lm.begin("T1", 1); t.lock(r1, S)?; g.wait();
-            t.lock(r1, X)?; t.lock(r1, S)?; // Keep X; forbid implicit X -> S downgrade.
-            assert_eq!(lm.0.0.lock().unwrap().res[r1].granted["T1"], X); t.commit() });
-        let u2 = sc.spawn(|| { let t = lm.begin("T2", 2); t.lock(r1, S)?; g.wait();
-            t.lock(r1, X)?; t.commit() });
-        lm.wait_q("T1", r1); lm.wait_q("T2", r1);
-        let (uc, uv) = lm.detect_deadlock().unwrap();
-        assert_eq!((uc.as_slice(), uv), (&["T1", "T2"][..], "T2"));
-        assert!(u1.join().unwrap().is_ok() && u2.join().unwrap().is_err());
-        println!("[1b] Upgrade: victim={uv}, kept {X:?}, {}", uc.join(" -> "));
+    let gate = Barrier::new(2);
+    let lm = LockManager::new(Policy::Detect);
+
+    // 1a. 3-txn FIFO WFG cycle: T1 -> T3 (queued behind T2) -> T2 -> T1.
+    thread::scope(|scope| {
+        let t1 = scope.spawn(|| two_step(&lm, 1, (r1, S), (r2, X), &gate));
+        let t2 = scope.spawn(|| {
+            lm.wait_queued(1, r2);
+            let tx = lm.begin(2);
+            tx.lock(r1, X)?;
+            tx.lock(r1, S)?;
+            assert_eq!(lm.state.lock().unwrap().locks[r1].granted[&2], X);
+            tx.commit()
+        });
+        let t3 = scope.spawn(|| {
+            let tx = lm.begin(3);
+            tx.lock(r2, X)?;
+            gate.wait();
+            lm.wait_queued(2, r1);
+            tx.lock(r1, S)?;
+            tx.commit()
+        });
+        lm.wait_queued(3, r1);
+        let (cyc, vic) = lm.detect_deadlock().unwrap();
+        assert_eq!((cyc.as_slice(), vic), (&[1, 3, 2][..], 3));
+        assert!(t1.join().unwrap().is_ok() && t2.join().unwrap().is_ok());
+        assert_eq!(t3.join().unwrap(), Err("deadlock"));
+        println!("[1a] FIFO WFG: victim=T{vic}, cycle={cyc:?}, kept_X=true");
     });
-    // 2. Wait-Die: older waits; younger dies against granted holder and FIFO waiter.
+
+    // 1b. S -> X upgrade deadlock on one resource.
+    thread::scope(|scope| {
+        let t1 = scope.spawn(|| two_step(&lm, 1, (r1, S), (r1, X), &gate));
+        let t2 = scope.spawn(|| two_step(&lm, 2, (r1, S), (r1, X), &gate));
+        lm.wait_queued(1, r1);
+        lm.wait_queued(2, r1);
+        let (cyc, vic) = lm.detect_deadlock().unwrap();
+        assert_eq!((cyc.as_slice(), vic), (&[1, 2][..], 2));
+        assert!(t1.join().unwrap().is_ok() && t2.join().unwrap() == Err("deadlock"));
+        println!("[1b] Upgrade: victim=T{vic}, cycle={cyc:?}");
+    });
+
+    // 2. Wait-Die: older waits; younger dies vs granted holder and FIFO waiter.
     let wd = LockManager::new(Policy::WaitDie);
-    thread::scope(|sc| {
-        let o = sc.spawn(|| { let t = wd.begin("T_old", 1); t.lock(r1, X)?; g.wait();
-            t.lock(r2, X)?; t.commit() });
-        let m = sc.spawn(|| { wd.wait_q("T_old", r2);
-            let r = wd.begin("T_mid", 2).lock(r2, S); g2.wait(); r });
-        let y = sc.spawn(|| { let t = wd.begin("T_young", 3); t.lock(r2, S)?; g.wait();
-            g2.wait(); t.lock(r1, X)?; t.commit() });
-        assert!(o.join().unwrap().is_ok());
-        println!("[2] Wait-Die: old=ok, mid=({}), young=({})",
-            m.join().unwrap().unwrap_err(), y.join().unwrap().unwrap_err());
+    let mid_done = Barrier::new(2);
+    thread::scope(|scope| {
+        let old = scope.spawn(|| two_step(&wd, 1, (r1, X), (r2, X), &gate));
+        let young = scope.spawn(|| {
+            let tx = wd.begin(3);
+            tx.lock(r2, S)?;
+            gate.wait();
+            mid_done.wait();
+            tx.lock(r1, X)?;
+            tx.commit()
+        });
+        wd.wait_queued(1, r2);
+        assert_eq!(wd.begin(2).lock(r2, S), Err("wait-die"));
+        mid_done.wait();
+        assert!(old.join().unwrap().is_ok() && young.join().unwrap() == Err("wait-die"));
+        println!("[2] Wait-Die: T1=Ok, T2=wait-die, T3=wait-die");
     });
-    // 3. Wound-Wait: wounded txn aborts at commit() even without new lock requests.
+
+    // 3. Wound-Wait: wounded txn aborts at commit() even without new locks.
     let ww = LockManager::new(Policy::WoundWait);
-    thread::scope(|sc| {
-        let o = sc.spawn(|| {
-            let t = ww.begin("T_old", 1); g.wait(); t.lock(r2, X)?; t.commit() });
-        let y = sc.spawn(|| { let t = ww.begin("T_young", 2); t.lock(r2, X)?; g.wait();
-            ww.wait_q("T_old", r2); t.commit() });
-        assert!(o.join().unwrap().is_ok());
-        println!("[3] Wound-Wait: old=ok, young={}", y.join().unwrap().unwrap_err());
+    thread::scope(|scope| {
+        let old = scope.spawn(|| {
+            let tx = ww.begin(1);
+            gate.wait();
+            tx.lock(r2, X)?;
+            tx.commit()
+        });
+        let young = scope.spawn(|| {
+            let tx = ww.begin(2);
+            tx.lock(r2, X)?;
+            gate.wait();
+            ww.wait_queued(1, r2);
+            tx.commit()
+        });
+        assert!(old.join().unwrap().is_ok());
+        assert_eq!(young.join().unwrap(), Err("wounded"));
+        println!("[3] Wound-Wait: T1=Ok, T2=wounded");
     });
-    // 4. Ordered transfer across accounts with src == dst short-circuit.
-    let stock = Mutex::new(BTreeMap::from([(r1, 10_i32), (r2, 10)]));
-    let xfer = |id, ts, s, d, q| -> Outcome {
-        if s == d { return Ok(()); }
-        let (t, (a, b)) = (lm.begin(id, ts), if s < d { (s, d) } else { (d, s) });
-        t.lock(a, X)?; t.lock(b, X)?;
-        let mut st = stock.lock().unwrap();
-        *st.get_mut(s).unwrap() -= q; *st.get_mut(d).unwrap() += q; drop(st); t.commit()
-    };
-    thread::scope(|sc| {
-        let (a, b) = (sc.spawn(|| xfer("T1", 1, r1, r2, 3)),
-            sc.spawn(|| xfer("T2", 2, r2, r1, 1)));
-        assert!(a.join().unwrap().is_ok() && b.join().unwrap().is_ok());
-    });
-    xfer("T3", 3, r1, r1, 5).unwrap(); let st = stock.lock().unwrap();
-    assert_eq!((st[r1], st[r2], st.values().sum::<i32>()), (8, 12, 20));
-    println!("[4] Ordered: 907={}, 908={}, total=20", st[r1], st[r2]);
 }
 ```
 
-下面是本机 `rustc 1.99.0` 编译运行 `lock_manager_sim.rs` 的实际输出，所有环检测、防降级、抢占中止与库存守恒断言均已核对：
+下面是本机 `rustc 1.99.0` 编译运行合并后的 `lock_manager_sim.rs` 的实际输出，所有环检测、防降级与抢占中止断言均已核对：
 
 ```text
-[1a] FIFO WFG: victim=T3, WFG (T1 -> T3 -> T2 -> T1)
-[1b] Upgrade: victim=T2, kept Exclusive, T1 -> T2
-[2] Wait-Die: old=ok, mid=(wait-die: ts=2 died vs ["T_old"]), young=(wait-die: ts=3 died vs ["T_old"])
-[3] Wound-Wait: old=ok, young=wounded by T_old
-[4] Ordered: 907=8, 908=12, total=20
+[1a] FIFO WFG: victim=T3, cycle=[1, 3, 2], kept_X=true
+[1b] Upgrade: victim=T2, cycle=[1, 2]
+[2] Wait-Die: T1=Ok, T2=wait-die, T3=wait-die
+[3] Wound-Wait: T1=Ok, T2=wounded
 ```
 
-四组结果把四项协议约束落到了代码上：`[1a]` 验证了队列前方的 FIFO 阻塞者同样会进入 WFG 边（`T1 -> T3 -> T2 -> T1`），`[1b]` 复现了单资源 `S -> X` 锁模式升级死锁并验证持有 `Exclusive` 后重请 `Shared` 不会降级；`[2]` 的 `Wait-Die` 让老事务等待，并使后到年轻事务在撞上已持锁者或队列前方老等待者（`T_mid`）时立即自杀；`[3]` 的 `Wound-Wait` 在被击伤事务停止申请新锁后仍由 `commit()` 拦截中止；`[4]` 的一致排序配合同对象短路 `src == dst` 在零回滚下保持总库存守恒 20。
+四组结果把四项协议约束落到了代码上：`[1a]` 验证了队列前方的 FIFO 阻塞者同样会进入 WFG 边（`1 -> 3 -> 2 -> 1`），并确认已持 `Exclusive` 后重请 `Shared` 不会降级（`kept_X=true`）；`[1b]` 复现了单资源 `S -> X` 锁模式升级死锁；`[2]` 的 `Wait-Die` 让老事务 `T1` 等待，并使年轻事务在撞上队列前方老等待者（`T2` 等 `T1`）或已持锁者（`T3` 等 `T1`）时立即自杀；`[3]` 的 `Wound-Wait` 在被击伤事务 `T2` 停止申请新锁后仍由 `commit()` 拦截中止。
 
 ## 总结
 

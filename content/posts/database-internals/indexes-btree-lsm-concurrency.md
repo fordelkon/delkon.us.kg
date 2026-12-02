@@ -126,6 +126,7 @@ flowchart TB
 #include <mutex>
 #include <shared_mutex>
 #include <thread>
+#include <utility>
 #include <vector>
 
 struct Leaf {
@@ -134,92 +135,92 @@ struct Leaf {
     Leaf* right_link = nullptr;
     std::vector<int> keys;
 };
-struct Downlink { int sep; Leaf* leaf; };
-
 struct BLinkLayer {
-    explicit BLinkLayer(size_t cap) : cap(cap) { downlinks.push_back({INT_MIN, alloc()}); }
-    Leaf* alloc() { std::lock_guard<std::mutex> lk(pool_mu); return &pool.emplace_back(); }
-    static auto slot(const std::vector<Downlink>& d, int key) {
-        return std::upper_bound(d.begin(), d.end(), key,
-            [](int k, const Downlink& e) { return k < e.sep; });
+    using Downlink = std::pair<int, Leaf*>;
+    explicit BLinkLayer(size_t cap) : cap(cap) { downlinks.emplace_back(INT_MIN, alloc()); }
+    Leaf* alloc() {
+        std::lock_guard p(pool_mu);
+        return &pool.emplace_back();
     }
-    Leaf* descend(int key) const {
-        std::shared_lock<std::shared_mutex> plk(parent_mu);
-        return (slot(downlinks, key) - 1)->leaf;
+    static auto slot(const std::vector<Downlink>& d, int key) {
+        return std::upper_bound(
+            d.begin(), d.end(), key, [](int k, const Downlink& e) { return k < e.first; });
+    }
+    template <template <class> class Lock>
+    std::pair<Leaf*, Lock<std::shared_mutex>> latch_leaf(int key, int* hops = nullptr) const {
+        std::shared_lock plk(parent_mu);
+        Leaf* cur = (slot(downlinks, key) - 1)->second;
+        plk.unlock();
+        for (;;) {
+            Lock lk(cur->mu);
+            if (!cur->right_link || key < cur->high_key) return {cur, std::move(lk)};
+            // lk unlocks old leaf at scope exit before latching next.
+            cur = cur->right_link;
+            if (hops) ++(*hops);
+        }
     }
     void insert(int key) {
-        for (Leaf* cur = descend(key);;) {
-            std::unique_lock<std::shared_mutex> lk(cur->mu);
-            if (key >= cur->high_key && cur->right_link) {
-                Leaf* next = cur->right_link; lk.unlock(); cur = next; continue;
-            }
-            auto it = std::lower_bound(cur->keys.begin(), cur->keys.end(), key);
-            if (it != cur->keys.end() && *it == key) return;
-            cur->keys.insert(it, key);
-            if (cur->keys.size() <= cap) return;
-            size_t mid = cur->keys.size() / 2;
-            Leaf* right = alloc();
-            right->keys.assign(cur->keys.begin() + mid, cur->keys.end());
-            cur->keys.erase(cur->keys.begin() + mid, cur->keys.end());
-            right->high_key = cur->high_key; right->right_link = cur->right_link;
-            int sep = right->keys.front();
-            // Publish high_key and right_link strictly before releasing leaf latch.
-            cur->high_key = sep; cur->right_link = right;
-            lk.unlock();
-            std::this_thread::yield(); // Expose stale-parent window to readers.
-            splits.fetch_add(1, std::memory_order_relaxed);
-            std::unique_lock<std::shared_mutex> plk(parent_mu);
-            downlinks.insert(slot(downlinks, sep), {sep, right});
-            return;
-        }
+        auto [cur, lk] = latch_leaf<std::unique_lock>(key);
+        auto it = std::lower_bound(cur->keys.begin(), cur->keys.end(), key);
+        if (it != cur->keys.end() && *it == key) return;
+        cur->keys.insert(it, key);
+        if (cur->keys.size() <= cap) return;
+        size_t mid = cur->keys.size() / 2;
+        Leaf* right = alloc();
+        right->keys.assign(cur->keys.begin() + mid, cur->keys.end());
+        cur->keys.resize(mid);
+        right->high_key = cur->high_key;
+        right->right_link = cur->right_link;
+        int sep = right->keys.front();
+        // Publish high_key and right_link strictly before releasing leaf latch.
+        cur->high_key = sep;
+        cur->right_link = right;
+        lk.unlock();
+        std::this_thread::yield(); // Expose stale-parent window to readers.
+        std::unique_lock plk(parent_mu);
+        ++splits;
+        downlinks.insert(slot(downlinks, sep), {sep, right});
     }
     bool find(int key, int& hops) const {
-        for (Leaf* cur = descend(key);;) {
-            std::shared_lock<std::shared_mutex> lk(cur->mu);
-            if (key >= cur->high_key && cur->right_link) {
-                Leaf* next = cur->right_link; lk.unlock(); cur = next; ++hops; continue;
-            }
-            return std::binary_search(cur->keys.begin(), cur->keys.end(), key);
-        }
+        auto [cur, lk] = latch_leaf<std::shared_lock>(key, &hops);
+        return std::binary_search(cur->keys.begin(), cur->keys.end(), key);
     }
     size_t cap;
     mutable std::shared_mutex parent_mu;
     std::vector<Downlink> downlinks;
     std::mutex pool_mu;
     std::deque<Leaf> pool;
-    std::atomic<int> splits{0};
+    int splits = 0;
 };
 
 int main() {
     BLinkLayer tree(8);
     for (int k = 40000; k < 45000; k += 5) tree.insert(k);
-    std::atomic<int> misses{0}, total_hops{0}, total_probes{0};
+    std::atomic<int> misses{0}, total_hops{0};
     std::vector<std::thread> ths;
     for (int t = 1; t <= 4; ++t) ths.emplace_back([&, t] {
         for (int k = 40000 + t; k < 45000; k += 5) tree.insert(k);
     });
     for (int t = 0; t < 4; ++t) ths.emplace_back([&, t] {
-        int hops = 0, miss = 0, probes = 0;
-        for (int r = 0; r < 60; ++r) for (int k = 40000 + 5 * t; k < 45000; k += 20) {
-            if (!tree.find(k, hops)) ++miss;
-            ++probes;
-        }
-        misses += miss; total_hops += hops; total_probes += probes;
+        int hops = 0;
+        for (int r = 0; r < 60; ++r)
+            for (int k = 40000 + 5 * t; k < 45000; k += 20)
+                if (!tree.find(k, hops)) ++misses;
+        total_hops += hops;
     });
     for (auto& th : ths) th.join();
     std::cout << "splits=" << tree.splits << " leaves=" << tree.downlinks.size()
-              << " probes=" << total_probes << " misses=" << misses
-              << " right_link_hops=" << total_hops << '\n';
+              << " probes=60000 misses=" << misses << " right_link_hops=" << total_hops << '\n';
 }
 ```
 
 用 `clang++ -std=c++17 -O2 -pthread blink_latch.cc -o blink_latch && ./blink_latch` 编译运行后的一组实测输出（受线程调度交错影响，每次运行的 `splits`/`leaves` 与 `right_link_hops` 会略微浮动，但 `leaves == splits + 1` 与 `misses=0` 恒成立）：
 
 ```text
-splits=759 leaves=760 probes=60000 misses=0 right_link_hops=30
+splits=999 leaves=1000 probes=60000 misses=0 right_link_hops=70
 ```
 
-60,000 次并发点查在数百次分裂交错中零漏查（`misses=0`），并实打实触发了 30 次 `right_link` 右移纠偏，印证了严格在释放旧叶闩锁前发布 `high_key` 与 `right_link` 的正确性。
+60,000 次并发点查在数百次分裂交错中零漏查（`misses=0`），并实打实触发了 70 次 `right_link` 右移纠偏，印证了严格在释放旧叶闩锁前发布 `high_key` 与 `right_link` 的正确性。
 
 ## LSM 树、SSTable 与布隆过滤器
 
@@ -415,18 +416,16 @@ FROM bt_page_stats('ix_cover', 1);
 
 using namespace rocksdb;
 
-void check(const Status& status) {
-    if (!status.ok()) throw std::runtime_error(status.ToString());
+void check(const Status& s) {
+    if (!s.ok()) throw std::runtime_error(s.ToString());
 }
-
 std::string key(int id) {
     char digits[9];
     std::snprintf(digits, sizeof digits, "%08d", id);
     return digits;
 }
-
 uint64_t live_sst_bytes(DB& db) {
-    uint64_t bytes;
+    uint64_t bytes = 0;
     if (!db.GetIntProperty("rocksdb.live-sst-files-size", &bytes))
         throw std::runtime_error("live SST size unavailable");
     return bytes;
@@ -455,15 +454,12 @@ void trial(const char* directory, CompactionStyle style) {
     flush.wait = true;
     for (int round = 0; round < 12; ++round) {
         const std::string value(64, static_cast<char>('a' + round));
-        for (int i = 0; i < 4096; ++i)
-            check(db->Put({}, key(2 * i), value));
+        for (int i = 0; i < 4096; ++i) check(db->Put({}, key(2 * i), value));
         check(db->Flush(flush));
         check(db->WaitForCompact({}));
     }
 
-    auto count = [&](Tickers ticker) {
-        return options.statistics->getTickerCount(ticker);
-    };
+    auto count = [&](Tickers t) { return options.statistics->getTickerCount(t); };
     const auto previous_exclusions = count(BLOOM_FILTER_USEFUL);
     for (int i = 0; i < 8192; ++i) {
         std::string value;
@@ -473,8 +469,7 @@ void trial(const char* directory, CompactionStyle style) {
             if (value != std::string(64, 'l'))
                 throw std::runtime_error("stale value for " + key(i));
         } else if (!status.IsNotFound()) {
-            throw std::runtime_error(
-                "expected miss for " + key(i) + ": " + status.ToString());
+            throw std::runtime_error("expected miss for " + key(i) + ": " + status.ToString());
         }
     }
     std::cout << directory << ' ' << before << ' ' << live_sst_bytes(*db)
@@ -482,7 +477,6 @@ void trial(const char* directory, CompactionStyle style) {
               << ' ' << count(COMPACT_WRITE_BYTES)
               << ' ' << count(BLOOM_FILTER_USEFUL) - previous_exclusions << '\n';
     check(db->Close());
-    db.reset();
 }
 
 int main() {
@@ -515,8 +509,7 @@ import bisect
 import hashlib
 import math
 import random
-from collections import OrderedDict
-
+from collections import OrderedDict, defaultdict
 
 class BloomFilter:
     def __init__(self, n_keys: int, bits_per_key: int) -> None:
@@ -525,11 +518,9 @@ class BloomFilter:
         self.bits = bytearray((self.m + 7) // 8)
 
     def _hashes(self, key: int):
-        digest = hashlib.blake2b(key.to_bytes(8, "little"), digest_size=16).digest()
-        h1 = int.from_bytes(digest[:8], "little")
-        h2 = int.from_bytes(digest[8:], "little") | 1
-        for i in range(self.k):
-            yield (h1 + i * h2) % self.m
+        d = hashlib.blake2b(key.to_bytes(8, "little"), digest_size=16).digest()
+        h1, h2 = int.from_bytes(d[:8], "little"), int.from_bytes(d[8:], "little") | 1
+        return ((h1 + i * h2) % self.m for i in range(self.k))
 
     def add(self, key: int) -> None:
         for pos in self._hashes(key):
@@ -538,251 +529,121 @@ class BloomFilter:
     def might_contain(self, key: int) -> bool:
         return all((self.bits[pos >> 3] >> (pos & 7)) & 1 for pos in self._hashes(key))
 
-
 def run_bloom_experiment() -> None:
-    n_keys, n_probes = 20_000, 50_000
-    inserted = list(range(0, n_keys * 2, 2))
-    absent = list(range(1, n_probes * 2, 2))
+    n, probes = 20_000, 50_000
+    inserted = range(0, n * 2, 2)
     print("=== Bloom Filter FPR Verification (n=20,000) ===")
     for bpk in (4, 8, 10, 12, 16):
-        bf = BloomFilter(n_keys, bpk)
+        bf = BloomFilter(n, bpk)
         for k in inserted:
             bf.add(k)
         assert all(bf.might_contain(k) for k in inserted)
-        fp = sum(1 for k in absent if bf.might_contain(k))
-        theory = (1.0 - math.exp(-bf.k * n_keys / bf.m)) ** bf.k
-        print(
-            f"m/n={bpk:2d} | k={bf.k:2d} | theory_fpr={theory:.4%} | "
-            f"empirical_fpr={fp / n_probes:.4%}"
-        )
-
+        fp = sum(bf.might_contain(k) for k in range(1, probes * 2, 2))
+        theory = (1.0 - math.exp(-bf.k * n / bf.m)) ** bf.k
+        print(f"m/n={bpk:2d} | k={bf.k:2d} | theory_fpr={theory:.4%} | empirical_fpr={fp / probes:.4%}")
 
 class SSTable:
-    def __init__(self, data: dict[int, int], level: int) -> None:
-        self.data = data
-        self.level = level
-        self.min_k, self.max_k = min(data), max(data)
-        self.bloom = BloomFilter(len(data), bits_per_key=10)
+    def __init__(self, data: dict[int, int]) -> None:
+        self.data, self.min_k, self.max_k = data, min(data), max(data)
+        self.bloom = BloomFilter(len(data), 10)
         for k in data:
             self.bloom.add(k)
 
-    def bytes_size(self, entry_bytes: int = 128) -> int:
-        return len(self.data) * entry_bytes
-
-
-def eval_misses(tables: list[SSTable], probes: list[int]) -> tuple[float, float]:
-    no_bf = bf = 0
-    for q in probes:
-        for t in tables:
-            if t.min_k <= q <= t.max_k:
-                no_bf += 1
-                if t.bloom.might_contain(q):
-                    bf += 1
-    return no_bf / len(probes), bf / len(probes)
-
-
-def simulate_leveled(
-    writes: list[int], probes: list[int], mem_cap: int = 64, ratio: int = 4
-) -> dict[str, float]:
+def simulate_lsm(tiered: bool, writes: list[int], probes: list[int], mem_cap: int = 64, ratio: int = 4) -> str:
     mem: dict[int, int] = {}
-    l0: list[SSTable] = []
-    levels: dict[int, list[SSTable]] = {1: [], 2: [], 3: []}
-    live_keys: set[int] = set()
-    sst_written = 0
-    peak_sa = 0.0
-    eb = 128
+    levels: dict[int, list[SSTable]] = defaultdict(list)
+    live: set[int] = set()
+    written, peak_sa = 0, 0.0
 
-    def total_bytes() -> int:
-        return sum(s.bytes_size(eb) for s in l0) + sum(
-            s.bytes_size(eb) for lv in levels.values() for s in lv
-        )
+    def entries(tbls: list[SSTable]) -> int:
+        return sum(len(t.data) for t in tbls)
 
-    def record_sa(extra_bytes: int = 0) -> None:
+    def record_sa(extra: int = 0) -> None:
         nonlocal peak_sa
-        if len(live_keys) >= 128:
-            peak_sa = max(peak_sa, (total_bytes() + extra_bytes) / (len(live_keys) * eb))
+        if len(live) >= 128:
+            peak_sa = max(peak_sa, (sum(entries(v) for v in levels.values()) + extra) / len(live))
 
     def compact(lvl: int) -> None:
-        nonlocal sst_written
-        if lvl == 0:
-            sources, target_lvl = list(l0), 1
-            l0.clear()
+        nonlocal written
+        if tiered or lvl == 0:
+            srcs, levels[lvl] = levels[lvl], []
         else:
-            sources, target_lvl = [levels[lvl].pop(0)], lvl + 1
-            levels.setdefault(target_lvl, [])
-        lo, hi = min(s.min_k for s in sources), max(s.max_k for s in sources)
-        overlap = [s for s in levels[target_lvl] if not (s.max_k < lo or s.min_k > hi)]
-        keep = [s for s in levels[target_lvl] if s.max_k < lo or s.min_k > hi]
-        merged: dict[int, int] = {}
-        for s in overlap + sources:
-            merged.update(s.data)
-        keys = sorted(merged)
-        chunk = mem_cap * 2
-        new_tbls = [
-            SSTable({k: merged[k] for k in keys[i : i + chunk]}, target_lvl)
-            for i in range(0, len(keys), chunk)
-        ]
-        out_b = sum(t.bytes_size(eb) for t in new_tbls)
-        sst_written += out_b
-        record_sa(sum(s.bytes_size(eb) for s in sources) + out_b)
-        levels[target_lvl] = sorted(keep + new_tbls, key=lambda t: t.min_k)
-        max_b = (mem_cap * ratio * eb) * (ratio ** (target_lvl - 1))
-        while sum(s.bytes_size(eb) for s in levels[target_lvl]) > max_b:
-            compact(target_lvl)
+            srcs = [levels[lvl].pop(0)]
+        nxt = lvl + 1
+        if tiered:
+            overlap, keep = [], levels[nxt]
+        else:
+            lo, hi = min(s.min_k for s in srcs), max(s.max_k for s in srcs)
+            overlap = [s for s in levels[nxt] if not (s.max_k < lo or s.min_k > hi)]
+            keep = [s for s in levels[nxt] if s.max_k < lo or s.min_k > hi]
+        merged = {k: v for s in overlap + srcs for k, v in s.data.items()}
+        keys, chunk = sorted(merged), len(merged) if tiered else mem_cap * 2
+        out = [SSTable({k: merged[k] for k in keys[i : i + chunk]}) for i in range(0, len(keys), chunk)]
+        written += entries(out)
+        record_sa(entries(srcs) + entries(out))
+        levels[nxt] = keep + out if tiered else sorted(keep + out, key=lambda t: t.min_k)
+        while len(levels[nxt]) >= ratio if tiered else entries(levels[nxt]) > mem_cap * (ratio ** nxt):
+            compact(nxt)
 
     for seq, key in enumerate(writes):
         mem[key] = seq
-        live_keys.add(key)
-        if len(mem) >= mem_cap:
-            tbl = SSTable(dict(mem), 0)
-            l0.append(tbl)
-            sst_written += tbl.bytes_size(eb)
+        live.add(key)
+        if len(mem) >= mem_cap or seq == len(writes) - 1:
+            levels[0].append(SSTable(dict(mem)))
+            written += len(mem)
             record_sa()
             mem.clear()
-            if len(l0) >= ratio:
+            if len(levels[0]) >= ratio and seq < len(writes) - 1:
                 compact(0)
-    if mem:
-        tbl = SSTable(dict(mem), 0)
-        l0.append(tbl)
-        sst_written += tbl.bytes_size(eb)
-        record_sa()
 
-    all_t = list(reversed(l0)) + [t for lv in sorted(levels) for t in levels[lv]]
-    no_bf, bf = eval_misses(all_t, probes)
-    max_lvl = max((lv for lv, ts in levels.items() if ts), default=0)
-    final_sa = total_bytes() / (len(live_keys) * eb)
-    return {
-        "wa": sst_written / (len(writes) * eb),
-        "miss_no_bf": no_bf,
-        "miss_bf": bf,
-        "range_runs": len(l0) + sum(1 for lv in levels.values() if lv),
-        "max_lvl": max_lvl,
-        "final_sa": final_sa,
-        "peak_sa": max(peak_sa, final_sa),
-    }
+    all_t, n_p = [t for lv in sorted(levels) for t in levels[lv]], len(probes)
+    no_bf = sum(t.min_k <= q <= t.max_k for q in probes for t in all_t) / n_p
+    bf = sum(t.min_k <= q <= t.max_k and t.bloom.might_contain(q) for q in probes for t in all_t) / n_p
+    runs = sum(len(v) if tiered or lv == 0 else bool(v) for lv, v in levels.items())
+    fsa = sum(entries(v) for v in levels.values()) / len(live)
+    max_lvl = max((lv for lv in levels if levels[lv]), default=0)
+    tag = "Size-Tiered (T=4)       " if tiered else f"Leveled (T=4, L1..L{max_lvl})"
+    return (
+        f"{tag} | WA={written / len(writes):.2f}x | miss(noBF/BF)={no_bf:.2f}/{bf:.3f} | "
+        f"runs={runs} | SA(final/peak)={fsa:.2f}/{max(peak_sa, fsa):.2f}x"
+    )
 
+def simulate_btree_buffered(writes: list[int], page_cap: int = 32, buf_pages: int = 16) -> str:
+    leaves, fences, lru = [[]], [-1], OrderedDict()
+    page_writes, splits, live, peak_sa = 0, 0, 0, 0.0
 
-def simulate_size_tiered(
-    writes: list[int], probes: list[int], mem_cap: int = 64, ratio: int = 4
-) -> dict[str, float]:
-    mem: dict[int, int] = {}
-    tiers: dict[int, list[SSTable]] = {0: [], 1: [], 2: [], 3: []}
-    live_keys: set[int] = set()
-    sst_written = 0
-    peak_sa = 0.0
-    eb = 128
-
-    def total_bytes() -> int:
-        return sum(s.bytes_size(eb) for lv in tiers.values() for s in lv)
-
-    def record_sa(extra_bytes: int = 0) -> None:
-        nonlocal peak_sa
-        if len(live_keys) >= 128:
-            peak_sa = max(peak_sa, (total_bytes() + extra_bytes) / (len(live_keys) * eb))
-
-    def compact(tier: int) -> None:
-        nonlocal sst_written
-        runs = tiers[tier]
-        tiers[tier] = []
-        merged: dict[int, int] = {}
-        for r in runs:
-            merged.update(r.data)
-        out = SSTable(merged, tier + 1)
-        out_b = out.bytes_size(eb)
-        sst_written += out_b
-        record_sa(sum(r.bytes_size(eb) for r in runs) + out_b)
-        tiers.setdefault(tier + 1, []).append(out)
-        if len(tiers[tier + 1]) >= ratio:
-            compact(tier + 1)
-
-    for seq, key in enumerate(writes):
-        mem[key] = seq
-        live_keys.add(key)
-        if len(mem) >= mem_cap:
-            tbl = SSTable(dict(mem), 0)
-            tiers[0].append(tbl)
-            sst_written += tbl.bytes_size(eb)
-            record_sa()
-            mem.clear()
-            if len(tiers[0]) >= ratio:
-                compact(0)
-    if mem:
-        tbl = SSTable(dict(mem), 0)
-        tiers[0].append(tbl)
-        sst_written += tbl.bytes_size(eb)
-        record_sa()
-
-    all_t = [t for lv in sorted(tiers) for t in reversed(tiers[lv])]
-    no_bf, bf = eval_misses(all_t, probes)
-    final_sa = total_bytes() / (len(live_keys) * eb)
-    return {
-        "wa": sst_written / (len(writes) * eb),
-        "miss_no_bf": no_bf,
-        "miss_bf": bf,
-        "range_runs": len(all_t),
-        "final_sa": final_sa,
-        "peak_sa": max(peak_sa, final_sa),
-    }
-
-
-def simulate_btree_buffered(
-    writes: list[int], page_cap: int = 32, buffer_pages: int = 16
-) -> dict[str, float]:
-    page_size = 4096
-    eb = 128
-    leaves: list[list[int]] = [[]]
-    leaf_ids: list[int] = [0]
-    fence_mins: list[int] = [-1]
-    next_pid = 1
-    lru: OrderedDict[int, None] = OrderedDict()
-    dirty: set[int] = set()
-    page_writes = splits = live_keys = 0
-    peak_sa = 0.0
-
-    def touch_page(pid: int) -> None:
+    def touch(pid: int) -> None:
         nonlocal page_writes
-        if pid in lru:
-            lru.move_to_end(pid)
-        elif len(lru) >= buffer_pages:
-            victim, _ = lru.popitem(last=False)
-            if victim in dirty:
-                page_writes += 1
-                dirty.remove(victim)
-        lru[pid] = None
-        dirty.add(pid)
+        if pid not in lru and len(lru) >= buf_pages:
+            page_writes += int(lru.popitem(last=False)[1])
+        lru[pid] = True
+        lru.move_to_end(pid)
 
     for key in writes:
-        idx = max(0, bisect.bisect_right(fence_mins, key) - 1)
-        touch_page(leaf_ids[idx])
+        idx = max(0, bisect.bisect_right(fences, key) - 1)
         leaf = leaves[idx]
+        touch(id(leaf))
         pos = bisect.bisect_left(leaf, key)
         if pos < len(leaf) and leaf[pos] == key:
             continue
         leaf.insert(pos, key)
-        live_keys += 1
+        live += 1
         if len(leaf) > page_cap:
             splits += 1
             mid = len(leaf) // 2
             right = leaf[mid:]
-            leaves[idx] = leaf[:mid]
+            del leaf[mid:]
             leaves.insert(idx + 1, right)
-            new_pid = next_pid
-            next_pid += 1
-            leaf_ids.insert(idx + 1, new_pid)
-            fence_mins.insert(idx + 1, right[0])
-            touch_page(new_pid)
-        if live_keys >= 128:
-            peak_sa = max(peak_sa, (len(leaves) * page_size) / (live_keys * eb))
-
-    page_writes += len(dirty)
-    final_sa = (len(leaves) * page_size) / (live_keys * eb)
-    return {
-        "wa": (page_writes * page_size) / (len(writes) * eb),
-        "splits": splits,
-        "final_sa": final_sa,
-        "peak_sa": max(peak_sa, final_sa),
-    }
-
+            fences.insert(idx + 1, right[0])
+            touch(id(right))
+        if live >= 128:
+            peak_sa = max(peak_sa, (len(leaves) * page_cap) / live)
+    page_writes += sum(lru.values())
+    fsa = (len(leaves) * page_cap) / live
+    return (
+        f"B+Tree (16p buf)         | WA={(page_writes * page_cap) / len(writes):.2f}x | "
+        f"splits={splits} | SA(final/peak)={fsa:.2f}/{max(peak_sa, fsa):.2f}x"
+    )
 
 run_bloom_experiment()
 rng = random.Random(42)
@@ -790,25 +651,11 @@ writes = [
     rng.randrange(0, 600, 2) if rng.random() < 0.8 else rng.randrange(600, 6000, 2)
     for _ in range(12000)
 ]
-absent_probes = list(range(1, 5001, 2))
-lev = simulate_leveled(writes, absent_probes)
-st = simulate_size_tiered(writes, absent_probes)
-bt = simulate_btree_buffered(writes)
+probes = list(range(1, 5001, 2))
 print(f"\n=== Amplification Simulator ({len(writes):,} hot-skewed writes, 128B/entry) ===")
-print(
-    f"Leveled (T=4, L1..L{lev['max_lvl']}) | WA={lev['wa']:.2f}x | "
-    f"miss(noBF/BF)={lev['miss_no_bf']:.2f}/{lev['miss_bf']:.3f} | "
-    f"runs={lev['range_runs']} | SA(final/peak)={lev['final_sa']:.2f}/{lev['peak_sa']:.2f}x"
-)
-print(
-    f"Size-Tiered (T=4)        | WA={st['wa']:.2f}x | "
-    f"miss(noBF/BF)={st['miss_no_bf']:.2f}/{st['miss_bf']:.3f} | "
-    f"runs={st['range_runs']} | SA(final/peak)={st['final_sa']:.2f}/{st['peak_sa']:.2f}x"
-)
-print(
-    f"B+Tree (16p buf)         | WA={bt['wa']:.2f}x | splits={bt['splits']} | "
-    f"SA(final/peak)={bt['final_sa']:.2f}/{bt['peak_sa']:.2f}x"
-)
+print(simulate_lsm(False, writes, probes))
+print(simulate_lsm(True, writes, probes))
+print(simulate_btree_buffered(writes))
 ```
 
 下面的输出对照了布隆过滤器的误判率，以及三种索引策略的放大指标。

@@ -48,7 +48,7 @@ flowchart TB
 
 ## 实验与复现
 
-各章按问题边界选用最清晰的工具语言提供可复现实验：第 ①、②、④、⑦、⑩、⑪ 篇使用零依赖 Python（兼容 3.9+，SQLite 错误名称演示包含 3.11 以下回退写法）；第 ③、⑤、⑥、⑧、⑨ 篇采用单文件零外部 crate 的 Rust（`rustc --edition 2021`）直观承载缓冲池守卫、向量化批次、并发锁管理器、ARIES 日志与 Raft 确定性状态机；第 ④ 篇另配 C++17 并发 B-link 验证与 RocksDB 9.10.0 实验（编译与参数说明见[合并策略实验](/posts/database-internals/indexes-btree-lsm-concurrency/#实验二rocksdb-合并策略与选项边界)）；PostgreSQL 18 实验均采用可回滚事务或隔离临时实例。
+各章按问题边界选用最适配、零外部包依赖的语言拆段提供可复现示例：第 ①、②、④、⑦、⑩（一致性哈希方差）、⑪ 篇使用标准库 Python（兼容 3.9+）承接 VDBE 探针、函数依赖代数、放大统计、MVCC/SSI 冲突图与 CDC 读模型；第 ③、⑤、⑥、⑧ 篇使用符合 `rustfmt` 规范的独立 Rust（`rustc --edition 2021`）承载缓冲池 `PinGuard` 守卫、向量化批次与连接算子、多线程锁管理器与等待图以及 ARIES 崩溃恢复；第 ⑨、⑩ 篇采用 `Go`（`go1.25.4`，仅用标准库 `go run` 即可运行）表达 Raft Figure 8 / 围栏令牌、分片 Epoch 写屏障、2PC 协调者恢复与 Saga 幂等补偿；第 ④ 篇另配 C++17 并发 B-link 验证与 RocksDB 9.10.0 实验（编译与参数说明见[合并策略实验](/posts/database-internals/indexes-btree-lsm-concurrency/#实验二rocksdb-合并策略与选项边界)）；第 ①、② 篇中的三值逻辑、有损连接与 3NF 约束核验已直接拆为独立 SQL 示例，PostgreSQL 18 实验均采用可回滚事务或隔离临时实例。
 
 ## 配套教材与延伸阅读
 

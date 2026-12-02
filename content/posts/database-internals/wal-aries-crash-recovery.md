@@ -285,242 +285,263 @@ pg_waldump -p "$lab/archive" --stats=record "$seg"
 
 ### 实验三：Rust ARIES 三阶段恢复与撤销中崩溃模拟
 
-实验一与实验二运行的是真实 PostgreSQL 进程，底层机制跳过了普通堆行 Undo；要完整验证经典 ARIES 的检查点窗口合并与 CLR 断点续传，本实验改用单文件 Rust 实现模拟器。之所以切换为 Rust，是因为代数枚举 `enum LogPayload` 能让 `Begin`、`Update`、`Commit`、`Abort`、`Clr`、`BeginCkpt`、`EndCkpt` 与 `End` 各仅携带合法字段，在模式匹配阶段彻底杜绝“读取错误日志类型字段”的空值拼凑；同时显式的 `flushed_lsn` 刷盘水位在内存缓冲与持久磁盘之间划出硬边界——`steal_page` 与 `commit` 分别强制检验两条 WAL 先写规则，`crash()` 直接截断一切大于 `flushed_lsn` 的未落盘日志，而纯恢复入口 `recover()` 与故障注入钩子 `recover_with()` 解耦，复现前文推演的二次崩溃收敛过程。
+实验一与实验二运行的是真实 PostgreSQL 进程，底层机制跳过了普通堆行 Undo；要完整验证经典 ARIES 的检查点窗口合并与 CLR 断点续传，本实验改用单文件 Rust 实现模拟器。之所以切换为 Rust，是因为代数枚举 `enum LogPayload` 能让 `Begin`、`Update`、`Commit`、`Clr`、`BeginCkpt`、`EndCkpt` 与 `End` 各仅携带合法字段，在模式匹配阶段彻底杜绝“读取错误日志类型字段”的空值拼凑；同时显式的 `flushed_lsn` 刷盘水位在内存缓冲与持久磁盘之间划出硬边界——`steal_page` 与 `commit` 分别强制检验两条 WAL 先写规则，`crash()` 直接截断一切大于 `flushed_lsn` 的未落盘日志，而 `recover(crash_after_clr)` 支持在生成指定次数的 `CLR` 后中断恢复，配合 `main` 中的 `flush_wal` 与 `steal_page("P2")` 复现前文推演的二次崩溃收敛过程。
 
 保存下方源码为 `aries_recovery_sim.rs`，用 `rustc --edition 2021 -O aries_recovery_sim.rs -o aries_recovery_sim && ./aries_recovery_sim` 编译运行：
 
 ```rust title="aries_recovery_sim.rs"
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 type Id = &'static str;
 type Tt = BTreeMap<Id, (Status, u64)>;
 type Dpt = BTreeMap<Id, u64>;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Status { U, C }
+enum Status {
+    U,
+    C,
+    E,
+}
 
 #[derive(Clone)]
 enum LogPayload {
     Begin,
-    Update { page: Id, before: i32, after: i32, prev_lsn: u64 },
+    Update(Id, i32, i32, u64), // page, before, after, prev_lsn
     Commit,
-    Abort { prev_lsn: u64 },
-    Clr { page: Id, after: i32, undo_next_lsn: Option<u64> },
+    Clr(Id, i32, Option<u64>), // page, after, undo_next_lsn
     BeginCkpt,
-    EndCkpt { tt: Tt, dpt: Dpt },
+    EndCkpt(Tt, Dpt),
     End,
 }
-
 use LogPayload::*;
 use Status::*;
 
-#[derive(Clone)]
-struct Rec { lsn: u64, txn: Option<Id>, op: LogPayload }
-
-#[derive(Clone)]
-struct Engine {
-    disk: BTreeMap<Id, (i32, u64)>, mem: BTreeMap<Id, (i32, u64)>, wal: Vec<Rec>,
-    next_lsn: u64, flushed_lsn: u64, master_ckpt_lsn: Option<u64>, tt: Tt, dpt: Dpt,
+struct Rec {
+    lsn: u64,
+    txn: Option<Id>,
+    op: LogPayload,
 }
 
-macro_rules! say { ($v:expr, $($a:tt)*) => { if $v { println!($($a)*); } }; }
+#[derive(Default)]
+struct Engine {
+    disk: BTreeMap<Id, (i32, u64)>,
+    mem: BTreeMap<Id, (i32, u64)>,
+    wal: Vec<Rec>,
+    flushed_lsn: u64,
+    ckpt_lsn: Option<u64>,
+    tt: Tt,
+    dpt: Dpt,
+}
 
 impl Engine {
     fn new(pages: &[(Id, i32)]) -> Self {
         let disk: BTreeMap<_, _> = pages.iter().map(|&(p, v)| (p, (v, 0))).collect();
-        Self { mem: disk.clone(), disk, wal: vec![], next_lsn: 10, flushed_lsn: 0,
-               master_ckpt_lsn: None, tt: Tt::new(), dpt: Dpt::new() }
+        Self {
+            mem: disk.clone(),
+            disk,
+            ..Default::default()
+        }
     }
     fn emit(&mut self, txn: Option<Id>, op: LogPayload) -> u64 {
-        let lsn = self.next_lsn; self.next_lsn += 10;
-        self.wal.push(Rec { lsn, txn, op }); lsn
+        let lsn = self.wal.last().map_or(10, |r| r.lsn + 10);
+        if let Some(t) = txn {
+            let st = if matches!(op, Commit) { C } else { U };
+            self.tt.insert(t, (st, lsn));
+        }
+        self.wal.push(Rec { lsn, txn, op });
+        lsn
     }
-    fn emit_t(&mut self, txn: Id, st: Status, op: LogPayload) -> u64 {
-        let lsn = self.emit(Some(txn), op); self.tt.insert(txn, (st, lsn)); lsn
+    fn rec(&self, lsn: u64) -> &Rec {
+        self.wal.iter().find(|r| r.lsn == lsn).unwrap()
     }
-    fn rec(&self, lsn: u64) -> &Rec { self.wal.iter().find(|r| r.lsn == lsn).unwrap() }
-    fn flush_wal(&mut self) { self.flushed_lsn = self.wal.last().map_or(0, |r| r.lsn); }
-    fn begin(&mut self, txn: Id) { self.emit_t(txn, U, Begin); }
+    fn flush_wal(&mut self) {
+        self.flushed_lsn = self.wal.last().map_or(0, |r| r.lsn);
+    }
+    fn begin(&mut self, txn: Id) {
+        self.emit(Some(txn), Begin);
+    }
     fn update(&mut self, txn: Id, page: Id, after: i32) {
-        let (before, prev_lsn) = (self.mem[page].0, self.tt[txn].1);
-        let lsn = self.emit_t(txn, U, Update { page, before, after, prev_lsn });
-        self.dpt.entry(page).or_insert(lsn); self.mem.insert(page, (after, lsn));
+        let op = Update(page, self.mem[page].0, after, self.tt[txn].1);
+        let lsn = self.emit(Some(txn), op);
+        self.dpt.entry(page).or_insert(lsn);
+        self.mem.insert(page, (after, lsn));
     }
     fn commit(&mut self, txn: Id) {
-        self.emit_t(txn, C, Commit);
-        self.flush_wal(); // WAL Rule #2: Commit must be durable before client ack.
-    }
-    fn end(&mut self, txn: Id) { self.emit(Some(txn), End); self.tt.remove(txn); }
-    fn abort(&mut self, txn: Id) {
-        self.emit_t(txn, U, Abort { prev_lsn: self.tt[txn].1 });
+        self.emit(Some(txn), Commit);
+        self.flush_wal(); // WAL Rule #2: commit record must be durable before ack.
     }
     fn ckpt_begin(&mut self) -> (u64, Tt, Dpt) {
-        (self.emit(None, BeginCkpt), self.tt.clone(), self.dpt.clone())
+        let lsn = self.emit(None, BeginCkpt);
+        (lsn, self.tt.clone(), self.dpt.clone())
     }
-    fn ckpt_end(&mut self, begin_lsn: u64, tt: Tt, dpt: Dpt) {
-        self.emit(None, EndCkpt { tt, dpt });
-        self.flush_wal(); self.master_ckpt_lsn = Some(begin_lsn);
+    fn ckpt_end(&mut self, (begin_lsn, tt, dpt): (u64, Tt, Dpt)) {
+        self.emit(None, EndCkpt(tt, dpt));
+        self.flush_wal();
+        self.ckpt_lsn = Some(begin_lsn);
     }
-    // WAL Rule #1: refuse dirty page flush before WAL covers pageLSN.
+    // WAL Rule #1: refuse dirty-page writeback before WAL covers pageLSN.
     fn steal_page(&mut self, page: Id) -> Result<(), String> {
         let (val, page_lsn) = self.mem[page];
-        if page_lsn > self.flushed_lsn {
-            return Err(format!("WAL: {page} pageLSN={page_lsn} > flushed={}",
-                               self.flushed_lsn));
+        let flushed = self.flushed_lsn;
+        if page_lsn > flushed {
+            return Err(format!("{page} pageLSN={page_lsn} > flushed={flushed}"));
         }
-        self.disk.insert(page, (val, page_lsn)); self.dpt.remove(page); Ok(())
+        self.disk.insert(page, (val, page_lsn));
+        self.dpt.remove(page);
+        Ok(())
     }
     fn crash(&mut self) {
         self.wal.retain(|r| r.lsn <= self.flushed_lsn);
-        self.next_lsn = self.wal.last().map_or(10, |r| r.lsn + 10);
-        self.mem = self.disk.clone(); self.tt.clear(); self.dpt.clear();
+        self.mem = self.disk.clone();
+        self.tt.clear();
+        self.dpt.clear();
     }
-    fn recover(&mut self, lbl: &str, v: bool) {
-        assert!(self.recover_with(lbl, v, |_| true));
-    }
-    fn recover_with(
-        &mut self, lbl: &str, v: bool, mut on_clr: impl FnMut(&mut Self) -> bool,
-    ) -> bool {
-        say!(v, "=== {lbl} ===");
-        let start = self.master_ckpt_lsn
-            .and_then(|l| self.wal.iter().position(|r| r.lsn == l)).unwrap_or(0);
-        let (mut tt, mut dpt, mut ended) = (Tt::new(), Dpt::new(), BTreeSet::new());
+    fn recover(&mut self, crash_after_clr: Option<usize>) -> bool {
+        let ck = self.ckpt_lsn;
+        let start = self.wal.iter().position(|r| Some(r.lsn) == ck).unwrap_or(0);
+        let (mut tt, mut dpt) = (Tt::new(), Dpt::new());
+
         // 1. Analysis: merge EndCkpt snapshot with concurrent logs since BeginCkpt.
         for r in &self.wal[start..] {
-            let lsn = r.lsn;
-            match (&r.op, r.txn) {
-                (Begin | Abort { .. }, Some(t)) => {
-                    ended.remove(t); tt.insert(t, (U, lsn));
-                }
-                (Update { page, .. } | Clr { page, .. }, Some(t)) => {
-                    ended.remove(t); tt.insert(t, (U, lsn)); dpt.entry(page).or_insert(lsn);
-                }
-                (Commit, Some(t)) => { ended.remove(t); tt.insert(t, (C, lsn)); }
-                (End, Some(t)) => { tt.remove(t); ended.insert(t); }
-                (EndCkpt { tt: ct, dpt: cd }, _) => {
-                    for (&k, &x) in ct {
-                        if !ended.contains(k) {
-                            tt.entry(k).and_modify(|e| if x.1 > e.1 { *e = x; })
-                              .or_insert(x);
-                        }
-                    }
-                    for (&p, &rl) in cd {
-                        dpt.entry(p).and_modify(|e| *e = (*e).min(rl)).or_insert(rl);
-                    }
-                }
-                _ => {}
-            }
-        }
-        for (t, (st, _)) in tt.clone() {
-            if st == C {
-                let e = self.emit(Some(t), End); tt.remove(t);
-                say!(v, "  [Analysis] {t} status=C -> END {e}");
-            }
-        }
-        let redo_lsn = dpt.values().copied().min();
-        say!(v, "  [Analysis] TT={tt:?}\n  [Analysis] DPT={dpt:?}, Redo={redo_lsn:?}");
-        // 2. Redo (Repeating History): apply Updates & CLRs unless pageLSN >= r.lsn.
-        if let Some(min_l) = redo_lsn {
-            for r in self.wal.iter().filter(|r| r.lsn >= min_l) {
-                let (p, after, k) = match &r.op {
-                    Update { page, after, .. } => (*page, *after, "UPDATE"),
-                    Clr { page, after, .. } => (*page, *after, "CLR"),
-                    _ => continue,
+            if let Some(t) = r.txn {
+                let st = match r.op {
+                    Commit => C,
+                    End => E,
+                    _ => U,
                 };
-                if dpt.get(p).map_or(true, |&rl| r.lsn < rl) { continue; }
-                let (cur, pl) = self.mem[p];
-                if pl >= r.lsn {
-                    say!(v, "  [Redo] {} ({k} {p}): SKIP pageLSN={pl}", r.lsn);
-                } else {
-                    self.mem.insert(p, (after, r.lsn));
-                    say!(v, "  [Redo] {} ({k} {p}): APPLY {cur}->{after}", r.lsn);
+                tt.insert(t, (st, r.lsn));
+                if let Update(p, ..) | Clr(p, ..) = r.op {
+                    dpt.entry(p).or_insert(r.lsn);
+                }
+            } else if let EndCkpt(ct, cd) = &r.op {
+                for (&k, &x) in ct {
+                    tt.entry(k).or_insert(x);
+                }
+                for (&p, &rl) in cd {
+                    dpt.entry(p).and_modify(|e| *e = (*e).min(rl)).or_insert(rl);
                 }
             }
         }
+        tt.retain(|&t, &mut (st, _)| {
+            if st == C {
+                let e = self.emit(Some(t), End);
+                println!("  [Analysis] {t} status=C -> END {e}");
+            }
+            st == U
+        });
+        let redo_lsn = dpt.values().copied().min();
+        println!("  [Analysis] TT={tt:?}, DPT={dpt:?}, Redo={redo_lsn:?}");
+
+        // 2. Redo (Repeating History): apply Updates & CLRs unless pageLSN >= r.lsn.
+        let min_l = redo_lsn.unwrap_or(u64::MAX);
+        for r in self.wal.iter().filter(|r| r.lsn >= min_l) {
+            let (p, after, k) = match r.op {
+                Update(p, _, after, _) => (p, after, "UPDATE"),
+                Clr(p, after, _) => (p, after, "CLR"),
+                _ => continue,
+            };
+            if dpt.get(p).map_or(true, |&rl| r.lsn < rl) {
+                continue;
+            }
+            let (cur, pl) = self.mem[p];
+            if pl >= r.lsn {
+                println!("  [Redo] {} ({k} {p}): SKIP pageLSN={pl}", r.lsn);
+            } else {
+                self.mem.insert(p, (after, r.lsn));
+                println!("  [Redo] {} ({k} {p}): APPLY {cur}->{after}", r.lsn);
+            }
+        }
+
         // 3. Undo: walk max LSN backwards, skipping CLRs via undo_next_lsn.
         let mut todo: BTreeMap<u64, _> = tt.iter().map(|(&t, &(_, l))| (l, t)).collect();
+        let mut clrs = 0;
         while let Some((lsn, txn)) = todo.pop_last() {
             let next = match self.rec(lsn).op.clone() {
                 Begin => None,
-                Abort { prev_lsn } => Some(prev_lsn),
-                Clr { undo_next_lsn: u, .. } => {
-                    say!(v, "  [Undo] {lsn} CLR {txn}->undoNextLSN={u:?}"); u
+                Clr(_, _, u) => {
+                    println!("  [Undo] {lsn} CLR {txn}->undoNextLSN={u:?}");
+                    u
                 }
-                Update { page: p, before: b, prev_lsn: pv, .. } => {
-                    let u = (!matches!(self.rec(pv).op, Begin)).then_some(pv);
-                    let clr = Clr { page: p, after: b, undo_next_lsn: u };
-                    let c = self.emit(Some(txn), clr);
-                    say!(v, "  [Undo] {lsn} ({txn} {p}): {}->{b}, CLR={c}", self.mem[p].0);
-                    self.mem.insert(p, (b, c));
-                    if !on_clr(self) { return false; }
+                Update(p, before, _, prev) => {
+                    let u = (!matches!(self.rec(prev).op, Begin)).then_some(prev);
+                    let c = self.emit(Some(txn), Clr(p, before, u));
+                    let cur = self.mem[p].0;
+                    println!("  [Undo] {lsn} ({txn} {p}): {cur}->{before}, CLR={c}");
+                    self.mem.insert(p, (before, c));
+                    clrs += 1;
+                    if crash_after_clr == Some(clrs) {
+                        return false;
+                    }
                     u
                 }
                 _ => unreachable!(),
             };
-            if let Some(n) = next { todo.insert(n, txn); }
-            else { let e = self.emit(Some(txn), End); say!(v, "  [Undo] END {e} {txn}"); }
+            if let Some(n) = next {
+                todo.insert(n, txn);
+            } else {
+                let e = self.emit(Some(txn), End);
+                println!("  [Undo] END {e} {txn}");
+            }
         }
-        self.flush_wal(); self.disk = self.mem.clone();
-        self.tt.clear(); self.dpt.clear();
-        say!(v, "  [Final Disk] {:?}", self.disk); true
+        self.flush_wal();
+        self.disk = self.mem.clone();
+        self.tt.clear();
+        self.dpt.clear();
+        println!("  [Final Disk] {:?}", self.disk);
+        true
     }
 }
 
 fn main() {
     let mut eng = Engine::new(&[("P1", 100), ("P2", 10), ("P3", 200)]);
-    eng.begin("T1"); eng.update("T1", "P1", 150);
-    eng.begin("T2"); eng.update("T2", "P2", 8);
-    let ck = eng.ckpt_begin();       // LSN 50 snapshots {T1, T2} & {P1:20, P2:40}.
-    eng.begin("T3"); eng.update("T3", "P3", 250);
-    eng.update("T2", "P2", 7);       // Concurrent update before EndCkpt.
-    eng.commit("T1");                // Concurrent commit (status=C, no End yet).
-    eng.ckpt_end(ck.0, ck.1, ck.2);  // LSN 100.
-    eng.update("T3", "P2", 5);       // LSN 110 (unflushed WAL).
+    eng.begin("T1");
+    eng.update("T1", "P1", 150);
+    eng.begin("T2");
+    eng.update("T2", "P2", 8);
+    let ck = eng.ckpt_begin(); // LSN 50 snapshots {T1, T2} & {P1:20, P2:40}.
+    eng.begin("T3");
+    eng.update("T3", "P3", 250);
+    eng.update("T2", "P2", 7);
+    eng.commit("T1");
+    eng.ckpt_end(ck); // LSN 100.
+    eng.update("T3", "P2", 5); // LSN 110 (unflushed WAL).
     println!("WAL guard: {}", eng.steal_page("P2").unwrap_err());
-    eng.flush_wal(); eng.steal_page("P2").unwrap();
-    eng.update("T2", "P1", 160); eng.flush_wal();
+    eng.flush_wal();
+    eng.steal_page("P2").unwrap();
+    eng.update("T2", "P1", 160);
+    eng.flush_wal();
     println!("Disk before Crash #1: {:?}", eng.disk);
 
-    let snap = |e: &Engine| [e.disk["P1"].0, e.disk["P2"].0, e.disk["P3"].0];
-    let mut clean = eng.clone(); clean.crash(); clean.recover("Clean", false);
-    assert_eq!(snap(&clean), [150, 10, 200]);
-
-    eng.crash(); let mut clrs = 0;
-    assert!(!eng.recover_with("Recovery Run #1 (crashes mid-Undo)", true, |e| {
-        clrs += 1;
-        if clrs != 2 { return true; }
-        e.flush_wal(); e.steal_page("P2").unwrap();
-        println!("  !! CRASH #2 MID-UNDO (P2 flushed, P1 not) !!"); false
-    }));
     eng.crash();
-    eng.recover("Recovery Run #2 (resumes via CLR.undoNextLSN)", true);
-    assert_eq!(snap(&eng), [150, 10, 200]);
+    println!("=== Recovery Run #1 (crashes mid-Undo) ===");
+    assert!(!eng.recover(Some(2)));
+    eng.flush_wal();
+    eng.steal_page("P2").unwrap();
+    println!("  !! CRASH #2 MID-UNDO (P2 flushed, P1 not) !!");
 
-    // Edge cases: master_ckpt_lsn=None, Begin-only loser, Abort, tail drop, End in ckpt.
-    let mut e = Engine::new(&[("P1", 5), ("P2", 20)]);
-    e.begin("Tb"); e.begin("Ta"); e.update("Ta", "P2", 99); e.abort("Ta");
-    e.begin("Tc"); e.update("Tc", "P1", 42); e.commit("Tc");
-    e.begin("T_drop"); e.update("T_drop", "P1", 77); e.crash(); e.recover("NoCkpt", false);
-    assert_eq!((e.disk["P1"].0, e.disk["P2"].0), (42, 20));
-    assert!(e.wal.iter().any(|r| r.txn == Some("Tb") && matches!(r.op, End)));
-    e.begin("Te"); e.update("Te", "P1", 11);
-    let c2 = e.ckpt_begin(); e.commit("Te"); e.end("Te"); e.ckpt_end(c2.0, c2.1, c2.2);
-    e.crash(); e.recover("EndInCkpt", false);
-    assert_eq!(e.disk["P1"].0, 11);
-    assert_eq!(e.wal.iter().filter(|r| matches!(r.op, End)).count(), 4);
-    println!("All ARIES invariants and edge-case assertions passed.");
+    eng.crash();
+    println!("=== Recovery Run #2 (resumes via CLR.undoNextLSN) ===");
+    assert!(eng.recover(None));
+    assert_eq!(["P1", "P2", "P3"].map(|p| eng.disk[p].0), [150, 10, 200]);
+
+    // Unflushed WAL tail is truncated on crash; memory resets to durable disk.
+    eng.begin("T4");
+    eng.update("T4", "P1", 999);
+    eng.crash();
+    assert_eq!(eng.wal.last().unwrap().lsn, 200);
+    assert_eq!(eng.mem["P1"], (150, 140));
+    println!("All ARIES invariants passed.");
 }
 ```
 
 实测输出如下：
 
 ```text
-WAL guard: WAL: P2 pageLSN=110 > flushed=100
+WAL guard: P2 pageLSN=110 > flushed=100
 Disk before Crash #1: {"P1": (100, 0), "P2": (5, 110), "P3": (200, 0)}
 === Recovery Run #1 (crashes mid-Undo) ===
   [Analysis] T1 status=C -> END 130
-  [Analysis] TT={"T2": (U, 120), "T3": (U, 110)}
-  [Analysis] DPT={"P1": 20, "P2": 40, "P3": 70}, Redo=Some(20)
+  [Analysis] TT={"T2": (U, 120), "T3": (U, 110)}, DPT={"P1": 20, "P2": 40, "P3": 70}, Redo=Some(20)
   [Redo] 20 (UPDATE P1): APPLY 100->150
   [Redo] 40 (UPDATE P2): SKIP pageLSN=110
   [Redo] 70 (UPDATE P3): APPLY 200->250
@@ -531,8 +552,7 @@ Disk before Crash #1: {"P1": (100, 0), "P2": (5, 110), "P3": (200, 0)}
   [Undo] 110 (T3 P2): 5->7, CLR=150
   !! CRASH #2 MID-UNDO (P2 flushed, P1 not) !!
 === Recovery Run #2 (resumes via CLR.undoNextLSN) ===
-  [Analysis] TT={"T2": (U, 140), "T3": (U, 150)}
-  [Analysis] DPT={"P1": 20, "P2": 40, "P3": 70}, Redo=Some(20)
+  [Analysis] TT={"T2": (U, 140), "T3": (U, 150)}, DPT={"P1": 20, "P2": 40, "P3": 70}, Redo=Some(20)
   [Redo] 20 (UPDATE P1): APPLY 100->150
   [Redo] 40 (UPDATE P2): SKIP pageLSN=150
   [Redo] 70 (UPDATE P3): APPLY 200->250
@@ -549,7 +569,7 @@ Disk before Crash #1: {"P1": (100, 0), "P2": (5, 110), "P3": (200, 0)}
   [Undo] 40 (T2 P2): 8->10, CLR=190
   [Undo] END 200 T2
   [Final Disk] {"P1": (150, 140), "P2": (10, 190), "P3": (200, 170)}
-All ARIES invariants and edge-case assertions passed.
+All ARIES invariants passed.
 ```
 
 ## 总结

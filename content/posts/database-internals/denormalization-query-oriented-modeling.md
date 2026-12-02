@@ -357,249 +357,130 @@ ROLLBACK;
 
 ### 实验二：Python (`sqlite3`) 写热点分桶与幂等 CDC 投影
 
-下面的 Python 实验用标准库 `sqlite3` 建立内存库并封装 `contextlib.closing`，构造 10,000 行基线订单并分成 4 个写热点桶（`daily_buckets`），同时在 `receipt_proj` 中持久化实体分组键、旧金额、版本号与删除标记（弥补 `REPLICA IDENTITY DEFAULT` 不下发旧值的约束）。
+下面的 Python 实验用标准库 `sqlite3` 建立内存库并封装 `contextlib.closing`（通过 `from __future__ import annotations` 兼容 Python 3.9 及以上版本），以 `WITH RECURSIVE` 构造 10,000 行基线订单并分成 4 个写热点桶（`daily_buckets`），同时在 `receipt_proj` 中持久化实体分组键、旧金额、版本号与删除标记（弥补 `REPLICA IDENTITY DEFAULT` 不下发旧值的约束）。核心状态转移由分桶增减函数 `adjust_bucket` 与幂等投影函数 `apply_cdc_event` 共同完成，再由 `mismatch_count` 执行双向 `EXCEPT` 对账。
 
-脚本按真实投递流顺序检验七类边界：
+脚本以紧凑的 `(op, id, version, tenant, day, cents)` 事件元组流按真实投递序检验七类边界：
 
-1. **提交后、确认位点前崩溃重放**：先消费并提交 `lsn=1` 与 `lsn=2`，但仅确认 `acked_lsn=1` 后模拟崩溃重启；重放 `lsn=2` 时被 `v2 <= saved_v=2` 拦截，绝不重复累加。
+1. **提交后、确认位点前崩溃重放**：先消费并提交 `lsn=1` 与 `lsn=2`，模拟仅确认 `acked_lsn=1` 后重启并从 `stream[1:]` 重放 `lsn=2`，被 `v2 <= saved_v=2` 拦截，绝不重复累加。
 2. **真乱序事件**（`v2 -> v1`）：`id=10002` 先收到 `v2`（`650` 分），后收到迟到的 `v1`（`500` 分），由版本水位直接丢弃 `v1`。
 3. **分组键迁移**（bucket migration）：`id=10002` 在 `v3` 从 `day=1` 迁到 `day=2`，投影器从旧桶 `(1, 1, 2)` 扣除 `650` 并减一计数，再写入新桶 `(1, 2, 2)`，同时保持分桶键 `id % 4` 由不可变主键派生。
 4. **先插后删的纯主键墓碑与僵尸拦截**：`lsn=6` 仅带 `id=10001` 的 `DELETE`（`v3`）保留既有分组信息置墓碑并从旧桶减去 `350`，随后到达的僵尸 `v2` 被拦下。
 5. **先删后到**（乱序纯主键 `DELETE` 先于 `UPSERT`）：`lsn=8` 在 `receipt_proj` 尚无记录时先收到纯主键 `DELETE`（`v2`，不含 `tenant` 和 `day`），依然落盘空分组墓碑；随后 `lsn=9` 迟到的 `v1` 被 `1 <= 2` 截断，防止死订单复活。
-6. **零金额存活订单与末行清空、以及空日 `coalesce`**：`id=10003` 金额为 `0` 时仍保留 `(0, 1)` 桶记录；删除最后一行后桶行彻底清零移除；空日不分组查询裸 `sum(total)` 返回 `None`，`coalesce(sum(total), 0)` 返回 `0`。
-7. **双向 `EXCEPT` 探针**：验证漏算、幽灵多算与单桶篡改金额都能被双向差集精确捕获，最终收敛为 `mismatches=0`。
+6. **零金额存活订单与末行清空、以及空桶 `coalesce`**：`id=10003` 金额为 `0` 时仍保留 `(0, 1)` 桶记录；删除最后一行后桶行彻底清零移除；空组查询裸 `sum(total)` 返回 `None`，`coalesce(sum(total), 0)` 返回 `0`。
+7. **双向 `EXCEPT` 与 `SAVEPOINT` 探针**：在 `SAVEPOINT` 保护下注入漏桶删行、幽灵插行与单桶篡改金额三类偏差，确认 `mismatch_count` 依次精确捕获 `1`、`1`、`2` 条差异，回滚后与 `receipt` 基线（含 `FILTER` 分日汇总 `t1_d1=450000`、`t1_d2=450650`）完全收敛为 `mismatches=0`。
 
 ```python title="sim_post11_read_model_cdc.py"
 from __future__ import annotations
 
 from contextlib import closing
 import sqlite3
-from typing import Any
 
 BUCKETS = 4
 
 
-def adjust_bucket(
-    db: sqlite3.Connection,
-    tenant: int,
-    day: int,
-    bucket: int,
-    cents: int,
-    live: int,
-) -> None:
+def adjust_bucket(db: sqlite3.Connection, key: tuple[int, int, int], cents: int, live: int) -> None:
     if live > 0:
         db.execute(
-            "INSERT INTO daily_buckets VALUES (?,?,?,?,?) "
-            "ON CONFLICT(tenant, day, bucket) DO UPDATE "
-            "SET total=total+excluded.total, "
-            "live_count=live_count+excluded.live_count",
-            (tenant, day, bucket, cents, live),
+            "INSERT INTO daily_buckets VALUES (?,?,?,?,?) ON CONFLICT(tenant,day,bucket) DO UPDATE "
+            "SET total=total+excluded.total, live_count=live_count+excluded.live_count", (*key, cents, live),
         )
-        return
-    cur = db.execute(
+    elif db.execute(
         "UPDATE daily_buckets SET total=total+?, live_count=live_count+? "
-        "WHERE tenant=? AND day=? AND bucket=?",
-        (cents, live, tenant, day, bucket),
-    )
-    if cur.rowcount != 1:
+        "WHERE tenant=? AND day=? AND bucket=?", (cents, live, *key),
+    ).rowcount != 1:
         raise RuntimeError("Missing summary bucket for a live order")
-    if live < 0:
-        db.execute(
-            "DELETE FROM daily_buckets "
-            "WHERE tenant=? AND day=? AND bucket=? AND live_count=0",
-            (tenant, day, bucket),
-        )
+    elif live < 0:
+        db.execute("DELETE FROM daily_buckets WHERE tenant=? AND day=? AND bucket=? AND live_count=0", key)
 
 
-def apply_cdc_event(db: sqlite3.Connection, ev: dict[str, Any]) -> str:
-    eid, ver, op = int(ev["id"]), int(ev["version"]), str(ev["op"])
+def apply_cdc_event(db: sqlite3.Connection, op: str, eid: int, ver: int,
+                    tenant: int | None = None, day: int | None = None, cents: int = 0) -> str:
     with db:
-        row = db.execute(
-            "SELECT tenant, day, cents, version, deleted FROM receipt_proj WHERE id=?",
-            (eid,),
-        ).fetchone()
-        if row is not None and ver <= row[3]:
+        row = db.execute("SELECT tenant,day,cents,version,deleted FROM receipt_proj WHERE id=?", (eid,)).fetchone()
+        if row and ver <= row[3]:
             return f"SKIP id={eid} v={ver} <= saved_v={row[3]} (deleted={row[4]})"
-
-        was_live = row is not None and not row[4]
-        old_t, old_d, old_c = (row[0], row[1], row[2]) if was_live else (None, None, 0)
-        bucket = eid % BUCKETS
-
-        if op == "DELETE":
-            if was_live:
-                adjust_bucket(db, old_t, old_d, bucket, -old_c, -1)
-            db.execute(
-                "INSERT INTO receipt_proj VALUES (?,?,?,0,?,1) ON CONFLICT(id) "
-                "DO UPDATE SET cents=0, version=excluded.version, deleted=1",
-                (eid, ev.get("tenant"), ev.get("day"), ver),
-            )
-            return f"APPLIED DELETE id={eid} v={ver} delta={-old_c:+d}"
-
-        if op != "UPSERT":
-            raise ValueError(f"Unknown op: {op}")
-        new_t, new_d, new_c = int(ev["tenant"]), int(ev["day"]), int(ev["cents"])
-        if was_live and (old_t, old_d) == (new_t, new_d):
-            adjust_bucket(db, new_t, new_d, bucket, new_c - old_c, 0)
-            note = f"{new_c - old_c:+d}"
+        if op not in ("UPSERT", "DELETE") or (op == "UPSERT" and None in (tenant, day)):
+            raise ValueError(f"Invalid CDC event: {op}")
+        was_live, bkt = bool(row and not row[4]), eid % BUCKETS
+        old_t, old_d, old_c = row[:3] if was_live else (None, None, 0)
+        same = was_live and op == "UPSERT" and (old_t, old_d) == (tenant, day)
+        if same:
+            adjust_bucket(db, (tenant, day, bkt), cents - old_c, 0)
         else:
             if was_live:
-                adjust_bucket(db, old_t, old_d, bucket, -old_c, -1)
-            adjust_bucket(db, new_t, new_d, bucket, new_c, 1)
-            note = f"{new_c:+d}" if not was_live else f"{new_c:+d} (moved)"
+                adjust_bucket(db, (old_t, old_d, bkt), -old_c, -1)
+            if op == "UPSERT":
+                adjust_bucket(db, (tenant, day, bkt), cents, 1)
+        delta = cents - old_c if same else (-old_c if op == "DELETE" else cents)
+        tag = " (moved)" if op == "UPSERT" and was_live and not same else ""
+        proj = (eid, tenant, day, cents, ver, 0) if op == "UPSERT" else (
+            eid, *(row[:2] if row else (tenant, day)), 0, ver, 1)
         db.execute(
-            "INSERT INTO receipt_proj VALUES (?,?,?,?,?,0) ON CONFLICT(id) "
-            "DO UPDATE SET tenant=excluded.tenant, day=excluded.day, "
-            "cents=excluded.cents, version=excluded.version, deleted=0",
-            (eid, new_t, new_d, new_c, ver),
+            "INSERT INTO receipt_proj VALUES (?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET "
+            "tenant=excluded.tenant, day=excluded.day, cents=excluded.cents, "
+            "version=excluded.version, deleted=excluded.deleted", proj,
         )
-        return f"APPLIED UPSERT id={eid} v={ver} delta={note}"
+        return f"APPLIED {op} id={eid} v={ver} delta={delta:+d}{tag}"
 
 
 def mismatch_count(db: sqlite3.Connection) -> int:
-    return db.execute("""
-        WITH bucket_sum AS (
-            SELECT tenant, day, sum(total) AS total
-            FROM daily_buckets GROUP BY tenant, day
-        ), missing AS (
-            SELECT * FROM truth EXCEPT SELECT * FROM bucket_sum
-        ), extra AS (
-            SELECT * FROM bucket_sum EXCEPT SELECT * FROM truth
-        )
-        SELECT (SELECT count(*) FROM missing) + (SELECT count(*) FROM extra)
-    """).fetchone()[0]
+    return db.execute(
+        "WITH b AS (SELECT tenant, day, sum(total) AS total FROM daily_buckets GROUP BY 1, 2) "
+        "SELECT (SELECT count(*) FROM (SELECT * FROM truth EXCEPT SELECT * FROM b)) + "
+        "(SELECT count(*) FROM (SELECT * FROM b EXCEPT SELECT * FROM truth))").fetchone()[0]
 
 
 def main() -> None:
     with closing(sqlite3.connect(":memory:")) as db:
-        db.execute(
-            "CREATE TABLE receipt("
-            "id INTEGER PRIMARY KEY, tenant INT NOT NULL, day INT NOT NULL, "
-            "cents INT NOT NULL)"
-        )
-        db.executemany(
-            "INSERT INTO receipt VALUES (?,?,?,100)",
-            ((i, 2 if i % 10 == 0 else 1, 1 + (i - 1) // 5000) for i in range(1, 10001)),
-        )
-        db.execute("CREATE INDEX receipt_group ON receipt(tenant, day)")
-        db.execute(
-            "CREATE VIEW truth AS SELECT tenant, day, sum(cents) AS total "
-            "FROM receipt GROUP BY tenant, day"
-        )
-        db.execute(
-            "CREATE TABLE daily_buckets("
-            "tenant INT NOT NULL, day INT NOT NULL, bucket INT NOT NULL, "
-            "total INT NOT NULL, live_count INT NOT NULL CHECK(live_count >= 0), "
-            "PRIMARY KEY(tenant, day, bucket))"
-        )
-        db.execute(
-            "CREATE TABLE receipt_proj("
-            "id INTEGER PRIMARY KEY, tenant INT, day INT, "
-            "cents INT NOT NULL, version INT NOT NULL, deleted INT NOT NULL)"
-        )
-        db.execute(
-            "INSERT INTO receipt_proj SELECT id, tenant, day, cents, 1, 0 FROM receipt"
-        )
-        db.execute(
-            "INSERT INTO daily_buckets "
-            "SELECT tenant, day, id % ?, sum(cents), count(*) FROM receipt "
-            "GROUP BY tenant, day, id % ?",
-            (BUCKETS, BUCKETS),
-        )
-        db.commit()
-
-        # Source final state: 10001 inserted & deleted, 10002 moved to day=2, 10004 absent
-        with db:
-            db.execute("INSERT INTO receipt VALUES (10002, 1, 2, 650)")
-
+        db.executescript(f"""
+            CREATE TABLE receipt(id INTEGER PRIMARY KEY, tenant INT NOT NULL, day INT NOT NULL, cents INT NOT NULL);
+            CREATE VIEW truth AS SELECT tenant, day, sum(cents) AS total FROM receipt GROUP BY 1, 2;
+            CREATE TABLE daily_buckets(tenant INT NOT NULL, day INT NOT NULL, bucket INT NOT NULL,
+                total INT NOT NULL, live_count INT NOT NULL CHECK(live_count>=0), PRIMARY KEY(tenant,day,bucket));
+            CREATE TABLE receipt_proj(id INTEGER PRIMARY KEY, tenant INT, day INT,
+                cents INT NOT NULL, version INT NOT NULL, deleted INT NOT NULL);
+            WITH RECURSIVE s(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM s WHERE i<10000)
+            INSERT INTO receipt SELECT i, CASE WHEN i%10=0 THEN 2 ELSE 1 END, 1+(i-1)/5000, 100 FROM s;
+            INSERT INTO receipt_proj SELECT id, tenant, day, cents, 1, 0 FROM receipt;
+            INSERT INTO daily_buckets
+                SELECT tenant, day, id%{BUCKETS}, sum(cents), count(*) FROM receipt GROUP BY 1, 2, 3;
+            INSERT INTO receipt VALUES (10002, 1, 2, 650);
+        """)
         stream = [
-            (1, {"id": 10001, "tenant": 1, "day": 1, "cents": 200,
-                 "version": 1, "op": "UPSERT"}),
-            (2, {"id": 10001, "tenant": 1, "day": 1, "cents": 350,
-                 "version": 2, "op": "UPSERT"}),
-            (3, {"id": 10002, "tenant": 1, "day": 1, "cents": 650,
-                 "version": 2, "op": "UPSERT"}),
-            (4, {"id": 10002, "tenant": 1, "day": 1, "cents": 500,
-                 "version": 1, "op": "UPSERT"}),
-            (5, {"id": 10002, "tenant": 1, "day": 2, "cents": 650,
-                 "version": 3, "op": "UPSERT"}),
-            (6, {"id": 10001, "version": 3, "op": "DELETE"}),
-            (7, {"id": 10001, "tenant": 1, "day": 1, "cents": 350,
-                 "version": 2, "op": "UPSERT"}),
-            (8, {"id": 10004, "version": 2, "op": "DELETE"}),
-            (9, {"id": 10004, "tenant": 1, "day": 1, "cents": 400,
-                 "version": 1, "op": "UPSERT"}),
+            ("UPSERT", 10001, 1, 1, 1, 200), ("UPSERT", 10001, 2, 1, 1, 350),
+            ("UPSERT", 10002, 2, 1, 1, 650), ("UPSERT", 10002, 1, 1, 1, 500),
+            ("UPSERT", 10002, 3, 1, 2, 650), ("DELETE", 10001, 3),
+            ("UPSERT", 10001, 2, 1, 1, 350), ("DELETE", 10004, 2),
+            ("UPSERT", 10004, 1, 1, 1, 400),
         ]
+        for lsn, ev in enumerate(stream[:2], 1):
+            print(f"lsn={lsn}:", apply_cdc_event(db, *ev))
+        print("crash_replay from acked_lsn=1")
+        for lsn, ev in enumerate(stream[1:], 2):
+            print(f"lsn={lsn}:", apply_cdc_event(db, *ev))
 
-        acked_lsn = 0
-        for lsn, ev in stream[:2]:  # Commit lsn=2, then crash before external offset ack
-            print(f"lsn={lsn}:", apply_cdc_event(db, ev))
-            if lsn == 1:
-                acked_lsn = lsn
-        print(f"crash_replay from acked_lsn={acked_lsn}")
-        for lsn, ev in (pair for pair in stream if pair[0] > acked_lsn):
-            print(f"lsn={lsn}:", apply_cdc_event(db, ev))
-            acked_lsn = lsn
-
-        zero = {"id": 10003, "tenant": 9, "day": 3, "cents": 0,
-                "version": 1, "op": "UPSERT"}
         db.execute("INSERT INTO receipt VALUES (10003, 9, 3, 0)")
-        apply_cdc_event(db, zero)
-        row_9 = db.execute(
-            "SELECT total, live_count FROM daily_buckets WHERE tenant=9"
-        ).fetchone()
-        assert row_9 == (0, 1) and mismatch_count(db) == 0
+        apply_cdc_event(db, "UPSERT", 10003, 1, 9, 3, 0)
+        assert db.execute("SELECT total, live_count FROM daily_buckets WHERE tenant=9").fetchone() == (0, 1)
+        assert mismatch_count(db) == 0
         db.execute("DELETE FROM receipt WHERE id=10003")
-        apply_cdc_event(db, {"id": 10003, "version": 2, "op": "DELETE"})
-        cnt_9 = db.execute(
-            "SELECT count(*) FROM daily_buckets WHERE tenant=9"
-        ).fetchone()[0]
-        assert cnt_9 == 0
-
-        empty_raw = db.execute(
-            "SELECT sum(total) FROM daily_buckets WHERE tenant=9 AND day=9"
-        ).fetchone()[0]
-        empty_safe = db.execute(
-            "SELECT coalesce(sum(total), 0) FROM daily_buckets WHERE tenant=9 AND day=9"
-        ).fetchone()[0]
-        assert empty_raw is None and empty_safe == 0
-
-        for sql, expected in [
-            ("DELETE FROM daily_buckets WHERE tenant=2 AND day=2", 1),
-            ("INSERT INTO daily_buckets VALUES (9,3,0,0,1)", 1),
-            (
-                "UPDATE daily_buckets SET total=total+1 "
-                "WHERE tenant=2 AND day=2 AND bucket=0",
-                2,
-            ),
-        ]:
-            db.execute("SAVEPOINT probe")
+        apply_cdc_event(db, "DELETE", 10003, 2)
+        assert db.execute("SELECT count(*), sum(total), coalesce(sum(total),0) "
+                          "FROM daily_buckets WHERE tenant=9").fetchone() == (0, None, 0)
+        db.execute("SAVEPOINT p")
+        for sql, want in (("DELETE FROM daily_buckets WHERE tenant=2 AND day=2", 1),
+                          ("INSERT INTO daily_buckets VALUES (9,3,0,0,1)", 1),
+                          ("UPDATE daily_buckets SET total=total+1 WHERE tenant=2 AND day=2 AND bucket=0", 2)):
             db.execute(sql)
-            assert mismatch_count(db) == expected
-            db.execute("ROLLBACK TO probe")
-            db.execute("RELEASE probe")
-
-        proj_1 = db.execute(
-            "SELECT tenant, day, cents, version, deleted "
-            "FROM receipt_proj WHERE id=10001"
-        ).fetchone()
-        proj_4 = db.execute(
-            "SELECT tenant, day, cents, version, deleted "
-            "FROM receipt_proj WHERE id=10004"
-        ).fetchone()
-        assert proj_1 == (1, 1, 0, 3, 1) and proj_4 == (None, None, 0, 2, 1)
-
-        mismatches = mismatch_count(db)
-        t1_d1 = db.execute(
-            "SELECT coalesce(sum(total), 0) FROM daily_buckets WHERE tenant=1 AND day=1"
-        ).fetchone()[0]
-        t1_d2 = db.execute(
-            "SELECT coalesce(sum(total), 0) FROM daily_buckets WHERE tenant=1 AND day=2"
-        ).fetchone()[0]
-        assert (mismatches, t1_d1, t1_d2) == (0, 450000, 450650)
-        print(
-            f"reconciled: acked_lsn={acked_lsn} t1_d1={t1_d1} "
-            f"t1_d2={t1_d2} mismatches={mismatches}"
-        )
+            assert mismatch_count(db) == want
+            db.execute("ROLLBACK TO p")
+        db.execute("RELEASE p")
+        assert db.execute("SELECT id,tenant,day,cents,version,deleted FROM receipt_proj WHERE id IN (10001,10004) "
+                          "ORDER BY 1").fetchall() == [(10001, 1, 1, 0, 3, 1), (10004, None, None, 0, 2, 1)]
+        t1_d1, t1_d2 = db.execute("SELECT sum(total) FILTER (WHERE day=1), sum(total) FILTER (WHERE day=2) "
+                                  "FROM daily_buckets WHERE tenant=1").fetchone()
+        assert (mismatches := mismatch_count(db), t1_d1, t1_d2) == (0, 450000, 450650)
+        print(f"reconciled: acked_lsn={len(stream)} t1_d1={t1_d1} t1_d2={t1_d2} mismatches={mismatches}")
 
 
 if __name__ == "__main__":

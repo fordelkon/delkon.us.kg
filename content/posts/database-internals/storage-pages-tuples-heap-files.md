@@ -303,139 +303,156 @@ DROP TABLE toast_orders;
 保存下方源码为 `buffer_pool_sim.rs`，用 `rustc --edition 2021 -O buffer_pool_sim.rs -o buffer_pool_sim && ./buffer_pool_sim` 编译运行：
 
 ```rust title="buffer_pool_sim.rs"
-use std::{cell::RefCell, collections::HashMap};
+use std::cell::RefCell;
 
-#[derive(Clone, Copy, Default)] enum Policy { #[default] ClockSweep, BulkReadRing(usize) }
-#[derive(Debug, PartialEq, Eq)] enum PoolError { AllFramesPinned }
+#[derive(Debug, PartialEq, Eq)]
+enum PoolError {
+    AllFramesPinned,
+}
+
 #[derive(Clone, Copy, Default)]
-struct Frame { pid: Option<u32>, pin: usize, uses: u8, dirty: bool, lsn: u64 }
-#[derive(Clone, Copy, Default)]
-struct Stats { hits: usize, misses: usize, dirty: usize, skips: usize }
+struct Frame {
+    pid: Option<u32>,
+    pin: usize,
+    uses: u8,
+    dirty_lsn: Option<u64>,
+}
 
 #[derive(Default)]
-struct PoolState {
-    policy: Policy,
+struct Pool {
     frames: Vec<Frame>,
-    table: HashMap<u32, usize>,
     hand: usize,
+    ring_cap: Option<usize>,
     ring: Vec<usize>,
     next_lsn: u64,
     wal_lsn: u64,
-    stats: Stats,
+    hits: usize,
+    dirty: usize,
 }
 
-struct BufferPool { state: RefCell<PoolState> }
-struct PinGuard<'a> { pool: &'a BufferPool, fid: usize }
+struct BufferPool(RefCell<Pool>);
+
+struct PinGuard<'a> {
+    pool: &'a BufferPool,
+    fid: usize,
+}
 
 impl Drop for PinGuard<'_> {
-    fn drop(&mut self) { self.pool.state.borrow_mut().frames[self.fid].pin -= 1; }
+    fn drop(&mut self) {
+        self.pool.0.borrow_mut().frames[self.fid].pin -= 1;
+    }
 }
 
-impl PoolState {
+impl Pool {
     fn alloc_frame(&mut self) -> Result<usize, PoolError> {
-        if let Some(i) = self.frames.iter().position(|f| f.pid.is_none()) { return Ok(i); }
         for _ in 0..self.frames.len() * 7 {
             let fid = self.hand;
             self.hand = (fid + 1) % self.frames.len();
             let f = &mut self.frames[fid];
-            if f.pin == 0 && f.uses == 0 { return Ok(fid); }
-            if f.pin == 0 { f.uses -= 1; }
+            if f.pin == 0 && f.uses == 0 {
+                return Ok(fid);
+            }
+            if f.pin == 0 {
+                f.uses -= 1;
+            }
         }
         Err(PoolError::AllFramesPinned)
     }
 
     fn choose_victim(&mut self, bulk: bool) -> Result<usize, PoolError> {
-        let Policy::BulkReadRing(cap) = self.policy else { return self.alloc_frame(); };
-        if !bulk { return self.alloc_frame(); }
-        if self.ring.len() < cap {
-            let fid = self.alloc_frame()?;
-            if !self.ring.contains(&fid) { self.ring.push(fid); }
-            return Ok(fid);
+        let (Some(cap), true) = (self.ring_cap, bulk) else {
+            return self.alloc_frame();
+        };
+        if self.ring.len() == cap {
+            let fid = self.ring.remove(0);
+            // Match PG GetBufferFromRing: skip pinned or heated (uses > 1) ring slots.
+            if self.frames[fid].pin == 0 && self.frames[fid].uses <= 1 {
+                self.ring.push(fid);
+                return Ok(fid);
+            }
         }
-        let fid = self.ring[0]; self.ring.rotate_left(1);
-        // Match PG GetBufferFromRing: skip pinned or heated (uses > 1) ring slots.
-        if self.frames[fid].pin == 0 && self.frames[fid].uses <= 1 { return Ok(fid); }
-        self.stats.skips += 1;
-        self.ring[cap - 1] = self.alloc_frame()?;
-        Ok(self.ring[cap - 1])
+        let fid = self.alloc_frame()?;
+        if !self.ring.contains(&fid) {
+            self.ring.push(fid);
+        }
+        Ok(fid)
     }
 }
 
 impl BufferPool {
-    fn new(cap: usize, policy: Policy) -> Self {
-        let frames = vec![Frame::default(); cap];
-        Self { state: RefCell::new(PoolState { policy, frames, ..PoolState::default() }) }
+    fn new(cap: usize, ring_cap: Option<usize>) -> Self {
+        Self(RefCell::new(Pool {
+            frames: vec![Frame::default(); cap],
+            ring_cap,
+            ..Default::default()
+        }))
     }
 
-    fn stats(&self) -> (Stats, u64) { let s = self.state.borrow(); (s.stats, s.wal_lsn) }
-
     fn pin(&self, pid: u32, write: bool, bulk: bool) -> Result<PinGuard<'_>, PoolError> {
-        let mut s = self.state.borrow_mut();
-        let fid = if let Some(&fid) = s.table.get(&pid) {
-            s.stats.hits += 1;
-            if !bulk { s.frames[fid].uses = (s.frames[fid].uses + 1).min(5); }
-            s.frames[fid].pin += 1;
+        let mut s = self.0.borrow_mut();
+        let fid = if let Some(fid) = s.frames.iter().position(|f| f.pid == Some(pid)) {
+            s.hits += 1;
+            if !bulk {
+                s.frames[fid].uses = (s.frames[fid].uses + 1).min(5);
+            }
             fid
         } else {
-            s.stats.misses += 1;
             let fid = s.choose_victim(bulk)?;
-            let old = s.frames[fid];
-            if let Some(old_pid) = old.pid {
-                if old.dirty {
-                    // WAL-Before-Data: flush WAL through page LSN before writeback.
-                    s.wal_lsn = s.wal_lsn.max(old.lsn);
-                    assert!(s.wal_lsn >= old.lsn); s.stats.dirty += 1;
-                }
-                s.table.remove(&old_pid);
+            if let Some(lsn) = s.frames[fid].dirty_lsn {
+                // WAL-Before-Data: flush WAL through page LSN before writeback.
+                s.wal_lsn = s.wal_lsn.max(lsn);
+                assert!(s.wal_lsn >= lsn);
+                s.dirty += 1;
             }
-            s.frames[fid] = Frame { pid: Some(pid), pin: 1, uses: 1, dirty: false, lsn: 0 };
-            s.table.insert(pid, fid);
+            s.frames[fid] = Frame::default();
+            s.frames[fid].pid = Some(pid);
+            s.frames[fid].uses = 1;
             fid
         };
+        s.frames[fid].pin += 1;
         if write {
-            s.next_lsn += 1; let lsn = s.next_lsn;
-            (s.frames[fid].dirty, s.frames[fid].lsn) = (true, lsn);
+            s.next_lsn += 1;
+            s.frames[fid].dirty_lsn = Some(s.next_lsn);
         }
         Ok(PinGuard { pool: self, fid })
     }
 }
 
-fn run_scan(name: &str, policy: Policy, scan: u32) -> (usize, usize) {
-    let p = BufferPool::new(64, policy);
-    for _ in 0..4 { for id in 0..56 { let _ = p.pin(id, id < 8, false).unwrap(); } }
+fn run_scan(name: &str, ring_cap: Option<usize>, scan: u32) -> (usize, usize) {
+    let p = BufferPool::new(64, ring_cap);
+    for id in (0..56).cycle().take(56 * 4) {
+        p.pin(id, id < 8, false).unwrap();
+    }
     let pinned = p.pin(0, false, false).unwrap();
-    for id in 1000..1000 + scan { let _ = p.pin(id, false, true).unwrap(); }
+    for id in 1000..1000 + scan {
+        p.pin(id, false, true).unwrap();
+    }
     drop(pinned);
-    let before = p.stats().0.hits;
-    for id in 0..56 { let _ = p.pin(id, false, false).unwrap(); }
-    let (c, w) = p.stats();
-    let (hot, m, d) = (c.hits - before, c.misses, c.dirty);
-    println!("{name} ({scan:<3}) | hot={hot:2}/56 | reads={m:3} | dirty={d} | wal={w}");
+    let before = p.0.borrow().hits;
+    for id in 0..56 {
+        p.pin(id, false, false).unwrap();
+    }
+    let s = p.0.borrow();
+    let (hot, d, w) = (s.hits - before, s.dirty, s.wal_lsn);
+    println!("{name} ({scan:<3}) | hot={hot:2}/56 | dirty={d} | wal={w}");
     (hot, d)
 }
 
 fn main() {
-    // 1. AllFramesPinned blocks eviction; dirty flush waits for unpin + WAL flush.
-    let tiny = BufferPool::new(2, Policy::ClockSweep);
+    let tiny = BufferPool::new(2, None);
     let g1 = tiny.pin(10, true, false).unwrap();
     let _g2 = tiny.pin(20, false, false).unwrap();
-    assert_eq!(tiny.pin(30, false, false).err(), Some(PoolError::AllFramesPinned));
+    let err = tiny.pin(30, false, false).err();
+    assert_eq!(err, Some(PoolError::AllFramesPinned));
     drop(g1);
-    assert_eq!((tiny.stats().0.dirty, tiny.stats().1), (0, 0));
+    assert_eq!(tiny.0.borrow().dirty, 0);
     let _g3 = tiny.pin(30, false, false).unwrap();
-    assert_eq!((tiny.stats().0.dirty, tiny.stats().1), (1, 1));
+    assert_eq!((tiny.0.borrow().dirty, tiny.0.borrow().wal_lsn), (1, 1));
     println!("case1: AllFramesPinned ok; dirty writeback only after unpin & WAL flush");
-    // 2. Clock-Sweep degrades even at scan=50 < capacity=64 (hot=56, u_hot=4).
-    assert!(run_scan("clock_sweep", Policy::ClockSweep, 50).0 < 56);
-    // 3. BulkReadRing preserves hot working set and skips heated ring slots.
-    assert_eq!(run_scan("ring_read  ", Policy::BulkReadRing(8), 50), (56, 0));
-    assert_eq!(run_scan("ring_read  ", Policy::BulkReadRing(8), 200), (56, 0));
-    let rp = BufferPool::new(6, Policy::BulkReadRing(2));
-    for id in 0..4 { let _ = rp.pin(id, false, true).unwrap(); }
-    let hot_id = rp.state.borrow().frames[rp.state.borrow().ring[0]].pid.unwrap();
-    let _ = (rp.pin(hot_id, false, false).unwrap(), rp.pin(99, false, true).unwrap());
-    assert!(rp.state.borrow().table.contains_key(&hot_id) && rp.stats().0.skips == 1);
-    println!("case3: heated ring slot kept (uses=2), ring_skips=1");
+
+    assert!(run_scan("clock_sweep", None, 50).0 < 56);
+    assert_eq!(run_scan("ring_read  ", Some(8), 50), (56, 0));
+    assert_eq!(run_scan("ring_read  ", Some(8), 200), (56, 0));
 }
 ```
 
@@ -443,17 +460,16 @@ fn main() {
 
 ```text
 case1: AllFramesPinned ok; dirty writeback only after unpin & WAL flush
-clock_sweep (50 ) | hot= 1/56 | reads=161 | dirty=7 | wal=32
-ring_read   (50 ) | hot=56/56 | reads=106 | dirty=0 | wal=0
-ring_read   (200) | hot=56/56 | reads=256 | dirty=0 | wal=0
-case3: heated ring slot kept (uses=2), ring_skips=1
+clock_sweep (50 ) | hot= 1/56 | dirty=7 | wal=32
+ring_read   (50 ) | hot=56/56 | dirty=0 | wal=0
+ring_read   (200) | hot=56/56 | dirty=0 | wal=0
 ```
 
 三组断言直接印证了前文边界：
 
 1. 全固定保护与写回时序：两帧均被 `PinGuard` 固定时返回 `AllFramesPinned`，拒绝淘汰；释放 `g1` 后遵循 `NO-FORCE` 仍未立即写盘，直到新缺页请求必须复用该帧才先将 `wal_lsn` 推进至 `1` 再写回脏页。
 2. `Clock-Sweep` 击穿阈值的真实条件：在 `cap = 64`、`hot = 56`、`u_hot = 4` 下，即便冷扫描 `scan = 50 < 64`，$(64 - 56) \times 4 = 32 < 50$ 也足以让时钟转空计数，最终仅剩持 `pin` 的页 0 幸存（`1/56`）并逼出 7 个热脏页写回。
-3. `BulkReadRing` 免疫泛洪与热度校验：将冷扫隔离进 8 帧环后，无论 `scan = 50` 还是 `scan = 200` 均保住全部 `56/56` 热页（`dirty = 0`）；同时一旦某个环槽页被普通访问升热到 `uses = 2`，`GetBufferFromRing` 校验发现 `uses > 1` 便会跳过复用（`ring_skips = 1`），把热页留在共用缓冲池。
+3. 环形缓冲免疫泛洪与热度校验：将冷扫隔离进 8 帧环（`ring_cap = Some(8)`）后，无论 `scan = 50` 还是 `scan = 200` 均保住全部 `56/56` 热页（`dirty = 0`）；同时 `choose_victim` 在复用环槽前仍检查 `pin == 0 && uses <= 1`，对应 PostgreSQL `GetBufferFromRing` 跳过已被其他查询升温环槽的保护逻辑。
 
 :::tip[模拟边界]
 `buffer_pool_sim.rs` 隔离验证替换、`pin` 生命周期与 WAL-Before-Data 不变量，未模拟并发 `BufMappingLock` 分区闩锁争用、磁盘传输耗时及后台 `bgwriter` 写回；实际调优仍须结合 `shared_buffers`、操作系统页缓存与[检查点写回预算](/posts/database-internals/wal-aries-crash-recovery/#模糊检查点与页撕裂防护)。

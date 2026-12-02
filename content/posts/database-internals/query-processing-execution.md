@@ -32,6 +32,100 @@ SQL 描述结果集合（[关系代数算子](/posts/database-internals/relation
 | 向量化执行 | 拉取或推式，按千至数万行批列 | 低（批驻缓存） | 支持 | 摊薄调度并适配 SIMD；对极窄点查收益有限 |
 | 数据中心 JIT | 推式多算子融合入寄存器循环 | 极低 | 可跳出 | 消除虚函数与物化搬运；短查询编译耗时反不划算 |
 
+用 Python 对比 Volcano 逐行拉取与 2,048 行向量批处理时，哪怕“向量化”循环也躲不开 `PyObject*` 指针解引用与解释器字节码分发，反而掩盖了虚函数调度与连续切片局部性的本质差异。下面这段零外部依赖的单文件 Rust 程序 `exec_models.rs` 分别用 `Box<dyn RowIter>` 动态分发和 2,048 行连续列切片（`Batch` + `SelectionVector`）过滤聚合同一组 10 万行订单（租户 7 的待支付订单共 1,000 笔）：
+
+```rust title="exec_models.rs"
+use std::cell::Cell;
+
+#[derive(Clone, Copy)]
+struct Row {
+    tenant: u32,
+    pending: bool,
+    amount: i64,
+}
+
+trait RowIter {
+    fn next(&mut self) -> Option<Row>;
+}
+
+struct ScanIter<'a> {
+    rows: std::slice::Iter<'a, Row>,
+    calls: &'a Cell<u64>,
+}
+impl RowIter for ScanIter<'_> {
+    fn next(&mut self) -> Option<Row> {
+        self.calls.set(self.calls.get() + 1);
+        self.rows.next().copied()
+    }
+}
+
+struct FilterIter<'a> {
+    child: Box<dyn RowIter + 'a>,
+    calls: &'a Cell<u64>,
+}
+impl RowIter for FilterIter<'_> {
+    fn next(&mut self) -> Option<Row> {
+        self.calls.set(self.calls.get() + 1);
+        std::iter::from_fn(|| self.child.next()).find(|r| r.tenant == 7 && r.pending)
+    }
+}
+
+struct Batch<'a> {
+    t: &'a [u32],
+    p: &'a [bool],
+    a: &'a [i64],
+}
+struct SelectionVector {
+    idx: [usize; 2048],
+    len: usize,
+}
+
+fn main() {
+    let n = 100_000_usize;
+    let t: Vec<u32> = (1..=n).map(|i| 1 + (i as u32 % 100)).collect();
+    let p: Vec<bool> = (1..=n).map(|i| i % 100 == 6).collect();
+    let a: Vec<i64> = (1..=n).map(|i| 100 + (i as i64 % 50)).collect();
+    let rows: Vec<Row> =
+        (0..n).map(|i| Row { tenant: t[i], pending: p[i], amount: a[i] }).collect();
+    let calls = Cell::new(0_u64);
+    let scan = Box::new(ScanIter { rows: rows.iter(), calls: &calls });
+    let mut root: Box<dyn RowIter> = Box::new(FilterIter { child: scan, calls: &calls });
+    let (mut v_cnt, mut v_sum) = (0_u64, 0_i64);
+    while let Some(r) = root.next() {
+        v_cnt += 1;
+        v_sum += r.amount;
+    }
+
+    let (mut loops, mut vec_cnt, mut vec_sum) = (0_u64, 0_u64, 0_i64);
+    let mut sel = SelectionVector { idx: [0; 2048], len: 0 };
+    for s in (0..n).step_by(2048) {
+        loops += 1;
+        let e = (s + 2048).min(n);
+        let b = Batch { t: &t[s..e], p: &p[s..e], a: &a[s..e] };
+        sel.len = 0;
+        for i in 0..b.t.len() {
+            if b.t[i] == 7 && b.p[i] {
+                sel.idx[sel.len] = i;
+                sel.len += 1;
+            }
+        }
+        vec_cnt += sel.len as u64;
+        vec_sum += sel.idx[..sel.len].iter().map(|&i| b.a[i]).sum::<i64>();
+    }
+    println!("Volcano:    cnt={v_cnt}, sum={v_sum}, next_calls={}", calls.get());
+    println!("Vectorized: cnt={vec_cnt}, sum={vec_sum}, batch_loops={loops}");
+}
+```
+
+以 `rustc --edition 2021 -O exec_models.rs -o exec_models && ./exec_models`（本机 `rustc 1.99.0`）编译运行的实测输出：
+
+```text
+Volcano:    cnt=1000, sum=106000, next_calls=101002
+Vectorized: cnt=1000, sum=106000, batch_loops=49
+```
+
+两条路径产出完全一致的汇总结果（`cnt=1000`、`sum=106000`）：两层 Volcano 算子合计触发 `101,002` 次动态分发的 `next()`（`ScanIter` 100,001 次加 `FilterIter` 1,001 次），而 2,048 行向量批配合 `SelectionVector` 仅用 `49` 次批次循环就完成扫描过滤。
+
 ### 单表访问路径对照：从 SQLite 到 PostgreSQL
 
 不论上层采用哪种执行模型，底端扫描必须先决定如何从表和索引取回候选行[^sqlite-eqp][^sqlite-order][^explain]：
@@ -84,6 +178,87 @@ $$
 | 索引嵌套循环（INLJ） | 内侧有可用索引 | $b_R + n_R c_{\text{probe}}$ | 外侧行数低估时，易触发大量随机回表读 |
 | 哈希连接（Hash / Grace） | 可哈希的等值条件 | 内存足够 $b_R+b_S$；单轮 Grace 为 $3(b_R+b_S)$ | 须防递归分区溢出，极端键倾斜须回退 BNLJ |
 | 排序归并连接 | 可归并的等值条件 | $\text{Sort}(R) + \text{Sort}(S) + b_R+b_S$ | 输入已有序时可跳过排序；大量重键需回访 |
+
+为了验证极端倾斜下的分区保护与代价翻转，下面这段 `grace_join_cost.rs` 用两部分把连接机制串在一起：前半部分在构建侧桶上限 `CAP = 48`、递归深度上限 `3` 下执行 Grace Hash 递归拆分，遇到 90 条重复热点键 `999` 时回退分块 BNLJ；后半部分沿用开头的订单场景（`orders` 1,000 页 / 10 万行、`order_items` 5,000 页 / 80 万行），采用后文“PostgreSQL 代价模型与交叉点直觉”一节的默认权重（顺序读 `1.0`、随机读 `4.0`、单行 CPU `0.0125`、`cpu_tuple_cost = 0.01`）对比 `est=10` 与 `est=1000` 下的 `INLJ` 与 `HashJoin` 选型，并用 256 页 LRU 缓冲池复现真实随机回表代价：
+
+```rust title="grace_join_cost.rs"
+use std::collections::{HashMap, VecDeque};
+
+fn hash_key(k: u32, seed: u32) -> usize {
+    let mut x = (k ^ seed.wrapping_mul(0x9e37_79b9)).wrapping_mul(0x85eb_ca6b);
+    x = (x ^ (x >> 13)).wrapping_mul(0xc2b2_ae35);
+    (x ^ (x >> 16)) as usize
+}
+
+fn grace_join(b: &[u32], p: &[u32], d: u32, splits: &mut u32, sk: &mut u32) -> usize {
+    const CAP: usize = 48;
+    if b.len() <= CAP {
+        let mut map = HashMap::new();
+        b.iter().for_each(|&k| *map.entry(k).or_insert(0_usize) += 1);
+        return p.iter().filter_map(|k| map.get(k)).sum();
+    }
+    if d >= 3 {
+        *sk += 1;
+        return b.chunks(CAP)
+            .map(|c| c.iter().map(|x| p.iter().filter(|&y| y == x).count()).sum::<usize>())
+            .sum();
+    }
+    *splits += u32::from(d > 0);
+    let (mut bp, mut pp) = (vec![Vec::new(); 4], vec![Vec::new(); 4]);
+    b.iter().for_each(|&k| bp[hash_key(k, d + 1) % 4].push(k));
+    p.iter().for_each(|&k| pp[hash_key(k, d + 1) % 4].push(k));
+    (0..4).map(|i| grace_join(&bp[i], &pp[i], d + 1, splits, sk)).sum()
+}
+
+fn main() {
+    let build: Vec<u32> = (1..=240).chain([999; 90]).collect();
+    let probe: Vec<u32> = (1..=240).chain([999, 999]).collect();
+    let (mut splits, mut fallbacks) = (0, 0);
+    let matches = grace_join(&build, &probe, 0, &mut splits, &mut fallbacks);
+    println!("Grace: matches={matches}, recursive_splits={splits}, skew_fallbacks={fallbacks}");
+
+    let (o_io, o_cpu, i_p, i_r) = (1000.0_f64, 100_000.0 * 0.0125, 5000.0, 800_000.0);
+    for (label, est) in [("Naive est=10", 10.0_f64), ("MCV est=1000", 1000.0)] {
+        let inlj = o_io + est * 9.0 * 4.0 + o_cpu + est * 9.0 * 0.0125;
+        let hj = o_io + i_p + o_cpu + i_r * 0.0125 + est * 9.0 * 0.01;
+        let pick = if inlj < hj { "INLJ" } else { "HashJoin" };
+        println!("{label:12} | INLJ={inlj:7.1} | HJ={hj:7.1} | pick={pick}");
+    }
+
+    let mut lru = VecDeque::with_capacity(256);
+    let (mut hits, mut rand) = (0_usize, 0_usize);
+    let mut touch = |pg| {
+        if let Some(pos) = lru.iter().position(|&x| x == pg) {
+            hits += 1;
+            lru.remove(pos);
+        } else {
+            rand += 1;
+            if lru.len() == 256 {
+                lru.pop_front();
+            }
+        }
+        lru.push_back(pg);
+    };
+    for oid in 0..1000_u32 {
+        touch((1_u8, oid as usize / 100));
+        (0..8_u32).for_each(|k| touch((2_u8, hash_key(oid, k) % 5000)));
+    }
+    let io = o_io + rand as f64 * 4.0;
+    let tot = io + o_cpu + 1000.0 * 9.0 * 0.0125;
+    println!("Sim INLJ     | hits={hits} | phys={} | io={io:.1} | tot={tot:.1}", 1000 + rand);
+}
+```
+
+以 `rustc --edition 2021 -O grace_join_cost.rs -o grace_join_cost && ./grace_join_cost`（`rustc 1.99.0`）编译运行的实测输出：
+
+```text
+Grace: matches=420, recursive_splits=5, skew_fallbacks=1
+Naive est=10 | INLJ= 2611.1 | HJ=17250.9 | pick=INLJ
+MCV est=1000 | INLJ=38362.5 | HJ=17340.0 | pick=HashJoin
+Sim INLJ     | hits=1390 | phys=8610 | io=31440.0 | tot=32802.5
+```
+
+结果拆开来看：240 个普通键与 90 条倾斜键 `999` 经 5 次递归拆分收口后，仅对唯一无法打散的倾斜桶触发 1 次分块 BNLJ 回退并精确得到 `420` 条匹配；代价模型中，`est=10` 让 `INLJ` 看起来只需 `2,611.1`（远低于 `HJ=17,250.9`），`MCV est=1000` 才翻转为 `HashJoin`（`17,340.0` vs `38,362.5`）。即便 256 页 LRU 缓冲在真实 1,000 笔分散订单上挡住了 `1,390` 次重复页读，`Sim INLJ` 仍读出 `8,610` 块物理页（`io=31,440.0`，`tot=32,802.5`），总代价依然接近 `HashJoin` 顺序扫描两表（6,000 物理页、`io=6,000.0`、`tot=17,340.0`）的两倍。
 
 ## 逻辑查询重写与等价变换
 
@@ -189,7 +364,7 @@ flowchart TB
 
 读数紧守四点[^explain]：父节点 `cost` 已包含子节点；`Nested Loop` 内侧 `actual rows` 是**单次循环均值**（总产出乘 `loops`）；有 `LIMIT` 时子节点提前停步不算估错；`BUFFERS` 中 `shared hit` 命中共享缓冲，`shared read` 仍可能来自内核页缓存，`local`/`temp` 分别计临时表与溢写临时文件[^explain-command]。遇到排序与哈希算子时，还要核对内存溢写提示：`Sort Method: quicksort  Memory: ...kB` 说明全在 `work_mem` 内完成；变为 `Sort Method: external merge  Disk: ...kB`，或 `Hash`（`Hash Join` 子节点）出现 `Batches > 1`，或 `HashAggregate` 出现 `Planned Partitions:`、`Batches > 1` 与 `Disk Usage:`，均表示算子已触发外部归并或分区溢写[^explain]。
 
-### 实验一：PostgreSQL 18 扩展统计基数修正与连接练习
+### PostgreSQL 18 扩展统计基数修正与连接练习
 
 在 PostgreSQL 18 的测试会话中创建一张有 10 万行、两列高度相关的临时表。因为临时表位于当前会话私有的 `pg_temp` 模式，而 `CREATE STATISTICS` 语法没有 `TEMP` 关键字，在临时表上建扩展统计必须显式加上 `pg_temp.` 前缀，使其随会话结束一并清理[^create-statistics]。保持表数据与索引不变，只补充多列 MCV，观察基数估计如何变化：
 
@@ -292,179 +467,7 @@ WHERE o.tenant_id = 7 AND o.status = 'pending';
 ROLLBACK;
 ```
 
-### 实验二：Rust 执行模型、Grace 分区与连接代价实验
-
-用 Python 对比 Volcano 逐行拉取与 2,048 行向量批处理时，哪怕“向量化”循环也躲不开 `PyObject*` 指针解引用与解释器字节码分发，反而掩盖了虚函数调用与连续切片局部性的本质差异。因此本实验改用零外部依赖的单文件 Rust 程序 `query_planner_lab.rs`（以 `rustc --edition 2021 -O query_planner_lab.rs -o query_planner_lab && ./query_planner_lab` 编译运行）：
-
-- 第一部分对比实现 `RowIter` trait（`Box<dyn RowIter>` 动态分发）的 Volcano 流水线与 2,048 行连续列切片（`Batch` + `SelectionVector`）过滤聚合，核对 10 万行订单上完全一致的汇总结果以及虚函数 `next()` 调用次数与批次循环次数。
-- 第二部分先运行带递归二次哈希拆分（`h_2`）与极端倾斜键回退分块 BNLJ 的 Grace Hash Join；再把 `orders`（1,000 页 / 10 万行）与 `order_items`（5,000 页 / 80 万行）的 I/O 代价与 CPU 代价拆分对比，配合 256 页 LRU 缓冲池复现 `est=10` 误选 `INLJ` 并在 1,000 笔分散订单上撞上随机读代价爆炸的过程。
-
-```rust title="query_planner_lab.rs"
-use std::cell::Cell;
-use std::collections::{HashMap, VecDeque};
-
-#[derive(Clone, Copy)]
-struct Row { tenant: u32, pending: bool, amount: i64 }
-
-trait RowIter { fn next(&mut self) -> Option<Row>; }
-
-struct ScanIter<'a> { rows: &'a [Row], pos: usize, calls: &'a Cell<u64> }
-impl RowIter for ScanIter<'_> {
-    fn next(&mut self) -> Option<Row> {
-        self.calls.set(self.calls.get() + 1);
-        let row = self.rows.get(self.pos).copied();
-        self.pos += usize::from(row.is_some());
-        row
-    }
-}
-
-struct FilterIter<'a> { child: Box<dyn RowIter + 'a>, calls: &'a Cell<u64> }
-impl RowIter for FilterIter<'_> {
-    fn next(&mut self) -> Option<Row> {
-        self.calls.set(self.calls.get() + 1);
-        while let Some(r) = self.child.next() {
-            if r.tenant == 7 && r.pending { return Some(r); }
-        }
-        None
-    }
-}
-
-struct Batch<'a> { t: &'a [u32], p: &'a [bool], a: &'a [i64] }
-struct SelectionVector { idx: [usize; 2048], len: usize }
-
-fn run_part1_exec_models() {
-    let n = 100_000_usize;
-    let rows: Vec<Row> = (1..=n).map(|i| Row {
-        tenant: 1 + (i as u32 % 100), pending: i % 100 == 6, amount: 100 + (i as i64 % 50),
-    }).collect();
-    let tenants: Vec<u32> = rows.iter().map(|r| r.tenant).collect();
-    let pendings: Vec<bool> = rows.iter().map(|r| r.pending).collect();
-    let amounts: Vec<i64> = rows.iter().map(|r| r.amount).collect();
-
-    // Volcano pull: virtual next() dispatch per tuple across operators.
-    let calls = Cell::new(0_u64);
-    let scan = Box::new(ScanIter { rows: &rows, pos: 0, calls: &calls });
-    let mut root: Box<dyn RowIter> = Box::new(FilterIter { child: scan, calls: &calls });
-    let (mut v_cnt, mut v_sum) = (0_u64, 0_i64);
-    while let Some(r) = root.next() { v_cnt += 1; v_sum += r.amount; }
-
-    // Vectorized batching: 2048-row column slices + SelectionVector filter.
-    let (mut loops, mut vec_cnt, mut vec_sum) = (0_u64, 0_u64, 0_i64);
-    let mut sel = SelectionVector { idx: [0; 2048], len: 0 };
-    for s in (0..n).step_by(2048) {
-        loops += 1;
-        let e = (s + 2048).min(n);
-        let b = Batch { t: &tenants[s..e], p: &pendings[s..e], a: &amounts[s..e] };
-        sel.len = 0;
-        for i in 0..b.t.len() {
-            if b.t[i] == 7 && b.p[i] { sel.idx[sel.len] = i; sel.len += 1; }
-        }
-        for &i in &sel.idx[..sel.len] { vec_cnt += 1; vec_sum += b.a[i]; }
-    }
-    assert_eq!((v_cnt, v_sum), (vec_cnt, vec_sum));
-    println!("=== Part 1: Volcano vs Vectorized (2048-row Batch + SelectionVector) ===");
-    println!("Volcano:    cnt={v_cnt}, sum={v_sum}, next_calls={}", calls.get());
-    println!("Vectorized: cnt={vec_cnt}, sum={vec_sum}, batch_loops={loops}");
-}
-
-fn hash_key(k: u32, seed: u32) -> usize {
-    let mut x = (k ^ seed.wrapping_mul(0x9e37_79b9)).wrapping_mul(0x85eb_ca6b);
-    x = (x ^ (x >> 13)).wrapping_mul(0xc2b2_ae35);
-    (x ^ (x >> 16)) as usize
-}
-
-fn grace_join(b: &[u32], p: &[u32], d: u32, splits: &mut u32, sk: &mut u32) -> usize {
-    const CAP: usize = 48;
-    if b.len() <= CAP {
-        let mut map = HashMap::new();
-        for &k in b { *map.entry(k).or_insert(0_usize) += 1; }
-        return p.iter().filter_map(|k| map.get(k)).sum();
-    }
-    if d >= 3 {
-        // Skew fallback: identical keys resist re-hashing, so run chunked BNLJ.
-        *sk += 1;
-        return b.chunks(CAP).map(|c| {
-            c.iter().map(|bk| p.iter().filter(|&pk| pk == bk).count()).sum::<usize>()
-        }).sum();
-    }
-    if d > 0 { *splits += 1; }
-    let (mut bp, mut pp) = (vec![Vec::new(); 4], vec![Vec::new(); 4]);
-    for &k in b { bp[hash_key(k, d + 1) % 4].push(k); }
-    for &k in p { pp[hash_key(k, d + 1) % 4].push(k); }
-    (0..4).map(|i| grace_join(&bp[i], &pp[i], d + 1, splits, sk)).sum()
-}
-
-fn run_part2_grace_and_cost() {
-    let build: Vec<u32> = (1..=240).chain(std::iter::repeat(999).take(90)).collect();
-    let probe: Vec<u32> = (1..=240).chain([999, 999]).collect();
-    let (mut splits, mut fallbacks) = (0, 0);
-    let matches = grace_join(&build, &probe, 0, &mut splits, &mut fallbacks);
-    assert_eq!(matches, 420);
-    println!("\n=== Part 2A: Grace Hash Recursive Split & Skew Fallback ===");
-    println!("matches={matches}, recursive_splits={splits}, skew_fallbacks={fallbacks}");
-
-    let (o_p, o_r, i_p, i_r) = (1000.0_f64, 100_000.0, 5000.0, 800_000.0);
-    let (seq_c, rand_c, cpu_t, cpu_op) = (1.0_f64, 4.0, 0.01, 0.0025);
-    let (cpu_row, o_io, o_cpu) = (cpu_t + cpu_op, o_p * seq_c, o_r * (cpu_t + cpu_op));
-    println!("\n=== Part 2B: Cost Model Flip & 256-Page LRU Reality ===");
-    for (label, est) in [("Naive est=10", 10.0_f64), ("MCV est=1000", 1000.0)] {
-        let (inlj_io, inlj_cpu) = (o_io + est * 9.0 * rand_c, o_cpu + est * 9.0 * cpu_row);
-        let hj_io = o_io + i_p * seq_c;
-        let hj_cpu = o_cpu + i_r * cpu_row + est * 9.0 * cpu_t;
-        let (inlj, hj) = (inlj_io + inlj_cpu, hj_io + hj_cpu);
-        let pick = if inlj < hj { "INLJ" } else { "HashJoin" };
-        println!("{label:12} | INLJ={inlj:7.1} (io={inlj_io:7.1}, cpu={inlj_cpu:6.1}) \
-                  | HJ={hj:7.1} (io={hj_io:6.1}, cpu={hj_cpu:7.1}) | pick={pick}");
-    }
-    for plan in ["INLJ", "HashJoin"] {
-        let (mut q, mut hits, mut seq, mut rand) = (VecDeque::with_capacity(256), 0, 0, 0);
-        let mut visit = |rel: u8, blk: usize, is_rand: bool| {
-            if let Some(pos) = q.iter().position(|&x| x == (rel, blk)) {
-                hits += 1; q.remove(pos);
-            } else {
-                if is_rand { rand += 1; } else { seq += 1; }
-                if q.len() >= 256 { q.pop_front(); }
-            }
-            q.push_back((rel, blk));
-        };
-        for p in 0..o_p as usize { visit(0, p, false); }
-        let cpu = if plan == "INLJ" {
-            for oid in 0..1000_u32 {
-                visit(1, oid as usize / 100, true);
-                for k in 0..8_u32 { visit(2, hash_key(oid, k) % i_p as usize, true); }
-            }
-            o_cpu + 1000.0 * 9.0 * cpu_row
-        } else {
-            for p in 0..i_p as usize { visit(2, p, false); }
-            o_cpu + i_r * cpu_row + 1000.0 * 9.0 * cpu_t
-        };
-        let io = seq as f64 * seq_c + rand as f64 * rand_c;
-        println!("Sim {plan:8} | hits={hits:4} | phys={:4} | io={io:7.1} | cpu={cpu:7.1} | \
-                  tot={:7.1}", seq + rand, io + cpu);
-    }
-}
-
-fn main() { run_part1_exec_models(); run_part2_grace_and_cost(); }
-```
-
-下面是本机 `rustc 1.99.0` 编译运行的实际输出：
-
-```text
-=== Part 1: Volcano vs Vectorized (2048-row Batch + SelectionVector) ===
-Volcano:    cnt=1000, sum=106000, next_calls=101002
-Vectorized: cnt=1000, sum=106000, batch_loops=49
-
-=== Part 2A: Grace Hash Recursive Split & Skew Fallback ===
-matches=420, recursive_splits=5, skew_fallbacks=1
-
-=== Part 2B: Cost Model Flip & 256-Page LRU Reality ===
-Naive est=10 | INLJ= 2611.1 (io= 1360.0, cpu=1251.1) | HJ=17250.9 (io=6000.0, cpu=11250.9) | pick=INLJ
-MCV est=1000 | INLJ=38362.5 (io=37000.0, cpu=1362.5) | HJ=17340.0 (io=6000.0, cpu=11340.0) | pick=HashJoin
-Sim INLJ     | hits=1390 | phys=8610 | io=31440.0 | cpu= 1362.5 | tot=32802.5
-Sim HashJoin | hits=   0 | phys=6000 | io= 6000.0 | cpu=11340.0 | tot=17340.0
-```
-
-从三组数字可以看出完整账目：第一部分同样算出 `1,000` 笔订单、金额 `106,000`，两层 Volcano 触发了 `101,002` 次动态分发的 `next()`，而 2,048 行向量批配合 `SelectionVector` 只循环 `49` 次；第二部分 A 验证了 240 个普通键外加 90 条重键 `999` 时，Grace Hash 先通过 5 次递归拆分收口普通分区，再对唯一死扛重哈希的倾斜桶回退分块 BNLJ 精确算出 `420` 条匹配；第二部分 B 把 I/O 与 CPU 拆开计算后，`est=10` 让 `INLJ` 看起来只需 `2,611.1`（远低于 `HashJoin` 的 `17,250.9`），而面对真实的 1,000 笔分散订单，即便 256 页 LRU 缓冲挡住了 `1,390` 次重复页读（990 次索引叶页命中与约 400 次随机堆页碰撞），`INLJ` 仍需多读 `2,610` 块物理页（`8,610` vs `6,000`），加权 I/O 代价达到 `HashJoin` 顺序扫描的 5.24 倍（`31,440.0` vs `6,000.0`），总代价接近翻倍（`32,802.5` vs `17,340.0`）。若统计已经精准而高频报表依然全表扫聚合，才应转向[物化视图与读模型](/posts/database-internals/denormalization-query-oriented-modeling/#物化视图增量维护与写热点分桶)。
+若统计已经精准而高频报表依然全表扫聚合，才应转向[物化视图与读模型](/posts/database-internals/denormalization-query-oriented-modeling/#物化视图增量维护与写热点分桶)。
 
 :::tip[诊断慢计划的控制变量原则]
 发现性能退化时先查底层是否缺少 `ANALYZE` 或联合统计，再核查参数缓存模式（`plan_cache_mode`）、谓词类型转换与代价权重参数，每次只改一个变量重跑 `EXPLAIN (ANALYZE, BUFFERS, TIMING OFF)`，避免混杂变量掩盖根因[^statistics][^pg-prepare]。

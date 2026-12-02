@@ -87,6 +87,69 @@ flowchart LR
 - **命令序号**（Command ID，`t_cid`）：事务内命令序号 `cmin`/`cmax`。本事务先前语句写入且未删除（`cmin < current_cid` 且非本句之前自删）的元组对后续语句可见，同时防止同一语句扫描到自己刚插入的新行[^9]。
 - **CLOG**（`pg_xact`）与**提示位**（hint bits）：提交日志 `pg_xact` 用每事务 2 比特记录提交/中止状态；首个读到该结果的进程顺手把结果缓存在元组头 `t_infomask` 的提示位上，免去后续读者重复查 CLOG[^5][^9]。因此纯 `SELECT` 首次扫表也可能标脏缓冲页；一旦启用 `wal_log_hints` 或页校验和（`data_checksums`），检查点之后首次因设置提示位变脏的页面还会写出一笔 `XLOG_FPI_FOR_HINT` 全页写 WAL 以防页撕裂破坏校验和[^9][^10]。PostgreSQL 18 起 `initdb` **默认开启 `data_checksums`**（除非显式传入 `--no-data-checksums`），新集群的纯只读扫描首次补设提示位同样会产生全页日志[^10][^11]。
 
+为了把前两小节的 `pg_snapshot` 不等式、`t_xmin`/`t_xmax` 判定、`clog` 提交状态与 `cmin`/`cmax` 命令序号串成可执行模型，下面这段零依赖的 `mvcc_visibility.py`（通过 `from __future__ import annotations` 兼容 Python 3.9 及以上版本；省略子事务与 MultiXact）以 `Snapshot.xid_visible` 与 `is_tuple_visible` 检验 6 个元组版本，在快照 `(xmin=11, xmax=15, xip={12,13,14})` 下对照 `txn 14 (cid=1)` 的本事务已写版本与并发读者 `txn 15 (cid=0)`。保存后运行 `python3 mvcc_visibility.py`：
+
+```python title="mvcc_visibility.py"
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+@dataclass(frozen=True)
+class Snapshot:
+    xmin: int
+    xmax: int
+    xip: frozenset[int] = frozenset()
+
+    def xid_visible(self, xid: int, clog: dict[int, str]) -> bool:
+        if clog.get(xid) != "committed":
+            return False
+        return xid < self.xmin or (xid < self.xmax and xid not in self.xip)
+
+@dataclass(frozen=True)
+class TupleVersion:
+    ctid: str
+    xmin: int
+    xmax: int | None
+    payload: str
+    cmin: int = 0
+    cmax: int = 0
+
+def is_tuple_visible(
+    tup: TupleVersion, snap: Snapshot, xid: int, cid: int, clog: dict[int, str]
+) -> bool:
+    xmin_ok = tup.cmin < cid if tup.xmin == xid else snap.xid_visible(tup.xmin, clog)
+    if not xmin_ok:
+        return False
+    if tup.xmax is None:
+        return True
+    return tup.cmax >= cid if tup.xmax == xid else not snap.xid_visible(tup.xmax, clog)
+
+if __name__ == "__main__":
+    clog = {9: "committed", 10: "committed", 11: "aborted",
+            12: "committed", 13: "in_progress", 14: "in_progress"}
+    snap = Snapshot(xmin=11, xmax=15, xip=frozenset({12, 13, 14}))
+    versions = [
+        TupleVersion("(0,1)", 9, 10, "order#42: created"),
+        TupleVersion("(0,2)", 10, 12, "order#42: pending"),
+        TupleVersion("(0,3)", 12, None, "order#42: paid"),
+        TupleVersion("(0,4)", 11, None, "order#43: aborted-insert"),
+        TupleVersion("(0,5)", 13, None, "order#44: uncommitted-insert"),
+        TupleVersion("(0,6)", 14, None, "order#45: own-write-c0", cmin=0),
+    ]
+    for xid, cid in ((14, 1), (15, 0)):
+        seen = [(v.ctid, v.payload) for v in versions if is_tuple_visible(v, snap, xid, cid, clog)]
+        print(f"txn {xid} (cid={cid}): {seen}")
+```
+
+在 Python 3.14.0 与 Python 3.9.6 上均得到一致输出：
+
+```text
+txn 14 (cid=1): [('(0,2)', 'order#42: pending'), ('(0,6)', 'order#45: own-write-c0')]
+txn 15 (cid=0): [('(0,2)', 'order#42: pending')]
+```
+
+尽管事务 `12` 已在 `clog` 标为提交，但因落入 `xip` 活跃集而被快照屏蔽：`(0,2)` 的 `xmax=12` 判定为不可见、`(0,3)` 的 `xmin=12` 同样不可见，因此两位读者都停留在旧版 `(0,2)`；同时已中止写入 `(0,4)` 与进行中写入 `(0,5)` 均被过滤，只有创建者 `txn 14`（`cid=1 > cmin=0`）能读到自己的未提交行 `(0,6)`。
+
 ### InnoDB ReadView、逆向 Undo 判定与当前读分叉
 
 InnoDB 的可见性视图 **`ReadView`** 与 `pg_snapshot` 在数学上对称，核心包含四个成员（源码中分别记为 `m_ids`、`m_up_limit_id`、`m_low_limit_id` 与 `m_creator_trx_id`，概念上对应活跃集合、活跃下界、高水位线与创建者自身）[^7]：
@@ -225,6 +288,159 @@ PostgreSQL 的 `SERIALIZABLE` 使用非阻塞谓词锁 `SIReadLock` 捕捉 `rw` 
 SSI 采用保守检测策略，哪怕不存在真写偏差也可能按 `40001` 中止。应用务必为可串行化事务包装外层重试（捕获 `40001` 后 `ROLLBACK` 并从 `BEGIN` 重读重算），同时用 `EXPLAIN` 排查顺序扫描避免触发关系级 `SIReadLock` 风暴[^2][^18][^21]。
 :::
 
+为了在单线程下确定性验证交错调度如何触发危险结构，下面这段零依赖的 `ssi_danger_check.py`（兼容 Python 3.9+）实现了单事务版 `SSISimulator`：严格保留 First-Committer-Wins 冲突检测与 `abort()` 版本/反依赖边清理、`SIReadLock`（`siread`）记录与 `in_rw`/`out_rw` 双向追踪、Ports-Grittner 两条提交序危险结构拦截规则，以及 `try_begin_safe_snapshot()` 的 `READ ONLY DEFERRABLE` 延迟等待；并用四组紧凑场景依次对照写偏差（`SI` vs `SSI`）、Fekete（2004）三事务只读异常（$T_1 \xrightarrow{wr} RO \xrightarrow{rw} T_2 \xrightarrow{rw} T_1$，`SI` vs `SSI`）、安全快照以及无环假阳性中止。保存后运行 `python3 ssi_danger_check.py`：
+
+```python title="ssi_danger_check.py"
+from __future__ import annotations
+
+from collections import defaultdict
+
+class SerializationFailure(Exception):
+    pass
+
+class SSISimulator:
+    def __init__(self, mode: str, initial: dict[int, int]) -> None:
+        self.mode, self.next_xid = mode, 100
+        self.clog, self.snaps, self.kind = {1: "committed"}, {}, {}
+        self.rows = {k: [(1, None, v)] for k, v in initial.items()}
+        self.siread, self.in_rw, self.out_rw = (defaultdict(set) for _ in range(3))
+
+    def _vis(self, t: int, xid: int | None) -> bool:
+        if xid is None or self.clog.get(xid) != "committed":
+            return False
+        xmin, xmax, xip = self.snaps[t]
+        return xid < xmin or (xid < xmax and xid not in xip)
+
+    def begin(self, kind: str = "rw") -> int:
+        xid, self.next_xid = self.next_xid, self.next_xid + 1
+        act = frozenset(k for k, s in self.clog.items() if s == "in_progress")
+        self.snaps[xid] = (min(act, default=xid), xid, act)
+        self.clog[xid], self.kind[xid] = "in_progress", kind
+        return xid
+
+    def try_begin_safe_snapshot(self) -> int | None:
+        busy = any(s == "in_progress" and self.kind[t] == "rw" for t, s in self.clog.items())
+        return None if busy else self.begin("safe")
+
+    def _add_rw(self, r: int, w: int | None) -> None:
+        if self.mode != "SSI" or w not in self.kind or r == w or "safe" in (self.kind[r], self.kind[w]):
+            return
+        if "aborted" in (self.clog[r], self.clog[w]) or self._vis(r, w):
+            return
+        self.out_rw[r].add(w)
+        self.in_rw[w].add(r)
+        if self.clog[r] == "in_progress" and self.clog[w] == "committed" and any(
+            self.clog[x] == "committed" for x in self.out_rw[w]
+        ):
+            self.abort(r)
+            raise SerializationFailure(f"40001: pivot T{w} aborts T{r}")
+
+    def read_key(self, t: int, key: int) -> int:
+        if self.clog[t] == "aborted":
+            raise SerializationFailure(f"40001: T{t} aborted")
+        if self.kind[t] != "safe":
+            self.siread[t].add(key)
+        out = 0
+        for xmin, xmax, val in self.rows[key]:
+            self._add_rw(t, xmin)
+            self._add_rw(t, xmax)
+            if self._vis(t, xmin) and not self._vis(t, xmax):
+                out = val
+        return out
+
+    def write_key(self, t: int, key: int, val: int) -> None:
+        if self.clog[t] == "aborted" or self.kind[t] != "rw":
+            raise SerializationFailure(f"cannot write in T{t}")
+        vs = self.rows[key]
+        for i, (xmin, xmax, old) in enumerate(vs):
+            if xmax and xmax != t and not self._vis(t, xmax):
+                self.abort(t)
+                raise SerializationFailure(f"40001: FCW conflict on key={key}")
+            if self._vis(t, xmin) and not self._vis(t, xmax):
+                vs[i] = (xmin, t, old)
+                break
+        vs.append((t, None, val))
+        for o in self.snaps:
+            if key in self.siread[o]:
+                self._add_rw(o, t)
+
+    def commit(self, t: int) -> None:
+        if self.clog[t] == "aborted":
+            raise SerializationFailure(f"40001: T{t} aborted")
+        if self.mode == "SSI" and self.kind[t] != "safe" and self.in_rw[t] and any(
+            self.clog[x] == "committed" for x in self.out_rw[t]
+        ):
+            msg = f"40001: T{t} in_rw={sorted(self.in_rw[t])} out_rw={sorted(self.out_rw[t])}"
+            self.abort(t)
+            raise SerializationFailure(msg)
+        self.clog[t] = "committed"
+
+    def abort(self, t: int) -> None:
+        self.clog[t] = "aborted"
+        for k, vs in self.rows.items():
+            self.rows[k] = [(xn, None if xm == t else xm, v) for xn, xm, v in vs if xn != t]
+        for x in self.out_rw.pop(t, ()):
+            self.in_rw[x].discard(t)
+        for x in self.in_rw.pop(t, ()):
+            self.out_rw[x].discard(t)
+
+def _try(label: str, fn) -> tuple[str, object]:
+    try:
+        return f"{label}:COMMIT", fn()
+    except SerializationFailure as err:
+        return f"{label}:ABORT({err})", None
+
+if __name__ == "__main__":
+    for mode in ("SI", "SSI"):
+        s = SSISimulator(mode, {1: 1, 2: 1})
+        a, b, ro = s.begin(), s.begin(), s.begin("ro")
+        if all(s.read_key(t, 1) + s.read_key(t, 2) > 1 for t in (a, b, ro)):
+            s.write_key(a, 1, 0)
+            s.write_key(b, 2, 0)
+        out = [_try(k, lambda t=t: s.commit(t))[0] for k, t in (("A", a), ("B", b), ("RO", ro))]
+        p = s.begin("ro")
+        print(f"[WriteSkew:{mode}] final={s.read_key(p, 1) + s.read_key(p, 2)} {out}")
+
+    for tag, mode, defer in (
+        ("[ReadOnly:SI]", "SI", False), ("[ReadOnly:SSI]", "SSI", False), ("[SafeSnap]", "SSI", True)
+    ):
+        s = SSISimulator(mode, {1: 0, 2: 0})
+        t2, t1 = s.begin(), s.begin()
+        s.read_key(t2, 2)
+        s.write_key(t1, 2, 1)
+        s.commit(t1)
+        blocked = defer and s.try_begin_safe_snapshot() is None
+        ro = None if defer else s.begin("ro")
+        s.write_key(t2, 1, 1)
+        s.commit(t2)
+        ro = s.try_begin_safe_snapshot() if defer else ro
+        assert ro is not None
+        res, seen = _try("RO", lambda: (s.read_key(ro, 1), s.read_key(ro, 2), s.commit(ro))[:2])
+        print(f"{tag} deferred={blocked} seen={seen} siread={len(s.siread[ro])} {res}")
+
+    s = SSISimulator("SSI", {1: 1, 2: 1, 3: 1})
+    t1, t2, t3 = s.begin(), s.begin(), s.begin()
+    for t, rk, wk in ((t1, 1, 3), (t2, 2, 1), (t3, None, 2)):
+        if rk:
+            s.read_key(t, rk)
+        s.write_key(t, wk, 0)
+    out = [_try(k, lambda t=t: s.commit(t))[0] for k, t in (("T3", t3), ("T2", t2), ("T1", t1))]
+    print(f"[FalsePos] {out}")
+```
+
+在 Python 3.14.0 与 Python 3.9.6 上实测得到如下输出：
+
+```text
+[WriteSkew:SI] final=0 ['A:COMMIT', 'B:COMMIT', 'RO:COMMIT']
+[WriteSkew:SSI] final=1 ['A:COMMIT', 'B:ABORT(40001: T101 in_rw=[100, 102] out_rw=[100])', 'RO:COMMIT']
+[ReadOnly:SI] deferred=False seen=(0, 1) siread=2 RO:COMMIT
+[ReadOnly:SSI] deferred=False seen=None siread=1 RO:ABORT(40001: pivot T100 aborts T102)
+[SafeSnap] deferred=True seen=(1, 1) siread=0 RO:COMMIT
+[FalsePos] ['T3:COMMIT', 'T2:ABORT(40001: T101 in_rw=[100] out_rw=[102])', 'T1:COMMIT']
+```
+
+输出逐一印证了前文规则：在 `[WriteSkew]` 中，`SI` 放行双写导致 `final=0`，而 `SSI` 在 `B`（`T101`）提交时发现入边 `[100, 102]` 与指向已提交 `A`（`T100`）的出边 `[100]` 后以 `40001` 中止并守住 `final=1`；在 `[ReadOnly]` 中，尽管写事务 `T1`、`T2` 均已顺利提交，`SI` 下纯只读 `RO` 仍读出串行不可能的 `(0, 1)`，而 `SSI` 在 `_add_rw` 命中已提交枢轴 `T100` 时立即中止后手 `T102`；在 `[SafeSnap]` 中，`READ ONLY DEFERRABLE` 延迟至 `T2` 提交后才取得安全快照，从而在 `siread=0` 下无异常读出 `(1, 1)`；而 `[FalsePos]` 则直接复现了无环链条 $T_1 \xrightarrow{rw} T_2 \xrightarrow{rw} T_3$ 因 `T3` 先行提交迫使 `T2` 触发 `40001` 的保守假阳性。
+
 ## 实验：保留快照回收与 SSI 写偏差验证
 
 ### 实验一：PostgreSQL 快照保留与 VACUUM (VERBOSE)
@@ -296,445 +512,6 @@ INSERT INTO roster VALUES (1, true), (2, true);
 | 7 | | `\echo :SQLSTATE :LAST_ERROR_SQLSTATE` |
 
 在 PostgreSQL 18.6 实测中，第一轮双方步骤 2 均读到 `2`，随后 `A` 提交而 `B` 报错 `40001`（步骤 7 的 `psql` 变量 `:SQLSTATE` 与 `:LAST_ERROR_SQLSTATE` 在出错后立即打印即为 `40001 40001`[^24]），库内最终在线人数为 `1`。事务外重置 `UPDATE roster SET online = true;` 后将 `SERIALIZABLE` 换为 `REPEATABLE READ` 原样重跑：双方改写不同主键均顺利提交，最终 `SELECT count(*) FROM roster WHERE online;` 得 `0`。实验结束后退出会话并销毁测试库。
-
-### 实验三：Python MVCC 可见性与 SSI 反依赖模拟器
-
-由于并发异常的核心在于交错时序与 `pg_snapshot` 区间不等式判定，下面沿用零依赖 Python 编写单线程模拟器，以确定性分步交替精确复现事务交错（省略 PostgreSQL 的子事务与 MultiXact）。其中第一部分用 6 个版本条目覆盖五类可见性边界（`xmin < snap.xmin` 已覆盖旧版、`xmax` 落入 `xip` 后提交、`xmin` 落入 `xip` 后提交、已中止与进行中写入，以及本事务不同 `cid` 写入）；第二部分对照 `SI` 与 `SSI` 在四类场景下的表现：双写偏差、Fekete（2004）三事务只读异常（$T_1 \xrightarrow{wr} RO \xrightarrow{rw} T_2 \xrightarrow{rw} T_1$）、`READ ONLY DEFERRABLE` 安全快照，以及无环假阳性中止。
-
-```python title="mvcc_ssi_sim.py"
-from __future__ import annotations
-
-from dataclasses import dataclass, field
-
-
-@dataclass(frozen=True)
-class Snapshot:
-    xmin: int
-    xmax: int
-    xip: frozenset[int] = field(default_factory=frozenset)
-
-    def xid_visible(self, xid: int, clog: dict[int, str]) -> bool:
-        if clog.get(xid) != "committed":
-            return False
-        if xid < self.xmin:
-            return True
-        if xid >= self.xmax:
-            return False
-        return xid not in self.xip
-
-
-@dataclass
-class TupleVersion:
-    ctid: str
-    xmin: int
-    xmax: int | None
-    payload: str
-    cmin: int = 0
-    cmax: int = 0
-
-
-def is_tuple_visible(
-    tup: TupleVersion,
-    snap: Snapshot,
-    current_xid: int,
-    current_cid: int,
-    clog: dict[int, str],
-) -> bool:
-    if tup.xmin == current_xid:
-        if tup.cmin >= current_cid:
-            return False
-    elif not snap.xid_visible(tup.xmin, clog):
-        return False
-
-    if tup.xmax is None:
-        return True
-    if tup.xmax == current_xid:
-        return tup.cmax >= current_cid
-    return not snap.xid_visible(tup.xmax, clog)
-
-
-def demo_mvcc_visibility() -> None:
-    clog = {
-        9: "committed",
-        10: "committed",
-        11: "aborted",
-        12: "committed",  # Committed after snap_r was taken.
-        13: "in_progress",
-        14: "in_progress",
-    }
-    snap_r = Snapshot(xmin=11, xmax=15, xip=frozenset({12, 13, 14}))
-    versions = [
-        TupleVersion("(0,1)", xmin=9, xmax=10, payload="order#42: created"),
-        TupleVersion("(0,2)", xmin=10, xmax=12, payload="order#42: pending"),
-        TupleVersion("(0,3)", xmin=12, xmax=None, payload="order#42: paid"),
-        TupleVersion("(0,4)", xmin=11, xmax=None, payload="order#43: aborted-insert"),
-        TupleVersion("(0,5)", xmin=13, xmax=None, payload="order#44: uncommitted-insert"),
-        TupleVersion(
-            "(0,6)", xmin=14, xmax=None, payload="order#45: own-write-c0", cmin=0
-        ),
-    ]
-
-    seen_14 = [
-        (v.ctid, v.payload)
-        for v in versions
-        if is_tuple_visible(v, snap_r, current_xid=14, current_cid=1, clog=clog)
-    ]
-    seen_15 = [
-        (v.ctid, v.payload)
-        for v in versions
-        if is_tuple_visible(v, snap_r, current_xid=15, current_cid=0, clog=clog)
-    ]
-    assert seen_14 == [
-        ("(0,2)", "order#42: pending"),
-        ("(0,6)", "order#45: own-write-c0"),
-    ]
-    assert seen_15 == [("(0,2)", "order#42: pending")]
-
-    print("[1] MVCC Tuple Visibility (snap=(xmin=11, xmax=15, xip={12,13,14}))")
-    print(f"  txn 14 (cid=1): {seen_14}")
-    print(f"  txn 15 (cid=0): {seen_15}")
-
-
-class SerializationFailure(Exception):
-    pass
-
-
-@dataclass
-class SSITxn:
-    xid: int
-    snap: Snapshot
-    read_only: bool = False
-    safe_snapshot: bool = False
-    siread_keys: set[int] = field(default_factory=set)
-    writes: set[int] = field(default_factory=set)
-    in_rw: set[int] = field(default_factory=set)   # other --rw--> self
-    out_rw: set[int] = field(default_factory=set)  # self --rw--> other
-    committed: bool = False
-    aborted: bool = False
-
-
-class SSISimulator:
-    def __init__(self, mode: str, initial_rows: dict[int, int]) -> None:
-        self.mode = mode  # "SI" | "SSI"
-        self.next_xid = 100
-        self.clog: dict[int, str] = {1: "committed"}
-        self.rows: dict[int, list[tuple[int, int | None, int]]] = {
-            key: [(1, None, val)] for key, val in initial_rows.items()
-        }
-        # Retain finished txns until overlapping txns exit (SxactGlobalXmin).
-        self.txns: dict[int, SSITxn] = {}
-
-    def _active_xids(self) -> frozenset[int]:
-        return frozenset(
-            t.xid for t in self.txns.values() if not t.committed and not t.aborted
-        )
-
-    def begin(self, read_only: bool = False, safe_snapshot: bool = False) -> SSITxn:
-        xid = self.next_xid
-        self.next_xid += 1
-        active = self._active_xids()
-        xmin = min(active) if active else xid
-        txn = SSITxn(
-            xid=xid,
-            snap=Snapshot(xmin=xmin, xmax=xid, xip=active),
-            read_only=read_only,
-            safe_snapshot=safe_snapshot,
-        )
-        self.txns[xid] = txn
-        self.clog[xid] = "in_progress"
-        return txn
-
-    def try_begin_safe_snapshot(self) -> SSITxn | None:
-        # Defer while concurrent read-write txns remain active (GetSafeSnapshot).
-        has_active_rw = any(
-            not t.committed and not t.aborted and not t.read_only
-            for t in self.txns.values()
-        )
-        if has_active_rw:
-            return None
-        return self.begin(read_only=True, safe_snapshot=True)
-
-    def _add_rw_edge(self, reader: SSITxn, writer: SSITxn) -> None:
-        if self.mode != "SSI" or reader.xid == writer.xid:
-            return
-        if reader.safe_snapshot or writer.safe_snapshot:
-            return
-        if reader.aborted or writer.aborted:
-            return
-        if writer.xid not in reader.out_rw:
-            reader.out_rw.add(writer.xid)
-            writer.in_rw.add(reader.xid)
-
-        # Ports & Grittner (2012): abort reader when writer is a committed pivot
-        # that already has an out_rw edge to a committed transaction.
-        if (
-            not reader.committed
-            and writer.committed
-            and any(self.txns[t].committed for t in writer.out_rw)
-        ):
-            self.abort(reader)
-            raise SerializationFailure(
-                f"40001: committed pivot T{writer.xid} aborts T{reader.xid}"
-            )
-
-    def _record_invisible_writer(self, reader: SSITxn, xid: int | None) -> None:
-        if xid is None or xid == reader.xid:
-            return
-        if not reader.snap.xid_visible(xid, self.clog):
-            writer = self.txns.get(xid)
-            if writer is not None and not writer.aborted:
-                self._add_rw_edge(reader, writer)
-
-    def read_key(self, txn: SSITxn, key: int) -> int:
-        if txn.aborted:
-            raise SerializationFailure(f"40001: T{txn.xid} already aborted")
-        if not txn.safe_snapshot:
-            txn.siread_keys.add(key)
-
-        visible_val: int | None = None
-        for xmin, xmax, val in self.rows[key]:
-            self._record_invisible_writer(txn, xmin)
-            self._record_invisible_writer(txn, xmax)
-            v = TupleVersion(f"(0,{key})", xmin, xmax, str(val))
-            if is_tuple_visible(v, txn.snap, txn.xid, 0, self.clog):
-                visible_val = val
-
-        assert visible_val is not None
-        return visible_val
-
-    def write_key(self, txn: SSITxn, key: int, new_val: int) -> None:
-        if txn.aborted or txn.read_only:
-            raise SerializationFailure(f"cannot write in T{txn.xid}")
-        versions = self.rows[key]
-        for _, xmax, _ in versions:
-            if xmax is not None and xmax != txn.xid:
-                in_prog = self.clog.get(xmax) == "in_progress"
-                if in_prog or not txn.snap.xid_visible(xmax, self.clog):
-                    self.abort(txn)
-                    raise SerializationFailure(
-                        f"40001: First-Committer-Wins conflict on key={key}"
-                    )
-
-        for i, (xmin, xmax, val) in enumerate(versions):
-            v = TupleVersion(f"(0,{key})", xmin, xmax, str(val))
-            if is_tuple_visible(v, txn.snap, txn.xid, 0, self.clog):
-                versions[i] = (xmin, txn.xid, val)
-                break
-        versions.append((txn.xid, None, new_val))
-        txn.writes.add(key)
-
-        for other in list(self.txns.values()):
-            if other.xid == txn.xid or other.aborted or other.safe_snapshot:
-                continue
-            if key in other.siread_keys and not other.snap.xid_visible(
-                txn.xid, self.clog
-            ):
-                self._add_rw_edge(other, txn)
-
-    def _has_dangerous_structure(self, txn: SSITxn) -> bool:
-        if not txn.in_rw or not txn.out_rw:
-            return False
-        # Commit-order check (Ports & Grittner 2012): out_rw target committed.
-        return any(self.txns[target].committed for target in txn.out_rw)
-
-    def commit(self, txn: SSITxn) -> None:
-        if txn.aborted:
-            raise SerializationFailure(f"40001: T{txn.xid} already aborted")
-        if (
-            self.mode == "SSI"
-            and not txn.safe_snapshot
-            and self._has_dangerous_structure(txn)
-        ):
-            in_edges = sorted(txn.in_rw)
-            out_edges = sorted(txn.out_rw)
-            self.abort(txn)
-            raise SerializationFailure(
-                f"40001: dangerous structure on T{txn.xid} "
-                f"(in_rw={in_edges}, out_rw={out_edges})"
-            )
-        txn.committed = True
-        self.clog[txn.xid] = "committed"
-
-    def abort(self, txn: SSITxn) -> None:
-        if txn.aborted:
-            return
-        txn.aborted = True
-        self.clog[txn.xid] = "aborted"
-        for key in txn.writes:
-            self.rows[key] = [
-                (xmin, None if xmax == txn.xid else xmax, val)
-                for xmin, xmax, val in self.rows[key]
-                if xmin != txn.xid
-            ]
-        for target in list(txn.out_rw):
-            self.txns[target].in_rw.discard(txn.xid)
-        for source in list(txn.in_rw):
-            self.txns[source].out_rw.discard(txn.xid)
-        txn.out_rw.clear()
-        txn.in_rw.clear()
-
-
-def _commit_outcome(sim: SSISimulator, label: str, txn: SSITxn) -> str:
-    try:
-        sim.commit(txn)
-        return f"{label}:COMMIT"
-    except SerializationFailure as err:
-        return f"{label}:ABORT({err})"
-
-
-def run_write_skew(mode: str) -> None:
-    sim = SSISimulator(mode=mode, initial_rows={1: 1, 2: 1})
-    a, b, ro = sim.begin(), sim.begin(), sim.begin(read_only=True)
-    a_cnt = sim.read_key(a, 1) + sim.read_key(a, 2)
-    b_cnt = sim.read_key(b, 1) + sim.read_key(b, 2)
-    ro_cnt = sim.read_key(ro, 1) + sim.read_key(ro, 2)
-
-    if a_cnt > 1:
-        sim.write_key(a, 1, 0)
-    if b_cnt > 1:
-        sim.write_key(b, 2, 0)
-
-    outcomes = [
-        _commit_outcome(sim, "A", a),
-        _commit_outcome(sim, "B", b),
-        _commit_outcome(sim, "RO", ro),
-    ]
-    post = sim.begin(read_only=True)
-    final_online = sim.read_key(post, 1) + sim.read_key(post, 2)
-    sim.commit(post)
-
-    if mode == "SI":
-        assert outcomes == ["A:COMMIT", "B:COMMIT", "RO:COMMIT"] and final_online == 0
-    else:
-        assert outcomes[0] == "A:COMMIT" and outcomes[1].startswith("B:ABORT(40001")
-        assert outcomes[2] == "RO:COMMIT" and final_online == 1
-        assert not b.in_rw and not b.out_rw
-    print(f"[2a] Write Skew under {mode}")
-    print(f"  counts=(A:{a_cnt}, B:{b_cnt}, RO:{ro_cnt}), final={final_online}")
-    print(f"  outcomes={outcomes}")
-
-
-def run_read_only_anomaly(mode: str) -> None:
-    # Fekete (2004): T1 --wr--> RO --rw--> T2 --rw--> T1 on keys {1: X, 2: Y}.
-    sim = SSISimulator(mode=mode, initial_rows={1: 0, 2: 0})
-    t2, t1 = sim.begin(), sim.begin()
-    _ = sim.read_key(t2, 2)
-    sim.write_key(t1, 2, 1)
-    t1_out = _commit_outcome(sim, "T1", t1)
-
-    ro = sim.begin(read_only=True)
-    sim.write_key(t2, 1, 1)
-    t2_out = _commit_outcome(sim, "T2", t2)
-
-    ro_vals: tuple[int, int] | None = None
-    try:
-        y_ro = sim.read_key(ro, 2)
-        x_ro = sim.read_key(ro, 1)
-        ro_vals = (x_ro, y_ro)
-        ro_out = _commit_outcome(sim, "RO", ro)
-    except SerializationFailure as err:
-        ro_out = f"RO:ABORT({err})"
-
-    if mode == "SI":
-        assert ro_vals == (0, 1) and ro_out == "RO:COMMIT"
-    else:
-        assert t1_out == "T1:COMMIT" and t2_out == "T2:COMMIT"
-        assert ro_out.startswith("RO:ABORT(40001") and ro.aborted
-    print(f"[2b] Fekete Read-Only Anomaly under {mode}")
-    print(f"  outcomes={[t1_out, t2_out, ro_out]}, ro_seen={ro_vals}")
-
-
-def run_safe_deferrable_snapshot() -> None:
-    sim = SSISimulator(mode="SSI", initial_rows={1: 0, 2: 0})
-    t2, t1 = sim.begin(), sim.begin()
-    _ = sim.read_key(t2, 2)
-    sim.write_key(t1, 2, 1)
-    sim.commit(t1)
-
-    assert sim.try_begin_safe_snapshot() is None
-
-    sim.write_key(t2, 1, 1)
-    sim.commit(t2)
-
-    ro_safe = sim.try_begin_safe_snapshot()
-    assert ro_safe is not None and ro_safe.safe_snapshot
-    vals = (sim.read_key(ro_safe, 1), sim.read_key(ro_safe, 2))
-    ro_out = _commit_outcome(sim, "RO_DEF", ro_safe)
-    assert vals == (1, 1) and not ro_safe.siread_keys and ro_out == "RO_DEF:COMMIT"
-    print("[2c] Safe Snapshot (SERIALIZABLE READ ONLY DEFERRABLE)")
-    print(f"  deferred=True, ro_seen={vals}, siread=0, outcome={ro_out}")
-
-
-def run_false_positive() -> None:
-    # Acyclic chain T1 --rw--> T2 --rw--> T3 aborts T2 when T3 commits first.
-    sim = SSISimulator(mode="SSI", initial_rows={1: 1, 2: 1, 3: 1})
-    t1, t2, t3 = sim.begin(), sim.begin(), sim.begin()
-    _ = sim.read_key(t1, 1)
-    sim.write_key(t1, 3, 0)
-    _ = sim.read_key(t2, 2)
-    sim.write_key(t2, 1, 0)
-    sim.write_key(t3, 2, 0)
-
-    outcomes = [
-        _commit_outcome(sim, "T3", t3),
-        _commit_outcome(sim, "T2", t2),
-        _commit_outcome(sim, "T1", t1),
-    ]
-    assert outcomes[0] == "T3:COMMIT"
-    assert outcomes[1].startswith("T2:ABORT(40001")
-    assert outcomes[2] == "T1:COMMIT"
-    print("[2d] SSI False Positive (acyclic T1 --rw--> T2 --rw--> T3)")
-    print(f"  outcomes={outcomes}")
-
-
-def verify_fcw_abort_cleanup() -> None:
-    sim = SSISimulator(mode="SSI", initial_rows={1: 1})
-    t1, t2 = sim.begin(), sim.begin()
-    _ = sim.read_key(t2, 1)
-    sim.write_key(t1, 1, 0)
-    sim.commit(t1)
-    try:
-        sim.write_key(t2, 1, 0)
-    except SerializationFailure:
-        assert t2.aborted and not t2.in_rw and not t2.out_rw
-    else:
-        raise AssertionError("expected FCW SerializationFailure")
-
-
-if __name__ == "__main__":
-    demo_mvcc_visibility()
-    run_write_skew("SI")
-    run_write_skew("SSI")
-    run_read_only_anomaly("SI")
-    run_read_only_anomaly("SSI")
-    run_safe_deferrable_snapshot()
-    run_false_positive()
-    verify_fcw_abort_cleanup()
-```
-
-下面的运行结果展示了五类元组可见性边界，以及四组并发调度在 `SI` 与 `SSI` 下的对照输出：
-
-```text
-[1] MVCC Tuple Visibility (snap=(xmin=11, xmax=15, xip={12,13,14}))
-  txn 14 (cid=1): [('(0,2)', 'order#42: pending'), ('(0,6)', 'order#45: own-write-c0')]
-  txn 15 (cid=0): [('(0,2)', 'order#42: pending')]
-[2a] Write Skew under SI
-  counts=(A:2, B:2, RO:2), final=0
-  outcomes=['A:COMMIT', 'B:COMMIT', 'RO:COMMIT']
-[2a] Write Skew under SSI
-  counts=(A:2, B:2, RO:2), final=1
-  outcomes=['A:COMMIT', 'B:ABORT(40001: dangerous structure on T101 (in_rw=[100, 102], out_rw=[100]))', 'RO:COMMIT']
-[2b] Fekete Read-Only Anomaly under SI
-  outcomes=['T1:COMMIT', 'T2:COMMIT', 'RO:COMMIT'], ro_seen=(0, 1)
-[2b] Fekete Read-Only Anomaly under SSI
-  outcomes=['T1:COMMIT', 'T2:COMMIT', 'RO:ABORT(40001: committed pivot T100 aborts T102)'], ro_seen=None
-[2c] Safe Snapshot (SERIALIZABLE READ ONLY DEFERRABLE)
-  deferred=True, ro_seen=(1, 1), siread=0, outcome=RO_DEF:COMMIT
-[2d] SSI False Positive (acyclic T1 --rw--> T2 --rw--> T3)
-  outcomes=['T3:COMMIT', 'T2:ABORT(40001: dangerous structure on T101 (in_rw=[100], out_rw=[102]))', 'T1:COMMIT']
-```
-
-在可见性部分，尽管事务 `12` 已在 `CLOG` 标为提交，但因落在 `xip` 内而被快照屏蔽，读者仍停留在 `(0,2)`；同时仅创建者 `txn 14`（`cid=1 > cmin=0`）能看到自己的未提交行 `(0,6)`。在 SSI 四组调度中：`[2a]` `SI` 放行双写导致 `0` 人在线，`SSI` 中止 `B` 守住 `1` 人；`[2b]` 尽管更新事务 `T1`、`T2` 均已顺利提交，`SI` 下纯只读 `RO` 仍读出串行不可能的 `(0, 1)`，而 `SSI` 在 `_add_rw_edge` 命中已提交枢轴 `T100` 后立即中止 `RO`；`[2c]` `DEFERRABLE` 等待 `T2` 结束后获得零谓词锁的安全快照并看见一致结果 `(1, 1)`；`[2d]` 则直接复现了无环链条下 `T3` 先提交迫使 `T2` 触发 `40001` 的保守假阳性。
 
 ## 总结
 

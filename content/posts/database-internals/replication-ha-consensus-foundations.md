@@ -2,7 +2,7 @@
 title: "数据库内核（九）：复制延迟、高可用切换与共识"
 description: "从备库暂时读不到新订单出发，解释复制进度、会话一致性、高可用切换和 Raft 选举。"
 publishDate: "2027-01-15T12:00:00+08:00"
-tags: ["database", "rust"]
+tags: ["database", "go"]
 ---
 
 用户刚下单，主库答复提交成功；订单列表页转向只读备库查询，却一时读不到这笔订单。值班同事说「备库已经收到这段日志」，用户却坚持「我确实没看见」。两人说得都对：传输、刷盘与应用处于同一条复制链路的不同位置。
@@ -291,7 +291,7 @@ flowchart LR
 
 ## 实验：PG 回放暂停与 Raft 围栏模拟
 
-本节通过两组对照实验验证上述结论：第一组直接控制 PostgreSQL 18 物理备库的回放指针，区分 `flush_lsn` 与 `replay_lsn`，并完成时间线分叉 `pg_rewind` 验证；第二组运行单文件 Rust 状态机模拟器，复现 Raft Figure 8 旧任期不可直接提交规则、RPC 遇高任期 `step_down`、控制面换主后的数据面围栏窗口与旧主拦截。
+本节通过两组对照实验验证上述结论：第一组直接控制 PostgreSQL 18 物理备库的回放指针，区分 `flush_lsn` 与 `replay_lsn`，并完成时间线分叉 `pg_rewind` 验证；第二组运行单文件 Go 状态机模拟器，复现 Raft Figure 8 旧任期不可直接提交规则、RPC 遇高任期 `stepDown()` 退位、控制面换主后的数据面围栏窗口与旧主拦截。
 
 ### 实验一：PostgreSQL 18 物理备库暂停回放与时间线练习
 
@@ -382,187 +382,237 @@ run_pg18_repl_lab
 
 在 PostgreSQL 18.6 的一次实测中，前两阶段使用默认的 `synchronous_commit = on` 和空同步列表，`sync_state` 显示 `async`。插入订单 `42` 后，主库刷盘位置与备库接收位置都到达目标 LSN；备库处于 `paused` 态时 `replay_lsn` 仍小于目标，查询订单 `42` 的计数为 `0`，调用 `pg_wal_replay_resume()` 追平后计数变为 `1`（注意主库视图更新可能略滞后于直接在备库调用查询函数）[^admin]。第三阶段晋升备库 `s` 并写入 `99` 后，旧主 `p` 上的分叉写入 `999` 在执行 `pg_rewind -R`（依赖提前保留至共同检查点之后的 WAL 段与 `data_checksums` / `wal_log_hints=on`）并重新启动为备库后被增量回滚覆盖，最终验收查询呈现 `new_ok=1`、`diverged=0`[^rewind]。
 
-### 实验二：Rust Raft 共识、Figure 8 规则与存储围栏模拟
+### 实验二：Go Raft 共识、Figure 8 规则与存储围栏模拟
 
-实验一运行的是真实 PostgreSQL 进程，只涉及流式 WAL 复制而非协议内部选主；要精确验证 Raft Figure 8 提交限制、任期回退和围栏屏障窗口，本实验改用单文件 Rust 实现确定性状态机模拟（线上基础设施如 Go 实现的 etcd 与 Rust/Go 实现的 TiKV、CockroachDB 同样依赖严格的状态转移模型）。之所以选用 Rust，是因为代数枚举 `enum Role` 与 `enum Msg` 强制 `RaftNode::step()` 在模式匹配中穷尽处理 `RvReq`、`RvResp`、`AeReq` 与 `AeResp`——任何响应携带更高 `term` 都会确定地触发 `step_down`，且 `AeResp` 分支显式强制核对 `self.log[i - 1].term == self.term` 才推进 `commit_idx`；同时确定性的同步消息派发 `deliver()` 把并发网络抽象为可重复复现的步骤序列，从而在 Part 2 清晰解剖「新主 `N2` 已在 Raft 控制面当选并提交 `noop:fence=2`，但尚未把 `epoch=2` 写入 `StorageNode` 数据面」这段真实存在的围栏屏障窗口。
+实验一运行的是真实 PostgreSQL 进程，只涉及流式 WAL 复制而非协议内部选主；要精确验证 Raft Figure 8 提交限制、任期回退与围栏屏障窗口，本实验改用单文件零依赖的 Go 实现确定性状态机模拟。分布式共识与高可用控制面（如 Go 实现的 `etcd/raft` 与 CockroachDB，以及 Patroni 依赖的 etcd 协调层）天然围绕「节点状态、有序日志切片与清晰的 RPC 边界」建模：Go 用结构体方法 `requestVote()` / `appendEntries()` 与 `map[int]bool` 计票表直接表达协议语义，无需为可变切片互借或位掩码计票引入额外生命周期与位运算噪音；同时在无定时器与 goroutine 竞态的同步调度下，`elect()` 与 `syncLog()` 每次运行都确定复现一致的日志截断与围栏交错顺序。
 
-将下方源码保存为 `raft_fencing_sim.rs`，用 `rustc --edition 2021 -O -D warnings raft_fencing_sim.rs -o raft_fencing_sim && ./raft_fencing_sim` 编译运行：
+模拟代码在日志索引 `0` 放入哨兵条目（`term = 0`）简化前驱检查，在 `syncLog()` 中按 `matchIdx` 排序中位数并核对 `l.log[q].term == l.term` 落实 Figure 8 规则，并在 `requestVote()`、`appendEntries()` 及两处 RPC 响应检查中统一调用 `stepDown()` 守住更高任期退位不变量，从而在 Part 2 清晰解剖「新主 `N2` 已在 Raft 控制面当选并提交 `noop:fence=2`，但尚未把 `epoch=2` 写入 `StorageNode` 数据面」这段真实存在的围栏屏障窗口。
 
-```rust title="raft_fencing_sim.rs"
-use std::collections::BTreeMap;
+将下方源码保存为 `raft_fencing_sim.go`，在安装 Go（本篇验证使用 Go 1.25.4，仅依赖标准库）的环境中运行 `go run raft_fencing_sim.go`：
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Role { Follower, Candidate, Leader }
-#[derive(Clone, PartialEq, Eq)]
-struct Entry { term: u64, cmd: &'static str }
-struct RvReq { term: u64, cand: usize, lt: u64, li: usize }
-struct RvResp { term: u64, granted: bool }
-struct AeReq { term: u64, p_idx: usize, p_term: u64, entries: Vec<Entry>, commit: usize }
-struct AeResp { from: usize, term: u64, match_idx: usize, ok: bool }
-enum Msg { RvReq(RvReq), RvResp(RvResp), AeReq(AeReq), AeResp(AeResp) }
+```go title="raft_fencing_sim.go"
+package main
 
-struct StorageNode { epoch: u64, kv: BTreeMap<&'static str, &'static str> }
-impl StorageNode {
-    fn write(&mut self, epoch: u64, k: &'static str, v: &'static str) -> (bool, String) {
-        if epoch < self.epoch {
-            return (false, format!("REJECTED stale epoch={epoch} < {}", self.epoch));
-        }
-        (self.epoch, _) = (epoch, self.kv.insert(k, v));
-        (true, format!("ACCEPTED epoch={epoch} {k}={v}"))
-    }
+import (
+	"fmt"
+	"slices"
+)
+
+const (
+	Follower  = "Follower"
+	Candidate = "Candidate"
+	Leader    = "Leader"
+)
+
+type Entry struct {
+	term int
+	cmd  string
 }
 
-struct RaftNode {
-    id: usize, role: Role, term: u64, voted_for: Option<usize>,
-    log: Vec<Entry>, commit_idx: usize, votes: u32, match_idx: Vec<usize>,
-}
-impl RaftNode {
-    fn new(id: usize, n: usize) -> Self { Self {
-        id, role: Role::Follower, term: 0, voted_for: None,
-        log: Vec::new(), commit_idx: 0, votes: 0, match_idx: vec![0; n],
-    } }
-    fn last(&self) -> (u64, usize) {
-        self.log.last().map_or((0, 0), |e| (e.term, self.log.len()))
-    }
-    fn step_down(&mut self, t: u64) {
-        if t > self.term {
-            (self.term, self.role) = (t, Role::Follower);
-            (self.voted_for, self.votes) = (None, 0);
-        }
-    }
-    fn ae(&self, to: usize, match_idx: usize, ok: bool) -> Option<(usize, Msg)> {
-        Some((to, Msg::AeResp(AeResp { from: self.id, term: self.term, match_idx, ok })))
-    }
-    fn step(&mut self, from: usize, msg: Msg, n: usize) -> Option<(usize, Msg)> {
-        match msg {
-            Msg::RvReq(r) => {
-                self.step_down(r.term);
-                let ok = r.term == self.term && (r.lt, r.li) >= self.last()
-                    && self.voted_for.map_or(true, |v| v == r.cand);
-                if ok { self.voted_for = Some(r.cand); }
-                Some((from, Msg::RvResp(RvResp { term: self.term, granted: ok })))
-            }
-            Msg::RvResp(r) => {
-                if r.term > self.term { self.step_down(r.term); return None; }
-                if self.role == Role::Candidate && r.term == self.term && r.granted {
-                    self.votes |= 1 << from;
-                    if self.votes.count_ones() as usize > n / 2 {
-                        (self.role, self.match_idx) = (Role::Leader, vec![0; n]);
-                        self.match_idx[self.id] = self.log.len();
-                    }
-                }
-                None
-            }
-            Msg::AeReq(r) => {
-                if r.term < self.term { return self.ae(from, 0, false); }
-                if r.term > self.term { self.step_down(r.term); }
-                else if self.role == Role::Candidate { self.role = Role::Follower; }
-                let l = &mut self.log;
-                if r.p_idx > l.len() || (r.p_idx > 0 && l[r.p_idx - 1].term != r.p_term) {
-                    return self.ae(from, 0, false);
-                }
-                let matched = r.p_idx + r.entries.len();
-                for (i, e) in (r.p_idx..).zip(r.entries) {
-                    if l.get(i).is_some_and(|x| x.term != e.term) { l.truncate(i); }
-                    if i == l.len() { l.push(e); }
-                }
-                if r.commit > self.commit_idx { self.commit_idx = r.commit.min(matched); }
-                self.ae(from, matched, true)
-            }
-            Msg::AeResp(r) => {
-                if r.term > self.term { self.step_down(r.term); return None; }
-                if self.role == Role::Leader && r.term == self.term && r.ok {
-                    self.match_idx[r.from] = self.match_idx[r.from].max(r.match_idx);
-                    for i in (self.commit_idx + 1)..=self.log.len() {
-                        // Raft Figure 8: only directly commit current-term entries.
-                        if self.log[i - 1].term == self.term
-                            && self.match_idx.iter().filter(|&&m| m >= i).count() > n / 2
-                        { self.commit_idx = i; }
-                    }
-                }
-                None
-            }
-        }
-    }
+func (e Entry) String() string { return e.cmd }
+
+type StorageNode struct {
+	epoch int
+	kv    map[string]string
 }
 
-fn deliver(nodes: &mut [RaftNode], from: usize, to: usize, msg: Msg) {
-    let n = nodes.len();
-    if let Some((dst, r)) = nodes[to].step(from, msg, n) { nodes[dst].step(to, r, n); }
-}
-fn elect(nodes: &mut [RaftNode], cand: usize, peers: &[usize]) -> bool {
-    let (term, (lt, li)) = (nodes[cand].term + 1, nodes[cand].last());
-    let c = &mut nodes[cand];
-    (c.term, c.role, c.voted_for, c.votes) = (term, Role::Candidate, Some(cand), 1 << cand);
-    for &p in peers {
-        if p != cand { deliver(nodes, cand, p, Msg::RvReq(RvReq { term, cand, lt, li })); }
-    }
-    if nodes[cand].role != Role::Leader && nodes[cand].term == term {
-        nodes[cand].role = Role::Follower;
-    }
-    nodes[cand].role == Role::Leader
-}
-fn sync(nodes: &mut [RaftNode], ldr: usize, peers: &[usize], cmd: Option<&'static str>) {
-    if let Some(c) = cmd {
-        let term = nodes[ldr].term;
-        nodes[ldr].log.push(Entry { term, cmd: c });
-        nodes[ldr].match_idx[ldr] = nodes[ldr].log.len();
-    }
-    for &peer in peers {
-        let mut p_idx = nodes[ldr].log.len();
-        while peer != ldr && nodes[ldr].role == Role::Leader
-            && nodes[ldr].match_idx[peer] < nodes[ldr].log.len()
-        {
-            let p_term = p_idx.checked_sub(1).map_or(0, |i| nodes[ldr].log[i].term);
-            let req = AeReq { term: nodes[ldr].term, p_idx, p_term,
-                entries: nodes[ldr].log[p_idx..].to_vec(), commit: nodes[ldr].commit_idx };
-            deliver(nodes, ldr, peer, Msg::AeReq(req));
-            if p_idx == 0 { break; }
-            p_idx -= 1;
-        }
-    }
+func (s *StorageNode) write(epoch int, k, v string) (bool, string) {
+	if epoch < s.epoch {
+		return false, fmt.Sprintf("REJECTED stale epoch=%d < %d", epoch, s.epoch)
+	}
+	s.epoch, s.kv[k] = epoch, v
+	return true, fmt.Sprintf("ACCEPTED epoch=%d %s=%s", epoch, k, v)
 }
 
-fn main() {
-    // Part 1: Raft Figure 8 — old-term majority cannot commit directly.
-    let mut f8: Vec<_> = (0..5).map(|i| RaftNode::new(i, 5)).collect();
-    assert!(elect(&mut f8, 0, &[0, 1, 2])); f8[0].role = Role::Follower;
-    assert!(elect(&mut f8, 0, &[0, 1, 2])); // Term 2: S1 replicates old:t2 to S2.
-    sync(&mut f8, 0, &[1], Some("old:t2")); f8[0].role = Role::Follower;
-    while !elect(&mut f8, 4, &[2, 3, 4]) {} // S5 advances to term 3, appends rival:t3.
-    sync(&mut f8, 4, &[], Some("rival:t3")); f8[4].role = Role::Follower;
-    while !elect(&mut f8, 0, &[0, 1, 2, 3]) {} // S1 wins term 4 on {S1..S4}.
-    sync(&mut f8, 0, &[1, 2], None); // old:t2 on {S1, S2, S3} (3/5) cannot commit.
-    assert_eq!(f8[0].commit_idx, 0);
-    println!("fig8_old_term_majority: term={} commit_idx={}", f8[0].term, f8[0].commit_idx);
-    sync(&mut f8, 0, &[1, 2], Some("noop:t4")); // Current term commits both (idx=1, 2).
-    assert_eq!(f8[0].commit_idx, 2);
-    assert!(!elect(&mut f8, 4, &[1, 2, 3, 4]) && !elect(&mut f8, 4, &[1, 2, 3, 4]));
-    println!("fig8_cur_term_commit:   term={} commit_idx={} s5_t5_ok=false",
-        f8[0].term, f8[0].commit_idx);
-    // Part 2: Partition, fencing barrier window, and RPC step_down.
-    let mut c: Vec<_> = (0..3).map(|i| RaftNode::new(i, 3)).collect();
-    let mut st = StorageNode { epoch: 0, kv: BTreeMap::new() };
-    assert!(elect(&mut c, 0, &[0, 1, 2])); sync(&mut c, 0, &[1, 2], Some("order:42=paid"));
-    println!("phase1_normal: {}", st.write(c[0].term, "order:42", "paid").1);
-    sync(&mut c, 0, &[], Some("order:43=stale")); // Minority {N1} stays uncommitted.
-    assert!(c[0].commit_idx == 1 && elect(&mut c, 1, &[1, 2])); // N2 wins term 2.
-    sync(&mut c, 1, &[2], Some("noop:fence=2"));
-    // Window before N2 installs _fence(epoch=2): zombie N1 (epoch=1) slips through.
-    let (pre, m2) = st.write(c[0].term, "order:43", "zombie_pre"); assert!(pre);
-    println!("phase2_pre_fence_window: {m2}");
-    let (fen, m3) = st.write(c[1].term, "_fence", "N2"); assert!(fen);
-    println!("phase3_install_fence:    {m3}");
-    let (post, m4) = st.write(c[0].term, "order:43", "zombie_post");
-    assert!(!post && st.kv.get("order:43") == Some(&"zombie_pre"));
-    sync(&mut c, 1, &[2], Some("order:44=shipped"));
-    println!("phase4_post_fence: {m4} | {}", st.write(c[1].term, "order:44", "shipped").1);
-    // Partition heals: N1's stale AeReq gets AeResp(term=2) -> step_down, then catches up.
-    sync(&mut c, 0, &[1], None); assert_eq!((c[0].role, c[0].term), (Role::Follower, 2));
-    sync(&mut c, 1, &[0], None);
-    let cmds: Vec<_> = c[0].log.iter().map(|e| e.cmd).collect();
-    assert_eq!(cmds, vec!["order:42=paid", "noop:fence=2", "order:44=shipped"]);
-    println!("phase5_healed: N1_role={:?} N1_term={} log={cmds:?}", c[0].role, c[0].term);
+type RaftNode struct {
+	term, votedFor, commitIdx int
+	role                      string
+	log                       []Entry
+	matchIdx                  []int
+}
+
+func newCluster(n int) []*RaftNode {
+	nodes := make([]*RaftNode, n)
+	for i := range nodes {
+		// Index 0 holds a sentinel entry (term 0) so prevLogIndex needs no 0-guards.
+		nodes[i] = &RaftNode{
+			role: Follower, votedFor: -1,
+			log: make([]Entry, 1), matchIdx: make([]int, n),
+		}
+	}
+	return nodes
+}
+
+func (r *RaftNode) stepDown(t int) {
+	if t > r.term {
+		r.term, r.role, r.votedFor = t, Follower, -1
+	}
+}
+
+func (r *RaftNode) requestVote(term, cand, lt, li int) (int, bool) {
+	r.stepDown(term)
+	myLI := len(r.log) - 1
+	upToDate := lt > r.log[myLI].term || (lt == r.log[myLI].term && li >= myLI)
+	if term == r.term && upToDate && (r.votedFor == -1 || r.votedFor == cand) {
+		r.votedFor = cand
+		return r.term, true
+	}
+	return r.term, false
+}
+
+func (r *RaftNode) appendEntries(
+	term, pIdx, pTerm, commit int, entries []Entry,
+) (int, int, bool) {
+	if term < r.term {
+		return r.term, 0, false
+	}
+	r.stepDown(term)
+	if r.role == Candidate {
+		r.role = Follower
+	}
+	if pIdx >= len(r.log) || r.log[pIdx].term != pTerm {
+		return r.term, 0, false
+	}
+	for k, e := range entries {
+		if i := pIdx + 1 + k; i == len(r.log) || r.log[i].term != e.term {
+			r.log = append(r.log[:i], entries[k:]...)
+			break
+		}
+	}
+	matched := pIdx + len(entries)
+	if commit > r.commitIdx {
+		r.commitIdx = min(commit, matched)
+	}
+	return r.term, matched, true
+}
+
+func elect(nodes []*RaftNode, cand int, peers []int) bool {
+	c := nodes[cand]
+	c.term, c.role, c.votedFor = c.term+1, Candidate, cand
+	li := len(c.log) - 1
+	votes := map[int]bool{cand: true}
+	for _, p := range peers {
+		if p == cand {
+			continue
+		}
+		if t, ok := nodes[p].requestVote(c.term, cand, c.log[li].term, li); t > c.term {
+			c.stepDown(t)
+			return false
+		} else if ok {
+			votes[p] = true
+		}
+	}
+	if len(votes) <= len(nodes)/2 {
+		c.role = Follower
+		return false
+	}
+	c.role = Leader
+	c.matchIdx = make([]int, len(nodes))
+	c.matchIdx[cand] = li
+	return true
+}
+
+func syncLog(nodes []*RaftNode, ldr int, cmd string, peers ...int) {
+	l := nodes[ldr]
+	if cmd != "" {
+		l.log = append(l.log, Entry{l.term, cmd})
+		l.matchIdx[ldr] = len(l.log) - 1
+	}
+	for _, peer := range peers {
+		if peer == ldr || l.role != Leader {
+			continue
+		}
+		for pIdx := len(l.log) - 1; pIdx >= 0 && l.role == Leader; pIdx-- {
+			if l.matchIdx[peer] >= len(l.log)-1 {
+				break
+			}
+			t, matched, ok := nodes[peer].appendEntries(
+				l.term, pIdx, l.log[pIdx].term, l.commitIdx, l.log[pIdx+1:],
+			)
+			if t > l.term {
+				l.stepDown(t)
+				break
+			}
+			if !ok {
+				continue
+			}
+			l.matchIdx[peer] = max(l.matchIdx[peer], matched)
+			m := slices.Clone(l.matchIdx)
+			slices.Sort(m)
+			// Raft Figure 8: only directly commit current-term entries.
+			if q := m[(len(m)-1)/2]; q > l.commitIdx && l.log[q].term == l.term {
+				l.commitIdx = q
+			}
+		}
+	}
+}
+
+func must(ok bool) {
+	if !ok {
+		panic("raft simulation invariant failed")
+	}
+}
+
+func main() {
+	// Part 1: Raft Figure 8 — old-term majority cannot commit directly.
+	f8 := newCluster(5)
+	must(elect(f8, 0, []int{0, 1, 2}))
+	f8[0].role = Follower
+	must(elect(f8, 0, []int{0, 1, 2})) // Term 2: S1 replicates old:t2 to S2.
+	syncLog(f8, 0, "old:t2", 1)
+	f8[0].role = Follower
+	// S5 catches up to term 2 on try 1, then wins term 3 and appends rival:t3.
+	must(!elect(f8, 4, []int{2, 3, 4}) && elect(f8, 4, []int{2, 3, 4}))
+	syncLog(f8, 4, "rival:t3")
+	f8[4].role = Follower
+	// S1 catches up past term 3 and wins term 4 on {S1..S4}.
+	must(!elect(f8, 0, []int{0, 1, 2, 3}) && elect(f8, 0, []int{0, 1, 2, 3}))
+	syncLog(f8, 0, "", 1, 2) // old:t2 on {S1, S2, S3} (3/5) cannot commit.
+	must(f8[0].commitIdx == 0)
+	fmt.Printf("fig8_old_term_majority: term=%d commit_idx=%d\n",
+		f8[0].term, f8[0].commitIdx)
+
+	syncLog(f8, 0, "noop:t4", 1, 2) // Current term commits both (idx=1, 2).
+	must(f8[0].commitIdx == 2)
+	// First fails in term 4 (voted for S1); second fails in term 5 (S2/S3 lastLogTerm=4).
+	must(!elect(f8, 4, []int{1, 2, 3, 4}) && !elect(f8, 4, []int{1, 2, 3, 4}))
+	fmt.Printf("fig8_cur_term_commit:   term=%d commit_idx=%d s5_t5_ok=false\n",
+		f8[0].term, f8[0].commitIdx)
+
+	// Part 2: Partition, fencing barrier window, and RPC stepDown.
+	c := newCluster(3)
+	st := StorageNode{kv: make(map[string]string)}
+	mustWrite := func(epoch int, k, v string, want bool) string {
+		ok, msg := st.write(epoch, k, v)
+		must(ok == want)
+		return msg
+	}
+	must(elect(c, 0, []int{0, 1, 2}))
+	syncLog(c, 0, "order:42=paid", 1, 2)
+	fmt.Printf("phase1_normal: %s\n", mustWrite(c[0].term, "order:42", "paid", true))
+
+	syncLog(c, 0, "order:43=stale") // Minority {N1} stays uncommitted.
+	must(c[0].commitIdx == 1 && elect(c, 1, []int{1, 2}))
+	syncLog(c, 1, "noop:fence=2", 2)
+	// Window before N2 installs _fence(epoch=2): zombie N1 (epoch=1) slips through.
+	m2 := mustWrite(c[0].term, "order:43", "zombie_pre", true)
+	fmt.Printf("phase2_pre_fence_window: %s\n", m2)
+	fmt.Printf("phase3_install_fence:    %s\n", mustWrite(c[1].term, "_fence", "N2", true))
+
+	m4 := mustWrite(c[0].term, "order:43", "zombie_post", false)
+	must(st.kv["order:43"] == "zombie_pre")
+	syncLog(c, 1, "order:44=shipped", 2)
+	m5 := mustWrite(c[1].term, "order:44", "shipped", true)
+	fmt.Printf("phase4_post_fence: %s | %s\n", m4, m5)
+
+	// Partition heals: N1's stale AE gets term=2 -> stepDown, then catches up.
+	syncLog(c, 0, "", 1)
+	must(c[0].role == Follower && c[0].term == 2)
+	syncLog(c, 1, "", 0)
+	want := []Entry{{1, "order:42=paid"}, {2, "noop:fence=2"}, {2, "order:44=shipped"}}
+	must(slices.Equal(c[0].log[1:], want))
+	fmt.Printf("phase5_healed: N1_role=%s N1_term=%d log=%q\n",
+		c[0].role, c[0].term, c[0].log[1:])
 }
 ```
 
@@ -575,10 +625,10 @@ phase1_normal: ACCEPTED epoch=1 order:42=paid
 phase2_pre_fence_window: ACCEPTED epoch=1 order:43=zombie_pre
 phase3_install_fence:    ACCEPTED epoch=2 _fence=N2
 phase4_post_fence: REJECTED stale epoch=1 < 2 | ACCEPTED epoch=2 order:44=shipped
-phase5_healed: N1_role=Follower N1_term=2 log=["order:42=paid", "noop:fence=2", "order:44=shipped"]
+phase5_healed: N1_role=Follower N1_term=2 log=["order:42=paid" "noop:fence=2" "order:44=shipped"]
 ```
 
-Part 1 证实即使 `old:t2` 在任期 4 已经落在 3/5 多数派上，`commit_idx` 仍保持 `0`，直到 `noop:t4` 达到多数派才一并推进至 `2` 并彻底封死 `S5` 的任期 5 反扑；Part 2 则刻画了控制面与存储面的分工——在 `N2` 当选并提交 `noop:fence=2` 之后、尚未把 `epoch=2` 刷到 `StorageNode` 的瞬间窗口，僵尸 `N1` 仍有机会写穿，唯有存储节点落盘新 `epoch` 才能彻底拒收旧主迟到写入；分区愈合后，`N1` 收到 `AeResp(term=2)` 自动退回 `Follower` 并截断未提交的 `order:43=stale`。如果后续业务看板还要异步消费逻辑变更来更新日汇总，则需进一步按[投影的消费水位与幂等逻辑](/posts/database-internals/denormalization-query-oriented-modeling/#cqrsoutbox-与变更日志投影)衡量延迟。
+Part 1 证实即使 `old:t2` 在任期 4 已经落在 3/5 多数派上，`commit_idx` 仍保持 `0`，直到 `noop:t4` 达到多数派才一并推进至 `2` 并彻底封死 `S5` 的任期 5 反扑；Part 2 则刻画了控制面与存储面的分工——在 `N2` 当选并提交 `noop:fence=2` 之后、尚未把 `epoch=2` 刷到 `StorageNode` 的瞬间窗口，僵尸 `N1` 仍有机会写穿，唯有存储节点落盘新 `epoch` 才能彻底拒收旧主迟到写入；分区愈合后，`N1` 的旧 `appendEntries()` 调用从 `N2` 收到更高任期响应（`term=2`）并经 `stepDown()` 自动退回 `Follower`，随后在同步阶段截断未提交的 `order:43=stale`。如果后续业务看板还要异步消费逻辑变更来更新日汇总，则需进一步按[投影的消费水位与幂等逻辑](/posts/database-internals/denormalization-query-oriented-modeling/#cqrsoutbox-与变更日志投影)衡量延迟。
 
 ## 总结
 

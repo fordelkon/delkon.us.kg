@@ -7,7 +7,7 @@ tags: ["database", "python"]
 
 订单 41 和 42 都买了商品 `P7`。商品目录把 `P7` 的名称从「青杯」（`'Blue Cup'`）改名为「海青杯」（`'Sea Blue Cup'`），运营只更新了订单 41 的宽表记录。按商品号查询时，两笔订单显示了不同名称。判定数据是否有误，得先问这列存的是什么：如果存的是成交时写在收据上的快照名，两笔记录可以不同；如果存的是当前目录名，两笔都应随目录改变。
 
-在[《数据库内核（一）：关系模型、SQL 语义与系统架构》](/posts/database-internals/relational-architecture-query-lifecycle/#关系模型与数据独立性)中，我们看到主键与外键能够守住表内与跨表约束，却无法自动制止把多类实体揉进同一张宽表的冗余拷贝。本文假定 `product_name` 表示当前目录名、成交单价 `unit_price` 表示下单时刻的历史事实，从 ER 建模走到形式化规范化理论，再用 PostgreSQL 18 DDL 语法对照与 Python + SQLite 实验验证无损重构、虚假元组与 3NF/BCNF 的权衡。
+在[《数据库内核（一）：关系模型、SQL 语义与系统架构》](/posts/database-internals/relational-architecture-query-lifecycle/#关系模型与数据独立性)中，我们看到主键与外键能够守住表内与跨表约束，却无法自动制止把多类实体揉进同一张宽表的冗余拷贝。本文假定 `product_name` 表示当前目录名、成交单价 `unit_price` 表示下单时刻的历史事实，从 ER 建模走到形式化规范化理论，再用 PostgreSQL 18 DDL 语法对照、SQLite 可执行示例与 Python 函数依赖算法验证无损重构、虚假元组与 3NF/BCNF 的权衡。
 
 ## 从业务规则建立 ER 模型
 
@@ -255,6 +255,47 @@ flowchart TB
  class good result
 ```
 
+下面的独立 SQL 示例兼容标准 SQL、PostgreSQL 18 与 SQLite 3；保存为 `lossy_vs_lossless.sql` 并执行 `sqlite3 -header -column :memory: < lossy_vs_lossless.sql`，即可直接看到两条事实怎样被有损连接放大成四行，又怎样在按决定项拆分后精确还原：
+
+```sql title="lossy_vs_lossless.sql"
+CREATE TABLE order_buyer_sku (
+    order_id INTEGER NOT NULL,
+    buyer_id INTEGER NOT NULL,
+    sku      TEXT    NOT NULL,
+    PRIMARY KEY (order_id, sku)
+);
+INSERT INTO order_buyer_sku VALUES (41, 7, 'P7'), (43, 7, 'P8');
+
+CREATE TABLE r_ob AS SELECT DISTINCT order_id, buyer_id FROM order_buyer_sku;
+CREATE TABLE r_bs AS SELECT DISTINCT buyer_id, sku      FROM order_buyer_sku;
+CREATE TABLE r_os AS SELECT DISTINCT order_id, sku      FROM order_buyer_sku;
+
+-- Lossy join on non-key buyer_id yields 4 rows (2 spurious: 41-P8, 43-P7)
+SELECT r_ob.order_id, r_ob.buyer_id, r_bs.sku
+FROM r_ob JOIN r_bs ON r_ob.buyer_id = r_bs.buyer_id
+ORDER BY r_ob.order_id, r_bs.sku;
+
+-- Lossless join on order_id (order_id -> buyer_id) yields the exact 2 rows
+SELECT r_ob.order_id, r_ob.buyer_id, r_os.sku
+FROM r_ob JOIN r_os ON r_ob.order_id = r_os.order_id
+ORDER BY r_ob.order_id, r_os.sku;
+```
+
+在 SQLite 3.54.0 上实测返回如下两段结果：第一组按 `buyer_id` 连接多出 `(41, 7, 'P8')` 与 `(43, 7, 'P7')` 两条虚假元组，第二组按 `order_id` 连接精确还原 2 行。样本行数一致只是现象，四表重构之所以在全部合法数据集上无损，依据的是各步交集覆满拆出表主键的代数性质：
+
+```text
+order_id  buyer_id  sku
+--------  --------  ---
+      41         7  P7
+      41         7  P8
+      43         7  P7
+      43         7  P8
+order_id  buyer_id  sku
+--------  --------  ---
+      41         7  P7
+      43         7  P8
+```
+
 面对一次性拆出多张表 $(R_1, \dots, R_k)$（前提仍为属性并集覆满全模式，即 $\bigcup_{i=1}^{k} R_i = R$）时，可使用 $n$ 元 **Chase 检验**[^ahu]：记 $m = \lvert R \rvert$ 并将属性排为 $A_1, \dots, A_m$，构造 $k \times m$ 表格，第 $i$ 行含属性 $A_j$ 时填确定符号 $a_j$、否则填下标符号 $b_{i,j}$；反复应用 $F$ 中依赖 $X \to Y$，每当两行在 $X$ 列全同号时就把它们在 $Y$ 列的符号归并（只要其一为 $a_j$ 就统一为 $a_j$，若均为下标符号 $b_{r_1,j}$ 与 $b_{r_2,j}$ 则确定性地统一替换为 $b_{\min(r_1, r_2), j}$ 以保证汇流停机）。在函数依赖下，分解 $(R_1, \dots, R_k)$ 全局无损，当且仅当归并停机时表格中出现至少一整行全为 $a_1, \dots, a_m$[^ahu]。
 
 ### 依赖保持与多项式时间判定
@@ -284,21 +325,70 @@ $$
 - 留守 3NF 并用复合外键联动锁死：先建 `specialist_sku(specialist PK, sku, UNIQUE(specialist, sku))`，再在 `assignment_3nf` 上声明 `PRIMARY KEY (customer, sku)` 守住规则 1，并用 `FOREIGN KEY (specialist, sku) REFERENCES specialist_sku (specialist, sku)` 守住规则 2（同时由 `specialist -> sku` 与 `(customer, sku)` 唯一性连带保住 `(customer, specialist)` 唯一），以受控的 `sku` 冗余换取单表写入即时拒绝[^pg-constraints]。
 - 采用 BCNF 并补齐跨表并发串行化：要注意在 PostgreSQL 中，针对尚不存在的 `(customer, sku)` 执行裸 `SELECT ... FOR UPDATE` 并不能拦住并发违例——PostgreSQL 的行锁不设间隙锁，在 `READ COMMITTED` 下扫描不到行就会锁定 0 行、两个会话双双插入；在 `REPEATABLE READ`（快照隔离）下双双读取同一旧快照且写入不同主键 `(Cust-7, Alice)` 与 `(Cust-7, Bob)`，同样直接放行并提交，酿成典型写偏差（Write Skew）。正确做法是改为锁定已存在的父表 `customer` 行（`SELECT 1 FROM customer WHERE customer = ... FOR UPDATE`）、使用事务级咨询锁 `pg_advisory_xact_lock`，或启用 `SERIALIZABLE` 隔离级别由 SSI 检测 `rw`-反依赖并触发 `40001` 重试，具体机制见[幻读防护与 PostgreSQL 显式锁模式](/posts/database-internals/transactions-isolation-anomalies/#幻读防护与-postgresql-显式锁模式)与[快照隔离的写偏差与 SSI 反依赖机制](/posts/database-internals/mvcc-snapshot-isolation-ssi/#快照隔离的写偏差与-ssi-反依赖机制)[^pg-lock][^pg-iso]。
 
+下面用标准 SQL 直接对比 BCNF 拆表与 3NF 复合外键的写入边界（保存为 `bcnf_vs_3nf.sql`，在 PostgreSQL 18 中可直接运行；在 SQLite 3 中由于外键检查默认关闭，须按连接开启后执行 `sqlite3 -header -column -cmd "PRAGMA foreign_keys = ON;" :memory: < bcnf_vs_3nf.sql`[^sqlite-fk]）：
+
+```sql title="bcnf_vs_3nf.sql"
+CREATE TABLE specialist_sku (
+    specialist TEXT PRIMARY KEY,
+    sku        TEXT NOT NULL,
+    UNIQUE (specialist, sku)
+);
+CREATE TABLE customer_specialist (
+    customer   TEXT NOT NULL,
+    specialist TEXT NOT NULL REFERENCES specialist_sku (specialist),
+    PRIMARY KEY (customer, specialist)
+);
+INSERT INTO specialist_sku VALUES ('Alice', 'P7'), ('Bob', 'P7');
+INSERT INTO customer_specialist VALUES ('Cust-7', 'Alice'), ('Cust-7', 'Bob');
+
+-- BCNF join exposes two specialists assigned to the same (Cust-7, P7)
+SELECT cs.customer, ss.sku, cs.specialist
+FROM customer_specialist AS cs
+JOIN specialist_sku AS ss ON cs.specialist = ss.specialist
+ORDER BY cs.customer, ss.sku, cs.specialist;
+
+CREATE TABLE assignment_3nf (
+    customer   TEXT NOT NULL,
+    sku        TEXT NOT NULL,
+    specialist TEXT NOT NULL,
+    PRIMARY KEY (customer, sku),
+    FOREIGN KEY (specialist, sku) REFERENCES specialist_sku (specialist, sku)
+);
+INSERT INTO assignment_3nf VALUES ('Cust-7', 'P7', 'Alice');
+-- Rejected by PK (customer, sku): violates (customer, sku) -> specialist
+INSERT INTO assignment_3nf VALUES ('Cust-7', 'P7', 'Bob');
+-- Rejected by composite FK (specialist, sku): violates specialist -> sku
+INSERT INTO assignment_3nf VALUES ('Cust-8', 'P8', 'Alice');
+
+SELECT * FROM assignment_3nf;
+```
+
+在 SQLite 3.54.0 上按上述命令实测输出如下：BCNF 子表各自放行 `'Alice'` 与 `'Bob'`，连接后才显现 `(Cust-7, P7)` 违例；`assignment_3nf` 则在单表写入期即由主键与复合外键拦截两条非法 `INSERT`，最终仅留存 `('Cust-7', 'P7', 'Alice')` 一行：
+
+```text
+customer  sku  specialist
+--------  ---  ----------
+Cust-7    P7   Alice
+Cust-7    P7   Bob
+Error near line 29: UNIQUE constraint failed: assignment_3nf.customer, assignment_3nf.sku
+Error near line 31: FOREIGN KEY constraint failed
+customer  sku  specialist
+--------  ---  ----------
+Cust-7    P7   Alice
+```
+
 :::important[无损连接不可妥协，依赖保持按写入代价取舍]
 **无损连接是语义等价的底线**。当 BCNF 与依赖保持冲突时，任何关系模式一定能无损且依赖保持地分解至 3NF[^biskup]，但未必存在同样两全的 BCNF 分解[^design]。若未来因读性能需要刻意添加冗余列，也应先把规范化基准立稳，再按[对账与事实基准](/posts/database-internals/denormalization-query-oriented-modeling/#对账基准新鲜度与恢复路径)管理读副本。
 :::
 
-## 实验：无损重构、虚假元组与约束验证
+## 实验：函数依赖算法与 BCNF 分解
 
-下面用自包含的 Python 3 + `sqlite3` 脚本（兼容 Python 3.9 及以上版本）在同一脚本内完成两组验证：先用 `frozenset` 有限集合代数实现属性闭包、候选键、多项式时间依赖保持检验与基于投影 $\pi_{R_i}(F)$ 的 BCNF 分解，并断言两类经典反例与 `(customer, sku, specialist)` 的双候选键性质；随后在 SQLite 内存库中验证宽表异常（含显式 `NOT NULL` 防止 `NULL` 绕过复合主键）、四表无损重构、有损连接虚假元组，以及带复合外键的 `assignment_3nf` 对两类非法写入的拦截[^sqlite-fk][^sqlite-pragma][^sqlite-savepoint][^sqlite-rescode]。保存为 `normalization_lab.py` 并运行 `python3 normalization_lab.py`：
+下面用自包含的纯 Python 算法脚本（借助 `from __future__ import annotations` 兼容 Python 3.9 及以上版本）以 `frozenset` 有限集合代数实现属性闭包 `closure`、$L/B/\text{RO}$ 候选键求解 `candidate_keys`、多项式时间依赖保持检验 `preserves_deps` 与基于投影 $\pi_{R_i}(F)$ 的 `bcnf_decompose`[^design]。保存为 `fd_normalization.py` 并运行 `python3 fd_normalization.py`：
 
-```python title="normalization_lab.py"
+```python title="fd_normalization.py"
 from __future__ import annotations
 
 from itertools import combinations
-import platform
-import sqlite3
-from typing import Any, Callable
 
 AttrSet = frozenset[str]
 FD = tuple[AttrSet, AttrSet]
@@ -309,46 +399,37 @@ def fd(lhs: str, rhs: str) -> FD:
     return frozenset(lhs.split()), frozenset(rhs.split())
 
 
-def fmt_attrs(attrs: AttrSet) -> str:
-    """Format an attribute frozenset deterministically for display."""
-    return "{" + ", ".join(sorted(attrs)) + "}"
-
-
-def fmt_schema(decomp: list[AttrSet]) -> str:
-    """Format a list of sub-schemas deterministically."""
-    return "[" + ", ".join(sorted(fmt_attrs(s) for s in decomp)) + "]"
+def fmt(item: AttrSet | list[AttrSet]) -> str:
+    """Format an attribute set or schema list deterministically."""
+    if isinstance(item, frozenset):
+        return "{" + ", ".join(sorted(item)) + "}"
+    return "[" + ", ".join(fmt(s) for s in item) + "]"
 
 
 def closure(attrs: AttrSet, fds: list[FD]) -> AttrSet:
     """Compute the attribute closure X+ under FDs."""
     res = set(attrs)
-    changed = True
-    while changed:
-        changed = False
-        for lhs, rhs in fds:
-            if lhs.issubset(res) and not rhs.issubset(res):
-                res.update(rhs)
-                changed = True
-    return frozenset(res)
+    while True:
+        added = [rhs for lhs, rhs in fds if lhs <= res and not rhs <= res]
+        if not added:
+            return frozenset(res)
+        res.update(*added)
 
 
 def candidate_keys(rel: AttrSet, fds: list[FD]) -> list[AttrSet]:
     """Find all candidate keys via L/B/RO partitioning and subset search."""
-    non_trivial = [(lhs, rhs - lhs) for lhs, rhs in fds if rhs - lhs]
-    rhs_all = frozenset().union(*(rhs for _, rhs in non_trivial))
-    lhs_all = frozenset().union(*(lhs for lhs, _ in non_trivial))
+    nt = [(lhs, rhs - lhs) for lhs, rhs in fds if rhs - lhs]
+    rhs_all = frozenset().union(*(rhs for _, rhs in nt))
+    lhs_all = frozenset().union(*(lhs for lhs, _ in nt))
     left_only = rel - rhs_all
-    both = sorted((lhs_all & rhs_all) & rel)
-    if closure(left_only, non_trivial) == rel:
+    if closure(left_only, nt) == rel:
         return [left_only]
-
+    both = sorted((lhs_all & rhs_all) & rel)
     keys: list[AttrSet] = []
     for size in range(1, len(both) + 1):
         for sub in combinations(both, size):
             cand = left_only | frozenset(sub)
-            if any(key.issubset(cand) for key in keys):
-                continue
-            if closure(cand, non_trivial) == rel:
+            if not any(k <= cand for k in keys) and closure(cand, nt) == rel:
                 keys.append(cand)
     return keys
 
@@ -357,348 +438,72 @@ def preserves_deps(decomp: list[AttrSet], fds: list[FD]) -> bool:
     """Test dependency preservation in polynomial time without building F+."""
     for lhs, rhs in fds:
         res = set(lhs)
-        changed = True
-        while changed:
-            changed = False
-            for sub in decomp:
-                proj = closure(frozenset(res) & sub, fds) & sub
-                if not proj.issubset(res):
-                    res.update(proj)
-                    changed = True
-        if not rhs.issubset(res):
+        while True:
+            grown = {a for s in decomp for a in closure(frozenset(res) & s, fds) & s}
+            if grown <= res:
+                break
+            res |= grown
+        if not rhs <= res:
             return False
     return True
 
 
-def find_bcnf_violation(
-    sub: AttrSet, fds: list[FD]
-) -> tuple[AttrSet, AttrSet] | None:
+def find_bcnf_violation(sub: AttrSet, fds: list[FD]) -> FD | None:
     """Find (X, Y) in pi_sub(F) violating BCNF, with Y = (X+ & sub) - X."""
     ordered = sorted(sub)
     for size in range(1, len(ordered)):
         for cols in combinations(ordered, size):
             x = frozenset(cols)
-            proj_closure = closure(x, fds) & sub
-            y = proj_closure - x
-            if y and proj_closure != sub:
+            proj = closure(x, fds) & sub
+            if (y := proj - x) and proj != sub:
                 return x, y
     return None
 
 
 def bcnf_decompose(rel: AttrSet, fds: list[FD]) -> list[AttrSet]:
     """Decompose relation into BCNF using projected dependencies pi_Ri(F)."""
-    result: list[AttrSet] = []
-    stack = [rel]
+    result, stack = [], [rel]
     while stack:
         sub = stack.pop()
-        viol = find_bcnf_violation(sub, fds)
-        if viol is None:
+        if (viol := find_bcnf_violation(sub, fds)) is None:
             result.append(sub)
         else:
-            x, y = viol
-            stack.append(sub - y)
-            stack.append(x | y)
-    return result
-
-
-def expect_integrity_error(fn: Callable[..., Any], *args: Any) -> str:
-    """Assert SQLite raises IntegrityError and return its error code name."""
-    try:
-        fn(*args)
-    except sqlite3.IntegrityError as err:
-        return getattr(err, "sqlite_errorname", type(err).__name__)
-    raise AssertionError(f"Expected IntegrityError for args: {args!r}")
-
-
-def verify_algebra() -> None:
-    """Verify closure, candidate keys, BCNF, and tricky counterexamples."""
-    wide_rel = frozenset(
-        "order_id line_no buyer_id buyer_name sku product_name unit_price".split()
-    )
-    wide_fds = [
-        fd("order_id line_no", "sku unit_price"),
-        fd("order_id", "buyer_id"),
-        fd("buyer_id", "buyer_name"),
-        fd("sku", "product_name"),
-    ]
-    wide_keys = candidate_keys(wide_rel, wide_fds)
-    assert wide_keys == [frozenset({"order_id", "line_no"})]
-    wide_bcnf = bcnf_decompose(wide_rel, wide_fds)
-    assert all(find_bcnf_violation(s, wide_fds) is None for s in wide_bcnf)
-    assert preserves_deps(wide_bcnf, wide_fds)
-    print("Wide table keys:", [fmt_attrs(k) for k in wide_keys])
-    print("Wide BCNF preserves FDs:", preserves_deps(wide_bcnf, wide_fds))
-
-    # Counterexample 1: R={A,B,C,D}, F={A->B, B->C}; pi_{ACD}(F) hides A->C.
-    r_abcd = frozenset("A B C D".split())
-    f_chain = [fd("A", "B"), fd("B", "C")]
-    assert candidate_keys(r_abcd, f_chain) == [frozenset({"A", "D"})]
-    viol_acd = find_bcnf_violation(frozenset("ACD"), f_chain)
-    assert viol_acd == (frozenset({"A"}), frozenset({"C"}))
-    decomp_chain = bcnf_decompose(r_abcd, f_chain)
-    assert all(find_bcnf_violation(s, f_chain) is None for s in decomp_chain)
-    assert preserves_deps(decomp_chain, f_chain)
-    print(
-        "Hidden pi_{ACD}(F) violation on {A->B, B->C}:",
-        fmt_attrs(viol_acd[0]),
-        "->",
-        fmt_attrs(viol_acd[1]),
-    )
-
-    # Counterexample 2: R={A,B,C,D}, F={A->B, B->D, BC->A}; loses BC->A.
-    f_nonpres = [fd("A", "B"), fd("B", "D"), fd("B C", "A")]
-    keys_nonpres = candidate_keys(r_abcd, f_nonpres)
-    assert set(keys_nonpres) == {frozenset({"A", "C"}), frozenset({"B", "C"})}
-    assert find_bcnf_violation(frozenset("ACD"), f_nonpres) == (
-        frozenset({"A"}),
-        frozenset({"D"}),
-    )
-    decomp_nonpres = bcnf_decompose(r_abcd, f_nonpres)
-    assert all(find_bcnf_violation(s, f_nonpres) is None for s in decomp_nonpres)
-    assert not preserves_deps(decomp_nonpres, f_nonpres)
-    print("BCNF on {A->B, B->D, BC->A}:", fmt_schema(decomp_nonpres))
-    print("Preserves BC->A:", preserves_deps(decomp_nonpres, f_nonpres))
-
-    # Two-candidate-key analysis on (customer, sku, specialist)
-    assign_rel = frozenset("customer sku specialist".split())
-    assign_fds = [fd("customer sku", "specialist"), fd("specialist", "sku")]
-    assign_keys = candidate_keys(assign_rel, assign_fds)
-    assert set(assign_keys) == {
-        frozenset({"customer", "sku"}),
-        frozenset({"customer", "specialist"}),
-    }
-    assign_bcnf = bcnf_decompose(assign_rel, assign_fds)
-    assert all(find_bcnf_violation(s, assign_fds) is None for s in assign_bcnf)
-    assert not preserves_deps(assign_bcnf, assign_fds)
-    print(
-        "Assignment keys:",
-        sorted(fmt_attrs(k) for k in assign_keys),
-        "| BCNF preserves:",
-        preserves_deps(assign_bcnf, assign_fds),
-    )
-
-
-def verify_wide_and_four_tables(db: sqlite3.Connection) -> None:
-    """Demonstrate wide-table update anomaly and 4-table lossless join."""
-    db.executescript("""
-        CREATE TABLE wide (
-            order_id INT NOT NULL,
-            line_no INT NOT NULL,
-            buyer_id INT NOT NULL,
-            buyer_name TEXT NOT NULL,
-            sku TEXT NOT NULL,
-            product_name TEXT NOT NULL,
-            unit_price INT NOT NULL,
-            PRIMARY KEY (order_id, line_no)
-        );
-        INSERT INTO wide VALUES
-            (41, 1, 7, 'Lin', 'P7', 'Blue Cup', 1200),
-            (41, 2, 7, 'Lin', 'P8', 'Tray', 500),
-            (42, 1, 8, 'Wu',  'P7', 'Blue Cup', 1000);
-    """)
-    null_pk_err = expect_integrity_error(
-        db.execute,
-        "INSERT INTO wide VALUES (?, 1, 7, 'Lin', 'P7', 'Blue Cup', 1200)",
-        (None,),
-    )
-    print("Rejected NULL in wide PK:", null_pk_err)
-
-    db.executescript("""
-        SAVEPOINT mistake;
-        UPDATE wide SET product_name = 'Sea Blue Cup'
-        WHERE order_id = 41 AND sku = 'P7';
-    """)
-    print(
-        "Wide P7 names after partial update:",
-        db.execute(
-            "SELECT DISTINCT product_name FROM wide WHERE sku = 'P7' ORDER BY 1"
-        ).fetchall(),
-    )
-    db.execute("ROLLBACK TO mistake")
-    db.execute("RELEASE mistake")
-
-    db.executescript("""
-        CREATE TABLE buyer (
-            buyer_id INTEGER PRIMARY KEY,
-            buyer_name TEXT NOT NULL
-        );
-        CREATE TABLE product (
-            sku TEXT PRIMARY KEY,
-            product_name TEXT NOT NULL
-        );
-        CREATE TABLE orders (
-            order_id INTEGER PRIMARY KEY,
-            buyer_id INT NOT NULL REFERENCES buyer(buyer_id)
-        );
-        CREATE TABLE order_line (
-            order_id INT NOT NULL REFERENCES orders(order_id),
-            line_no INT NOT NULL,
-            sku TEXT NOT NULL REFERENCES product(sku),
-            unit_price INT NOT NULL CHECK (unit_price >= 0),
-            PRIMARY KEY (order_id, line_no)
-        );
-        INSERT INTO buyer      SELECT DISTINCT buyer_id, buyer_name FROM wide;
-        INSERT INTO product    SELECT DISTINCT sku, product_name    FROM wide;
-        INSERT INTO orders     SELECT DISTINCT order_id, buyer_id   FROM wide;
-        INSERT INTO order_line SELECT order_id, line_no, sku, unit_price FROM wide;
-    """)
-    joined_sql = """
-        SELECT l.order_id, l.line_no, o.buyer_id, b.buyer_name,
-               l.sku, p.product_name, l.unit_price
-        FROM order_line AS l
-        JOIN orders AS o  ON l.order_id = o.order_id
-        JOIN buyer AS b   ON o.buyer_id = b.buyer_id
-        JOIN product AS p ON l.sku = p.sku
-        ORDER BY l.order_id, l.line_no
-    """
-    reconstructed = db.execute(joined_sql).fetchall()
-    assert reconstructed == db.execute(
-        "SELECT * FROM wide ORDER BY order_id, line_no"
-    ).fetchall()
-    print("Lossless reconstructed rows:", len(reconstructed))
-
-    for bad_row in [(41, 1, "P7", 100), (41, 3, "absent", 100), (41, 3, "P7", -1)]:
-        err = expect_integrity_error(
-            db.execute, "INSERT INTO order_line VALUES (?, ?, ?, ?)", bad_row
-        )
-        print("Rejected bad write", bad_row, "->", err)
-
-    db.execute("UPDATE product SET product_name = 'Sea Blue Cup' WHERE sku = 'P7'")
-    print(
-        "P7 receipts after catalog rename:",
-        [(r[0], r[5], r[6]) for r in db.execute(joined_sql) if r[4] == "P7"],
-    )
-    assert not db.execute("PRAGMA foreign_key_check").fetchall()
-
-
-def verify_lossy_vs_lossless(db: sqlite3.Connection) -> None:
-    """Compare spurious tuples from a lossy join against a lossless split."""
-    db.executescript("""
-        CREATE TABLE order_buyer_sku (
-            order_id INT NOT NULL,
-            buyer_id INT NOT NULL,
-            sku TEXT NOT NULL,
-            PRIMARY KEY (order_id, sku)
-        );
-        INSERT INTO order_buyer_sku VALUES (41, 7, 'P7'), (43, 7, 'P8');
-
-        -- Lossy split on non-key buyer_id: (order_id, buyer_id) and (buyer_id, sku)
-        CREATE TABLE r_ob AS SELECT DISTINCT order_id, buyer_id FROM order_buyer_sku;
-        CREATE TABLE r_bs AS SELECT DISTINCT buyer_id, sku      FROM order_buyer_sku;
-        -- Lossless split on order_id (order_id -> buyer_id)
-        CREATE TABLE r_os AS SELECT DISTINCT order_id, sku      FROM order_buyer_sku;
-    """)
-    orig = set(db.execute("SELECT order_id, buyer_id, sku FROM order_buyer_sku"))
-    lossy = set(
-        db.execute(
-            "SELECT r_ob.order_id, r_ob.buyer_id, r_bs.sku "
-            "FROM r_ob JOIN r_bs ON r_ob.buyer_id = r_bs.buyer_id"
-        )
-    )
-    lossless = set(
-        db.execute(
-            "SELECT r_ob.order_id, r_ob.buyer_id, r_os.sku "
-            "FROM r_ob JOIN r_os ON r_ob.order_id = r_os.order_id"
-        )
-    )
-    spurious = sorted(lossy - orig)
-    assert lossless == orig and len(spurious) == 2
-    print("Original rows:", sorted(orig))
-    print("Spurious tuples from lossy join:", spurious)
-
-
-def verify_3nf_vs_bcnf(db: sqlite3.Connection) -> None:
-    """Contrast BCNF split vs 3NF table with composite FK enforcement."""
-    db.executescript("""
-        CREATE TABLE specialist_sku (
-            specialist TEXT PRIMARY KEY,
-            sku TEXT NOT NULL,
-            UNIQUE (specialist, sku)
-        );
-        CREATE TABLE customer_specialist (
-            customer TEXT NOT NULL,
-            specialist TEXT NOT NULL REFERENCES specialist_sku(specialist),
-            PRIMARY KEY (customer, specialist)
-        );
-        INSERT INTO specialist_sku VALUES ('Alice', 'P7'), ('Bob', 'P7');
-        INSERT INTO customer_specialist VALUES
-            ('Cust-7', 'Alice'), ('Cust-7', 'Bob');
-
-        CREATE TABLE assignment_3nf (
-            customer TEXT NOT NULL,
-            sku TEXT NOT NULL,
-            specialist TEXT NOT NULL,
-            PRIMARY KEY (customer, sku),
-            FOREIGN KEY (specialist, sku)
-                REFERENCES specialist_sku (specialist, sku)
-        );
-    """)
-    bcnf_joined = db.execute("""
-        SELECT cs.customer, ss.sku, cs.specialist
-        FROM customer_specialist AS cs
-        JOIN specialist_sku AS ss ON cs.specialist = ss.specialist
-        ORDER BY cs.customer, ss.sku, cs.specialist
-    """).fetchall()
-    print("BCNF joined rows (violates (customer, sku) -> specialist):", bcnf_joined)
-
-    db.execute("INSERT INTO assignment_3nf VALUES ('Cust-7', 'P7', 'Alice')")
-    dup_err = expect_integrity_error(
-        db.execute, "INSERT INTO assignment_3nf VALUES ('Cust-7', 'P7', 'Bob')"
-    )
-    fk_err = expect_integrity_error(
-        db.execute, "INSERT INTO assignment_3nf VALUES ('Cust-8', 'P8', 'Alice')"
-    )
-    print("3NF PK rejected ('Cust-7', 'P7', 'Bob'):", dup_err)
-    print("3NF composite FK rejected ('Cust-8', 'P8', 'Alice'):", fk_err)
-
-
-def main() -> None:
-    print("Python:", platform.python_version(), "| SQLite:", sqlite3.sqlite_version)
-    verify_algebra()
-    db = sqlite3.connect(":memory:")
-    try:
-        db.execute("PRAGMA foreign_keys = ON")
-        assert db.execute("PRAGMA foreign_keys").fetchone() == (1,)
-        verify_wide_and_four_tables(db)
-        verify_lossy_vs_lossless(db)
-        verify_3nf_vs_bcnf(db)
-    finally:
-        db.close()
+            stack.extend((sub - viol[1], viol[0] | viol[1]))
+    return sorted(result, key=lambda s: tuple(sorted(s)))
 
 
 if __name__ == "__main__":
-    main()
+    cases = [
+        ("Wide", "order_id line_no buyer_id buyer_name sku product_name unit_price",
+         [fd("order_id line_no", "sku unit_price"), fd("order_id", "buyer_id"),
+          fd("buyer_id", "buyer_name"), fd("sku", "product_name")]),
+        ("Chain pi_ACD(F)", "A B C D", [fd("A", "B"), fd("B", "C")]),
+        ("Loses BC->A", "A B C D", [fd("A", "B"), fd("B", "D"), fd("B C", "A")]),
+        ("Cust-Sku-Spec", "customer sku specialist",
+         [fd("customer sku", "specialist"), fd("specialist", "sku")]),
+    ]
+    for label, cols, fds in cases:
+        rel = frozenset(cols.split())
+        decomp = bcnf_decompose(rel, fds)
+        assert all(find_bcnf_violation(s, fds) is None for s in decomp)
+        print(f"{label}: keys={fmt(candidate_keys(rel, fds))} | "
+              f"preserves={preserves_deps(decomp, fds)} | bcnf={fmt(decomp)}")
+    viol = find_bcnf_violation(frozenset("ACD"), cases[1][2])
+    assert viol == (frozenset("A"), frozenset("C"))
+    print(f"Hidden pi_ACD(F) violation: {fmt(viol[0])} -> {fmt(viol[1])}")
 ```
 
-一组实测运行结果如下（已在 Python 3.14.0 + SQLite 3.51.2 上运行，并在 Python 3.9.6 + SQLite 3.54.0 上核对全部断言通过）：
+在 Python 3.14.0 与 Python 3.9.6 上均通过全部断言并得到一致输出：
 
 ```text
-Python: 3.14.0 | SQLite: 3.51.2
-Wide table keys: ['{line_no, order_id}']
-Wide BCNF preserves FDs: True
-Hidden pi_{ACD}(F) violation on {A->B, B->C}: {A} -> {C}
-BCNF on {A->B, B->D, BC->A}: [{A, B}, {A, C}, {B, D}]
-Preserves BC->A: False
-Assignment keys: ['{customer, sku}', '{customer, specialist}'] | BCNF preserves: False
-Rejected NULL in wide PK: SQLITE_CONSTRAINT_NOTNULL
-Wide P7 names after partial update: [('Blue Cup',), ('Sea Blue Cup',)]
-Lossless reconstructed rows: 3
-Rejected bad write (41, 1, 'P7', 100) -> SQLITE_CONSTRAINT_PRIMARYKEY
-Rejected bad write (41, 3, 'absent', 100) -> SQLITE_CONSTRAINT_FOREIGNKEY
-Rejected bad write (41, 3, 'P7', -1) -> SQLITE_CONSTRAINT_CHECK
-P7 receipts after catalog rename: [(41, 'Sea Blue Cup', 1200), (42, 'Sea Blue Cup', 1000)]
-Original rows: [(41, 7, 'P7'), (43, 7, 'P8')]
-Spurious tuples from lossy join: [(41, 7, 'P8'), (43, 7, 'P7')]
-BCNF joined rows (violates (customer, sku) -> specialist): [('Cust-7', 'P7', 'Alice'), ('Cust-7', 'P7', 'Bob')]
-3NF PK rejected ('Cust-7', 'P7', 'Bob'): SQLITE_CONSTRAINT_PRIMARYKEY
-3NF composite FK rejected ('Cust-8', 'P8', 'Alice'): SQLITE_CONSTRAINT_FOREIGNKEY
+Wide: keys=[{line_no, order_id}] | preserves=True | bcnf=[{buyer_id, buyer_name}, {buyer_id, order_id}, {line_no, order_id, sku, unit_price}, {product_name, sku}]
+Chain pi_ACD(F): keys=[{A, D}] | preserves=True | bcnf=[{A, B}, {A, D}, {B, C}]
+Loses BC->A: keys=[{A, C}, {B, C}] | preserves=False | bcnf=[{A, B}, {A, C}, {B, D}]
+Cust-Sku-Spec: keys=[{customer, sku}, {customer, specialist}] | preserves=False | bcnf=[{customer, specialist}, {sku, specialist}]
+Hidden pi_ACD(F) violation: {A} -> {C}
 ```
 
-Python 3.11 起可通过 `sqlite_errorname` 显示 SQLite 的扩展错误码名称[^py-err]。在更早版本（如 Python 3.9.6）上会回退显示 `IntegrityError`，所有断言仍会照常通过。结合实验结果，可以总结出三条设计结论：
-
-1. 脏数据先撤销再迁移：`SAVEPOINT` 回滚说明拆表不能替业务决定冲突名称谁真谁假[^sqlite-savepoint]；显式 `NOT NULL` 防止 SQLite 非 `STRICT` 表下 `NULL` 绕过复合主键；拆表后主键、外键与 `CHECK` 分别拦截各类非法写入[^sqlite-rescode]，只改一行 `product` 即可让两条收据同步读取 `'Sea Blue Cup'` 而保留各自的成交单价 `1200` 与 `1000`。
-2. 样本无误不等于通解成立：`verify_lossy_vs_lossless` 从真实的两行数据出发，错按非键 `buyer_id` 拆分也会在连接后产生两条虚假元组；而四表重构在所有合法数据集上无损，依据的是各步交集覆满拆出表主键的代数性质，而非样本行数刚好相等。
-3. BCNF 与 3NF 的写入边界差异真实存在：BCNF 子表各自放行 `'Alice'` 与 `'Bob'`，连接后才显现违例；3NF 表则由 `PRIMARY KEY (customer, sku)` 驳回重复派单，同时靠复合外键 `FOREIGN KEY (specialist, sku) REFERENCES specialist_sku (specialist, sku)` 立即拦截违背 `specialist -> sku` 的 `('Cust-8', 'P8', 'Alice')`。
+输出与前文理论推导逐一吻合：订单宽表唯一的候选键 `{line_no, order_id}` 经过 BCNF 投影分解后，恰好得到买家、订单、订单明细与商品目录四张表且 `preserves=True`；`Chain pi_ACD(F)` 显式验证子集 `{A, C, D}` 在投影 $\pi_{ACD}(F)$ 下隐藏传递违例 `{A} -> {C}`；而 `Loses BC->A` 与 `Cust-Sku-Spec` 虽然满足全部子表皆为 BCNF 的断言，却都在 `preserves_deps` 下返回 `False`，对应上节 `bcnf_vs_3nf.sql` 演示的单表约束取舍。
 
 ## 总结
 
@@ -759,11 +564,3 @@ Python 3.11 起可通过 `sqlite_errorname` 显示 SQLite 的扩展错误码名�
 [^pg-arrays]: [PostgreSQL 18: Arrays](https://www.postgresql.org/docs/18/arrays.html)——介绍数组类型对多值存储的支持及其无法像规范化子表那样对单元素施加外键约束的限制。
 
 [^sqlite-fk]: [SQLite: Foreign Key Support](https://sqlite.org/foreignkeys.html)——说明外键检查按连接隔离及 `PRAGMA foreign_keys = ON` 的启用要求。
-
-[^sqlite-pragma]: [SQLite: PRAGMA foreign_key_check](https://www.sqlite.org/pragma.html#pragma_foreign_key_check)——说明巡检全库或指定表是否存在悬空外键引用的诊断指令。
-
-[^sqlite-savepoint]: [SQLite: SAVEPOINT](https://sqlite.org/lang_savepoint.html)——定义命名保存点 `SAVEPOINT`、`ROLLBACK TO` 与 `RELEASE` 的局部回滚语义。
-
-[^sqlite-rescode]: [SQLite: Result and Error Codes](https://sqlite.org/rescode.html)——列出 `SQLITE_CONSTRAINT_NOTNULL`、`SQLITE_CONSTRAINT_PRIMARYKEY`、`SQLITE_CONSTRAINT_FOREIGNKEY` 与 `SQLITE_CONSTRAINT_CHECK` 等约束扩展错误码。
-
-[^py-err]: [Python 3: sqlite3.Error.sqlite_errorname](https://docs.python.org/3/library/sqlite3.html#sqlite3.Error.sqlite_errorname)——说明自 Python 3.11 起异常对象暴露 SQLite 扩展错误码符号名的属性。
