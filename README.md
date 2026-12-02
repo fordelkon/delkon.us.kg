@@ -35,7 +35,9 @@ Search requires a production build. Run `pnpm build` before previewing search. R
 - [tailwind.config.ts](tailwind.config.ts): article typography.
 - [src/pages/index.astro](src/pages/index.astro): profile, example projects, articles, and notes.
 
-The paper feed and status light respect reduced-motion preferences. The printer
+Opening an article from a list focuses its title. Returning with the browser
+Back button restores the original list link and reading position, skipping the
+paper feed. The paper feed and status light respect reduced-motion preferences. The printer
 housing is pinned to the viewport while scrolling, so the paper appears to
 retract into the feed slot as you scroll down and feed back out when you scroll
 up; sticky table-of-contents offsets and anchor scroll margins clear the pinned

@@ -282,10 +282,7 @@ html[data-theme="dark"] .printer-led {
 		animation: printer-led-pulse 450ms ease-out;
 	}
 
-	/* Paper feed entry: slides out of the slit with a small paper-jam stutter.
-	   Repeat navigations in the same session print instantly (the inline
-	   script in PaperViewport.astro sets .paper-fed), so switching pages does
-	   not replay the entry animation. */
+	/* History traversal restores the sheet at its reading position. */
 	.paper-feed {
 		animation: paper-feed 450ms linear both;
 	}

@@ -2,11 +2,7 @@
 import Footer from "@/components/layout/Footer.astro";
 ---
 
-<!-- Mark repeat visits before first paint so full page loads do not replay
-     the paper-feed entry animation. Client-side navigations replay it on
-     purpose: the astro:after-swap listener below removes .paper-fed so the
-     freshly swapped paper slides out of the slit, matching the persistent
-     printer shell of the reference site. -->
+<!-- Mark repeat visits before first paint on full page loads. -->
 <script is:inline>
 	try {
 		if (sessionStorage.getItem("paperFed") === "1") {
@@ -18,8 +14,9 @@ import Footer from "@/components/layout/Footer.astro";
 		/* storage unavailable (privacy mode): animate every load */
 	}
 
-	document.addEventListener("astro:after-swap", () => {
-		document.documentElement.classList.remove("paper-fed");
+	document.addEventListener("astro:before-swap", (event) => {
+		// A restored sheet is already in the printer at its saved scroll position.
+		event.newDocument.documentElement.classList.toggle("paper-fed", event.navigationType === "traverse");
 	});
 </script>
 

@@ -93,6 +93,47 @@ const hasGutter = Astro.slots.has("gutter");
 	</body>
 </html>
 
+<script>
+	document.addEventListener("astro:before-swap", (event) => {
+		const { newDocument, navigationType, sourceElement } = event;
+		let focusTarget: HTMLElement | null = null;
+
+		if (navigationType === "traverse") {
+			const saved = history.state?.articleListLink;
+
+			if (saved) {
+				const links = newDocument.querySelectorAll<HTMLAnchorElement>(
+					`#main a.receipt-row-link[href="${CSS.escape(saved.href)}"]`,
+				);
+
+				focusTarget = links[saved.index] ?? null;
+			}
+		} else {
+			const title = newDocument.getElementById("post-title");
+			const link = sourceElement?.closest<HTMLAnchorElement>("#main a.receipt-row-link");
+			const href = link?.getAttribute("href");
+
+			if (link && href && title && navigationType === "push") {
+				// A list can appear more than once in history, and a post more than once in a list.
+				const matches = document.querySelectorAll(`#main a.receipt-row-link[href="${CSS.escape(href)}"]`);
+				const articleListLink = { href, index: Array.from(matches).indexOf(link) };
+				history.replaceState({ ...history.state, articleListLink }, "");
+
+				if (!event.to.hash) focusTarget = title;
+			} else if (history.state?.articleListLink) {
+				history.replaceState({ ...history.state, articleListLink: null }, "");
+			}
+		}
+
+		if (focusTarget) {
+			document.addEventListener("astro:after-swap", () => focusTarget.focus({ preventScroll: true }), {
+				once: true,
+				signal: event.signal,
+			});
+		}
+	});
+</script>
+
 <style>
 	.article-gutter {
 		--gutter-top: clamp(9.5rem, calc(100dvh - 24rem), 11.5rem);
