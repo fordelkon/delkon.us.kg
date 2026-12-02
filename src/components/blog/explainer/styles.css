@@ -321,4 +321,9 @@
 		/* Keep CJK SVG labels legible without crowding node borders on 390px viewports. */
 		font-size: 15px;
 	}
+
+	.explainer-controls button,
+	.explainer-step {
+		padding-inline: 0.35rem;
+	}
 }

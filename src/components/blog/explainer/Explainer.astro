@@ -59,6 +59,7 @@ const conditionAt = (index: number) => control?.options[Math.floor(index / steps
 					<span class="sr-only" data-current-note></span>
 				</span>
 				{steps > 1 && <>
+					<button type="button" data-restart aria-label="从头重播" hidden>重播</button>
 					<button type="button" data-previous aria-disabled="true">上一步</button>
 					<button type="button" data-next>下一步</button>
 					<button type="button" data-play>播放</button>

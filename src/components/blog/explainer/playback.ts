@@ -11,6 +11,7 @@ class ExplainerElement extends HTMLElement {
 		const previous = this.querySelector<HTMLButtonElement>("[data-previous]");
 		const next = this.querySelector<HTMLButtonElement>("[data-next]");
 		const play = this.querySelector<HTMLButtonElement>("[data-play]");
+		const restart = this.querySelector<HTMLButtonElement>("[data-restart]");
 		const status = this.querySelector<HTMLElement>('[role="status"]');
 		const position = this.querySelector<HTMLElement>("[data-position]");
 		const currentNote = this.querySelector<HTMLElement>("[data-current-note]");
@@ -22,7 +23,6 @@ class ExplainerElement extends HTMLElement {
 
 		if (!controls || !status || !currentNote || frames.length < 2) return;
 
-		const motion = window.matchMedia("(prefers-reduced-motion: reduce)");
 		const steps = Number(this.dataset.steps);
 		const last = steps - 1;
 		let option = 0;
@@ -43,7 +43,16 @@ class ExplainerElement extends HTMLElement {
 			previous?.setAttribute("aria-disabled", String(index === 0));
 			next?.setAttribute("aria-disabled", String(index === last));
 
-			if (play) play.textContent = playing ? "暂停" : index === last ? "重播" : "播放";
+			if (play) {
+				play.textContent = playing ? "暂停" : index === last ? "重播" : index > 0 ? "继续" : "播放";
+			}
+
+			if (restart) {
+				const atEndpoint = index === 0 || index === last;
+
+				if (atEndpoint && document.activeElement === restart) play?.focus();
+				restart.hidden = atEndpoint;
+			}
 
 			if (position) position.textContent = `${index + 1} / ${steps}`;
 			currentNote.textContent = current?.querySelector(".explainer-note")?.textContent ?? "";
@@ -94,19 +103,16 @@ class ExplainerElement extends HTMLElement {
 		seek?.addEventListener("input", () => show(seek.valueAsNumber), { signal });
 		previous?.addEventListener("click", () => show(index - 1), { signal });
 		next?.addEventListener("click", () => show(index + 1), { signal });
-		play?.addEventListener(
-			"click",
-			() => {
-				if (motion.matches) return;
 
-				if (index === last) index = 0;
+		const togglePlayback = (fromStart: boolean) => {
+			if (fromStart || index === last) index = 0;
+			playing = fromStart || !playing;
+			render();
+			schedule();
+		};
 
-				playing = !playing;
-				render();
-				schedule();
-			},
-			{ signal },
-		);
+		restart?.addEventListener("click", () => togglePlayback(true), { signal });
+		play?.addEventListener("click", () => togglePlayback(false), { signal });
 
 		controls.addEventListener(
 			"keydown",
@@ -127,18 +133,6 @@ class ExplainerElement extends HTMLElement {
 			},
 			{ signal },
 		);
-
-		const syncMotion = () => {
-			if (motion.matches) {
-				playing = false;
-
-				if (play && document.activeElement === play) (index === last ? previous : next)?.focus();
-			}
-
-			if (play) play.hidden = motion.matches;
-			render();
-			schedule();
-		};
 
 		// Suspend the clock while the printer housing or another tab hides the figure.
 		const header = document.getElementById("main-header")?.getBoundingClientRect().bottom ?? 0;
@@ -163,8 +157,14 @@ class ExplainerElement extends HTMLElement {
 		);
 
 		document.addEventListener("visibilitychange", schedule, { signal });
-		motion.addEventListener("change", syncMotion, { signal });
-		syncMotion();
+		window.matchMedia("(prefers-reduced-motion: reduce)").addEventListener(
+			"change",
+			(event) => {
+				if (event.matches && playing) show(index);
+			},
+			{ signal },
+		);
+		render();
 
 		if (choices) choices.hidden = false;
 		controls.hidden = false;
