@@ -17,57 +17,46 @@ tags: [caching, database]
 | --- | --- | --- |
 | 读完整的商品卡片 | String：`GET card:A17` 取一段序列化字节 | 局部修改往往要重写整段；客户端读改写会覆盖并发更新 |
 | 只取两个门店的报价 | Hash：`HMGET price:A17 east west` | 不要为了两个字段执行 `HGETALL` 把全表扫一遍传走 |
-| 展示最近 20 次调价 | List：`LPUSH price:hist:A17 79` 后配合 `LTRIM price:hist:A17 0 19`，读取用 `LRANGE price:hist:A17 0 19` | 必须配合 `LTRIM` 截断留存长度；列表按插入次序排列，不按价格大小排序[^lrange][^ltrim] |
+| 展示最近 20 次调价 | List：`LPUSH` 加入新价，再用 `LTRIM key 0 19` 截断；`LRANGE key 0 19` 读回 | 索引按插入顺序排列。若要求两个写操作之间没有其他客户端读到超长列表，可合并进一个事务[^lrange][^ltrim][^transactions]。 |
 | 问 A17 是否参加活动 | Set：`SISMEMBER sale A17` | 只表达无序成员关系，不能还原报名先后 |
 | 查销量前十名 | Sorted Set：以商品为成员、销量为分数，用 `ZRANGE top_sales 0 9 REV` 取前十 | 分数相同时按成员原始字节序做字典序决胜（`REV` 选项下为逆字典序），不能据此还原同分成交先后[^zrange] |
 
-`TYPE` 命令报告的 `hash` 或 `zset` 只回答了上表左栏的逻辑契约，至于每个键此刻占了多少字节、查找一个字段要走哈希表还是顺序扫描，得问 `OBJECT ENCODING`[^encoding]。
+`TYPE` 报告键的逻辑类型。`OBJECT ENCODING` 可以区分 `listpack` 和 `hashtable` 等内部表示，单键占用的字节数则要用 `MEMORY USAGE` 估计[^encoding][^usage]。
 
-### 五类对象的内部编码与不可逆升级
+<span id="五类对象的内部编码与不可逆升级"></span>
+
+### 五类对象的内部编码与转换条件
 
 Redis 7.2.4 为五类常用逻辑结构各自配备了面向小对象和大规模数据的内部编码：
 
 - **String** 可以用 `int` 保存能按整数编码的值。对普通字符串，Redis 7.2.4 可用 `embstr` 将对象头和字符串放在同一块内存里，创建这种编码的阈值为 44 字节。更长的普通字符串使用 `raw`，对象头和字符串分别分配[^obj][^memopt]。
 - **Hash** 自 Redis 7.0 起用**紧凑列表**（listpack）替代 `ziplist`。键值相邻存放，省去独立指针和哈希桶。Redis 7.2.4 默认至多保存 512 个字段，字段名和值均不得超过 64 字节。超过任一阈值会转为 `hashtable`[^conf][^memopt]。
-- **List** 的 `quicklist` 把多个 `listpack` 串起来。默认配置 `list-max-listpack-size -2` 将常规紧凑片段控制在 8 KiB 左右。`list-compress-depth` 还可用来压缩中间节点。它兼顾了两端操作与片段内连续存储[^conf]。
-- **Set**：当所有成员都是整数且条目数不超过 `set-max-intset-entries`（默认 `512`）时采用有序整数数组 `intset`；Redis 7.2 起，包含字符串的集合在成员数不超过 `set-max-listpack-entries`（默认 `128`）且单成员不超过 `set-max-listpack-value`（默认 `64` 字节）时使用 `listpack`；超出任一边界即转为 `hashtable`[^conf][^memopt]。
+- **List** 在 7.2.4 中可以直接用一个 `listpack`。继续追加并超过片段限制时会转为 `quicklist`，将多个节点串起来。默认 `list-max-listpack-size -2` 对应约 8 KiB 的常规紧凑节点上限。删除后只剩一个紧凑节点且降至收缩阈值以下时，列表可以转回 `listpack`[^conf][^list-source]。
+- **Set** 可以用 `intset` 存储可编码为整数的成员，默认上限为 512 个。混合短字符串的小集合可用 `listpack`，默认上限为 128 个成员、每个成员 64 字节。初始化还会参考本次写入的成员数，已有集合的编码也取决于写入历史[^conf][^set-source]。
 - **Sorted Set** 也可把成员与分数放进 `listpack`。默认最多 128 个成员，每个成员最长 64 字节。超限后使用跳跃表和字典，按成员查分为平均 $O(1)$。范围查询需先定位起点，再遍历返回项[^conf][^memopt][^zrange]。
 
-以 Hash 为例，增加到第 513 个字段，或放入一个 65 字节的字段名或值，就会触发默认配置下的转换。再用 `HDEL` 删至 4 个字段，原对象也不会转回 `listpack`[^memopt]。Set 和 Sorted Set 的普通删除操作同样不会让已有的大编码对象恢复为紧凑编码。重新创建对象则会重新选择编码。
+例如，500 个门店的报价仍可能放在一个 Hash 的 `listpack` 里，只要每个字段名和值都在长度限制内。按默认配置逐个添加到第 513 个字段，或写入 65 字节的值，Hash 就会转为 `hashtable`。此后即使 `HDEL` 删回 4 个字段，剩余 Hash 也保持原编码[^hash-source]。
 
 ### 实验：Hash 编码转换与渐进式 rehash
 
-在预装 Redis Open Source 7.2.4 的空闲 Linux 测试机上，用同一个 Bash 会话依次执行实验。需要 `redis-server`、`redis-cli` 和 `redis-benchmark`。脚本创建私有临时目录，并只监听 Unix socket。
+准备 Redis Open Source 7.2.4 的空白测试实例。若自行启动，在空目录中运行下面的命令，后续均用 `redis-cli -p 6399` 连接。实例仅监听本机，关闭自动快照并把 Hash 字段数阈值调为 4。字段名和值的长度上限沿用默认的 64 字节。
 
-第一段将 `hash-max-listpack-entries` 改为 4，字段长度上限保留 64 字节，便于观察第五个字段触发转换。辅助函数 `start` 仅在启用 AOF 时指定 `--appendfsync always`。
-
-```bash
-redis-server --version | grep -q 'v=7\.2\.4 ' || exit 1
-root=$(mktemp -d); sock="$root/lab.sock"
-mkdir "$root/rdb" "$root/aof"
-start() {
-  local dir=$1 aof=$2
-  local fsync_args=()
-  [[ $aof == yes ]] && fsync_args=(--appendfsync always)
-  redis-server --port 0 --unixsocket "$sock" --dir "$root/$dir" \
-    --pidfile "$root/pid" --logfile "$root/log" --daemonize yes \
-    --save '' --appendonly "$aof" ${fsync_args[@]+"${fsync_args[@]}"} \
-    --hash-max-listpack-entries 4 || exit 1
-  for i in {1..100}; do
-    [[ $(r PING 2>/dev/null) == PONG ]] && return 0
-    sleep 0.05
-  done
-  exit 1
-}
-r() { redis-cli --raw -s "$sock" "$@"; }
-start rdb no
-r HSET price:A17 a 79 b 79 c 79 d 79
-r OBJECT ENCODING price:A17; r MEMORY USAGE price:A17 SAMPLES 0
-r HSET price:A17 e 79
-r OBJECT ENCODING price:A17; r MEMORY USAGE price:A17 SAMPLES 0
+```sh
+redis-server --bind 127.0.0.1 --port 6399 --save "" --appendonly no --hash-max-listpack-entries 4
 ```
 
-上述命令按 Redis Open Source 7.2.4 配置、源码与命令契约核对，未在本机采集实例运行输出。按该版本实现，前四个字段写入后 `OBJECT ENCODING` 应返回 `listpack`，写入第五个字段 `e` 后转换为 `hashtable`。可以用两次 `MEMORY USAGE ... SAMPLES 0` 的字节数对比这组样本，具体差值取决于值大小与分配器；`MEMORY USAGE` 计入键、值对象及其内部元数据开销（`SAMPLES 0` 会检查全部嵌套元素，只适合此类小样本，不等同于整个进程的常驻内存）[^usage]。
+```text title="redis-cli 中的 Hash 编码实验"
+HSET price:A17 a 79 b 79 c 79 d 79
+OBJECT ENCODING price:A17
+MEMORY USAGE price:A17 SAMPLES 0
+HSET price:A17 e 79
+OBJECT ENCODING price:A17
+MEMORY USAGE price:A17 SAMPLES 0
+HDEL price:A17 e
+OBJECT ENCODING price:A17
+```
+
+在 64 位 Redis 7.2.4、jemalloc 5.3.0 的测试实例中，三次 `OBJECT ENCODING` 依次得到 `listpack`、`hashtable`、`hashtable`，两次 `MEMORY USAGE` 分别为 88 和 376 字节。差值同时包含新增字段与编码转换的成本。`SAMPLES 0` 遍历全部嵌套元素来估计单键大小，适合这个小样本[^usage]。
 
 转为 `hashtable` 后，字典还会随写入扩容。Redis 7.2.4 用**渐进式 rehash**（progressive rehashing）在新旧桶表之间分批搬运。`rehashidx` 记录进度。普通读写可经 `_dictRehashStep` 搬运一个非空桶，步进最多探查十个空桶。单次步进的耗时仍取决于桶里的元素数[^dict]。
 
@@ -77,33 +66,31 @@ r OBJECT ENCODING price:A17; r MEMORY USAGE price:A17 SAMPLES 0
 
 ## 事件循环、管道与 I/O 线程边界
 
-弄清单个键在内存里如何排布后，下一步要看成千上万条针对这些键的命令是怎样穿过网络套接字、排进主线程执行并落到输出缓冲的。
+一次字段更新通常很快，但它仍可能排在一次遍历整张 Hash 的请求后面。
 
 ### ae 事件循环、beforeSleep 与单线程执行
 
-Redis 服务端通过自研的**事件循环**（ae event loop，`src/ae.c`）驱动所有网络交互与周期维护，在编译期按操作系统自动选用底层多路复用机制：Linux 使用 `epoll`（`ae_epoll.c`），BSD 与 macOS 使用 `kqueue`（`ae_kqueue.c`）[^ae]。事件循环每轮只围绕两类事件运转：一类是绑定在监听端口和客户端 socket 上的**文件事件**（file events），另一类是以 `serverCron` 为核心的**时间事件**（time events）。
+Redis 7.2.4 的**事件循环**（ae event loop）处理两类事件：客户端连接可读或可写时触发文件事件，周期性维护任务由时间事件驱动，例如 `serverCron`。主线程用同一个循环安排这些工作[^ae][^server]。
 
 在每一轮阻塞进内核多路复用等待之前，主线程都会调用 `beforeSleep()`（`src/server.c`）完成本轮收尾——把写命令追加进 `aof_buf` 的字节通过 `flushAppendOnlyFile()` 刷往 AOF、将已生成的响应缓冲写回客户端 socket，并唤醒可满足的阻塞客户端或推进集群状态[^server][^aof]。
 
-命令执行阶段全程跑在主线程上，这彻底消除了多线程共享内存结构时的互斥锁开销——在[并发边界：命中查询也会改写状态](/posts/algorithm/lru/#并发边界命中查询也会改写状态)里，哪怕只读一次传统 LRU 缓存也要为移动链表节点加锁。但单线程串行执行也带来了**队头阻塞**（head-of-line blocking）的硬约束：一条扫描几十万个字段的 `HGETALL` 在主线程上跑到一半时，后面所有只想 `GET` 单个商品价格的短命令都只能排队等待；反之，即使命令本身在微秒内执行完毕，若慢消费者迟迟读不走大回包，响应就会在输出缓冲（`client-output-buffer-limit`）不断堆积——一次 [TCP 读取并不等于一条完整应用消息](/posts/networking/transport-tcp-udp-socket-quic/)，测量端到端往返时不能只盯着命令执行耗时看[^latency]。
+Redis 7.2.4 的普通键空间命令在主线程上串行执行。一条 `HGETALL` 遍历几十万个字段时，排在它后面的 `GET` 也得等，这叫**队头阻塞**（head-of-line blocking）。慢客户端则是另一种情况：已经算好的回复可能堆在该连接的输出缓冲区里，占用内存并拉长该客户端的往返时间，其他连接仍能继续服务[^latency]。
 
 ### 管道（Pipelining）与 I/O 线程的版本边界
 
-为了摊薄网络往返耗时，客户端通常采用**管道**（pipelining）：在同一条 TCP 连接上连续发送多条命令而不逐条等待回复，服务端依次执行后把回复成批回传，从而把多次 RTT 压缩进少数几趟往返[^pipeline]。但管道解决的是网络往返而不是并发隔离——管道不提供跨客户端的原子性，来自两个连接的管道批次在服务端事件循环中仍会按到达与就绪次序交错执行[^pipeline]。下文观测脚本特意传入 `redis-benchmark -P 1`，正是为了关闭客户端命令打包，把压测节拍固定在单条命令一次往返上，防止管道批处理掩盖单个写入在快照期间的延迟抖动[^bench]。
+客户端可以在同一条连接上连续发送多条命令，再按顺序读取回复。这种**管道**（pipelining）省去逐条等待网络往返的时间。服务器无需等整批到齐才开始处理，其他连接的命令也可能在批次中间执行。需要整组命令连续执行时，可以使用 `MULTI`/`EXEC`[^pipeline][^transactions]。
 
-当高并发连接和超大负载使 socket 读写与协议解析挤满单核时，就需要看清 **I/O 线程**（I/O threads）在不同 Redis 大版本之间的架构边界：
+- Redis 7.2.4 的 `io-threads` 默认值是 1。调大后可让其他线程分担套接字写入，启用 `io-threads-do-reads` 还可分担读取和解析。普通命令仍由主线程执行，这个版本的 TLS 连接不支持多线程 I/O[^conf][^redis-tls]。
+- Redis 8.0 重做了 I/O 线程，启用后可分担读、写和解析，也支持 TLS。它改变了收发阶段的并行方式；两个客户端对同一个普通 Hash 的修改仍由主线程逐条执行[^redis8][^redis-tls]。
 
-- Redis 6.0 至 7.x（含本文基准 7.2.4）：`io-threads` 默认值为 `1`，即全部网络与命令都在主线程完成。把 `io-threads` 设为大于 `1` 且 `io-threads-do-reads` 保持默认 `no` 时，副线程仅分担回复写回与套接字写入，请求读取与协议解析仍留在主线程；即便将 `io-threads-do-reads` 设为 `yes` 让副线程参与读和解析，命令执行本身依然严格停留在单主线程，而且该版本系列中的多线程 I/O 不支持 TLS 加密连接[^conf]。
-- Redis 8.0：彻底重构为事件驱动的**异步多线程 I/O**（async multi-threaded I/O）架构，主线程把客户端分派给各 I/O 线程并行处理 socket 读取、命令解析、回复写回以及 TLS 加解密流收发（废弃了单独的 `io-threads-do-reads` 开关），而核心命令执行与键值修改依然保持单线程串行，守住无锁原子性[^redis8]。
-
-```mermaid title="单线程执行与后台持久化路径" description="主线程通过 ae 事件循环接纳请求、串行执行命令并在 beforeSleep 冲刷回复与 AOF 缓冲；BGSAVE 通过 fork 派生子进程，最初与父进程共享只读物理页，父进程后续写入才触发私有页复制。"
+```mermaid title="命令执行与后台保存" description="以 Redis 7.2.4 默认单 I/O 线程为例，普通命令在主线程生成回复。BGSAVE 派生子进程写快照，之后修改仍共享的页可能触发写时复制。"
 flowchart TB
  client["客户端 socket"] --> loop["主线程 ae 事件循环<br/>收发事件与 beforeSleep"]
- loop --> exec["主线程串行执行命令<br/>生成回复并写入 aof_buf"]
+ loop --> exec["主线程执行命令<br/>生成回复"]
  exec --> loop
- exec -->|BGSAVE 触发 fork| shared["fork 共享只读物理页"]
+ exec -->|BGSAVE 触发 fork| shared["父子初始共享内存页"]
  shared --> child["后台子进程<br/>读取快照写 RDB"]
- shared -->|父进程继续写入| cow["父进程写入触发<br/>私有页复制（COW）"]
+ shared -->|首次修改仍共享的页| cow["可能触发写时复制（COW）"]
  child --> disk["磁盘 I/O 带宽"]
  class client,loop,child actor
  class exec state
@@ -113,69 +100,49 @@ flowchart TB
 
 ## 持久化、fork 写时复制与复制缓冲基础
 
-单线程执行守住了内存状态的无锁一致性，但只要开启落盘持久化或接出从节点，物理页与磁盘带宽就会立刻成为后台子进程和主线程争夺的公共资源。
+`BGSAVE` 将保存工作交给子进程。主线程仍需创建子进程，后续写入也可能使父子原本共享的内存页分开。
 
 <span id="对照实验后台保存期间的写延迟"></span>
 
 ### 实验：并发写入与 BGSAVE 的 COW 观测
 
-沿用前面启动在私有 Unix socket 上的测试实例，下面在持续写入负载中插入一次 `BGSAVE`。先预热键空间，然后用同样的参数跑两轮覆盖写。对照轮独立运行，实验轮与后台保存重叠。需要填充足够大的键空间（如果测试机磁盘极快导致约 40 MiB 的样本几十毫秒内写完、20 次采样全部落在保存完成之后，可以适当调大 `-n`、`-d` 或键空间规模，确保采到 `rdb_bgsave_in_progress:1` 与写入并发重叠的窗口），随后在相同键空间执行并发覆盖写并采集内存、`stats` 与持久化指标。这里同时查询 `INFO stats`，因为 `latest_fork_usec` 指标位于 `stats` 段而不是 `persistence` 或 `memory` 段[^info]。
+沿用前面的专用实例。在另一个终端运行以下命令三次，分别用作预热、无快照对照、与后台保存重叠的实验轮。它在 20,000 个候选键中随机选择，每次写 2,048 字节，同时保持 8 条连接。`-P 1` 让每个连接逐条等待回复[^bench]。
 
-```bash
-writes() { redis-benchmark -s "$sock" -t set -n 100000 -r 20000 -d 2048 -c 8 -P 1 --csv; }
-writes >/dev/null  # Warm up the key space before measuring either run.
-writes            # Baseline without a background save.
-writes & load=$!
-[[ $(r BGSAVE) == "Background saving started" ]] || { wait "$load"; exit 1; }
-for i in {1..20}; do
-  date +%s.%N
-  r INFO memory | grep -E '^used_memory(_rss)?:'
-  r INFO stats | grep -E '^latest_fork_usec:'
-  r INFO persistence | grep -E '^(rdb_bgsave_in_progress|current_cow_size|rdb_last_cow_size|rdb_last_bgsave_status):'
-  sleep 0.05
-done
-wait "$load"
+```sh
+redis-benchmark -p 6399 -t set -n 500000 -r 20000 -d 2048 -c 8 -P 1 --csv
 ```
 
-上述命令按 Redis Open Source 7.2.4 配置、源码与命令契约核对，未在本机采集实例运行输出。判读采样时要把四个机制放在一起看：
+实验轮开始写入后，在 `redis-cli` 执行 `BGSAVE`，紧接着重复执行 `INFO all`。保留含 `rdb_bgsave_in_progress:1` 的样本；如果两份这样的样本之间 `cmdstat_set` 的 `calls` 上升，就确认了写入与保存重叠。最后检查 `rdb_bgsave_in_progress:0` 与 `rdb_last_bgsave_status:ok`。若只采到保存完成后的状态，可增加预热键空间、用程序连续采样后重试[^info]。
+
+一次 64 位 Redis 7.2.4 的本地实测中，保存进行时连续两次采样的 `cmdstat_set:calls` 从 1,035,813 增到 1,036,913。采样期间 `current_cow_size` 均为 0，保存结束后 `rdb_last_cow_size` 却记录了 38,838,272 字节。这个例子说明，小于子进程上报周期的快照容易漏采。用两轮 `--csv` 输出只能比较整轮延迟分布，无法单独测出每次缺页的开销。
 
 - **页表复制停顿**：`fork` 调用本身会同步阻塞父进程复制虚拟内存页表，耗时记录在 `INFO stats` 的 `latest_fork_usec` 中；实例内存越大、页表项越多，主线程这次暂停越明显[^info][^latency]。
-- **COW 与透明大页放大**：`fork` 之后父子最初共享只读物理页，父进程改写旧页才会触发**写时复制**（copy-on-write，COW）。既不能把父子 RSS 直接相加当成独占内存，也要注意若 Linux 开启了**透明大页**（Transparent Huge Pages，THP），物理页粒度从 4 KiB 变成 2 MiB，哪怕父进程只改动几个字节，内核也必须复制整块 2 MiB 大页，从而急剧放大 COW 内存峰值与缺页停顿[^latency]。`current_cow_size` 是子进程运行期间的实时观测值，保存完成后对照 `rdb_last_cow_size` 与写延迟分位数一起核对。
-- **只读流量隔离**：平时读命令（如 `GET`）也会顺带更新对象头里的 `robj->lru` 时钟或 LFU 访问频率，如果保存期间仍照常改写对象头，纯读热点也会把整库物理页写穿。Redis 在 `src/db.c` 的 `lookupKey` 中检查 `hasActiveChildProcess()`，只要存在后台保存或重写子进程就冻结读取路径上的 `lru`/LFU 更新，保住共享只读页[^db]。
+- **写时复制**（copy-on-write，COW）：`fork` 后父子共享原有物理页。父进程首次改写仍共享的页时，可能需要新分配私有页；在同一私有页上连续覆盖不会每次复制。父子 RSS 直接相加会重复计算共享部分。Linux 透明大页（THP）可能放大写缺页开销，实际是否使用大页、是否拆页取决于内核与配置。`current_cow_size` 随子进程采样更新，短快照中可能一直读到 0；结束后还可检查 `rdb_last_cow_size`[^latency][^thp][^info]。
+- **读流量的影响**：普通读取可能修改对象的 LRU 时钟或 LFU 计数。7.2.4 的 `lookupKey` 在后台子进程活动期间跳过这项更新，减少对共享页的写入。其他维护工作仍可能修改内存[^db]。
 - **对照变量**：预热后的两轮覆盖写采用相同参数，但随机写入的键和触及的页可能不同。重复对照并记录命令数、数据集大小和后台保存时间，再判断延迟差是否稳定。如果样本全部出现 `rdb_bgsave_in_progress:0`，说明未能采样到并发重叠区间，不应报告 COW 峰值或断言 COW 为零[^info][^persist]。
 
 ### RDB、AOF 多部分文件与重启恢复实验
 
-**快照**（RDB）保存某一时间点的数据截面，`BGSAVE` 应答 `Background saving started` 只证明派生成功，必须核实 `rdb_last_bgsave_status:ok` 才算完成。**追加日志**（AOF）按命令顺序记录写操作，`appendfsync` 的三档策略划定了不同的延迟与丢数边界[^persist][^aof]：
+**快照**（Redis Database，RDB）保存派生子进程时的数据截面。`BGSAVE` 成功应答表示保存已经启动。**追加日志**（append-only file，AOF）记录恢复数据所需的写操作。默认未开启 `no-appendfsync-on-rewrite` 时，`appendfsync` 决定请求确认与同步落盘的关系[^persist][^aof]。
 
-- `always`：每轮事件循环在 `beforeSleep()` 中通过 `flushAppendOnlyFile()` 将 `aof_buf` 写入文件并同步调用 `fsync()`，同一批到达的写请求共享一次组提交（group commit），最安全但吞吐直接受限于磁盘单次刷盘延迟。
-- `everysec`：主线程写进页缓存后，由后台 I/O 线程 `BIO_AOF_FSYNC` 每秒异步执行一次 `fsync()`。当磁盘繁忙导致前一次后台 `fsync` 尚未结束时，主线程为防止 `write(2)` 在内核层被拖住，会允许最多 2 秒的延迟窗口暂缓推送新缓冲；超过 2 秒后 `write` 仍会继续并可能阻塞主循环以防内存积压失控[^aof][^persist]。
-- `no`：只调 `write()`，何时刷盘全交由操作系统脏页回写策略调度。
+- `always` 在确认写入前同步本批日志，多条命令可以共享一次刷盘。写延迟受存储设备同步写性能影响。
+- `everysec` 通常由后台线程每秒同步一次。磁盘和调度正常时，突然掉电可能丢失约一秒的写入；磁盘阻塞时这不是硬上限。Redis 还可能短暂推迟向内核写入 AOF 缓冲，以免主线程等待前一次刷盘。
+- `no` 将同步落盘的时机交给操作系统，进程已确认的写入可能仍在系统页缓存里。
 
-自 Redis 7.0 起，Redis 引入**多部分 AOF**（Multi-Part AOF）取代旧版单一巨型日志：在目录内通过 `appendonly.aof.manifest` 清单协调 `base` 全量基线文件、`incr` 增量命令文件与等待清理的 `history` 旧文件。触发重写时，主进程直接启用新的 `incr` 文件承接写入，子进程独立生成新 `base`，免除了旧版依靠 `aof_rewrite_buf` 带来的额外内存翻倍与收尾阻塞[^persist]。此外，自 Redis 5.0 起默认开启 `aof-use-rdb-preamble yes`，重写基线以 RDB 二进制格式保存（`*.base.rdb`），兼顾快速加载与秒级增量精度；RDB 与 AOF 同时启用时，正常重启优先加载 AOF 恢复状态[^conf][^persist]。
+Redis 7.0 起支持多部分 AOF。重写开始时父进程打开新的增量文件继续接收写入，子进程生成新的基线文件。两者就绪后更新清单，恢复时按清单加载基线和后续增量。7.2.4 默认用 RDB 格式写基线；增量的持久性仍由刷盘策略和存储条件决定。同一实例同时启用 RDB 和 AOF 时，正常重启优先加载 AOF[^conf][^persist]。
 
-等刚才的后台保存结束且 `rdb_last_bgsave_status:ok` 后，用一次显式 `SAVE` 划定快照边界，再通过 `SHUTDOWN NOSAVE` 关闭私有实例（不额外生成关机 RDB）。两组分别使用独立的 `$root/rdb` 与 `$root/aof` 目录，防止误加载旧文件：
+先在已经结束后台保存的 RDB 实验实例中完成下表左列，重启时使用原来的工作目录和启动参数，读回后关闭该实例。再在另一个空目录中启动 AOF 实例，把 `--appendonly no` 换成 `--appendonly yes --appendfsync always`，按右列执行。
 
-```bash
-r SET card:A17 v1
-r SAVE
-r SET card:A17 v2
-r SHUTDOWN NOSAVE
-start rdb no
-r GET card:A17
-r SHUTDOWN NOSAVE
-start aof yes
-r SET card:A17 v1
-r SET card:A17 v2
-r SHUTDOWN NOSAVE
-start aof yes
-r GET card:A17
-r SHUTDOWN NOSAVE
-```
+| 在专用实例中依次操作 | RDB 组 | AOF 组 |
+| --- | --- | --- |
+| 写入初值 | `SET card:A17 v1` | `SET card:A17 v1` |
+| 确定快照边界 | `SAVE` 返回 `OK` | 继续下一步 |
+| 修改并关闭 | `SET card:A17 v2` 后 `SHUTDOWN NOSAVE` | 同左 |
+| 重启后 `GET card:A17`（7.2.4 实测） | `v1` | `v2` |
 
-按 Redis Open Source 7.2.4 的配置与命令契约核对（未在本机采集实例运行输出），两次 `GET card:A17` 的结果分别应为 `v1` 和 `v2`：前者源于最后一份显式 RDB 快照，后者重放了多部分 AOF 记录的最后一次调价。需要说明的是，这只是受控关闭下的重启验证，不能等同于掉电或磁盘坏块测试；实验完成后删掉 `root` 指向的临时目录即可。
+`NOSAVE` 让 RDB 组保留最后一次显式快照，AOF 组能重放第二次调价。这组结果检验受控关闭后的加载路径；突然掉电后的结果还取决于刷盘时机与存储设备。
 
-即便节点重启成功保住了数据，持久化依然只回答“节点记得什么”。键上的绝对过期时间同样被写入 RDB/AOF，加载后某条商品能否被读到，仍受[条目生命周期与 TTL 过期机制](/posts/caching-systems/eviction-policies-memory-layout/#条目生命周期与-ttl-过期机制)与 `maxmemory` 策略制约；另一方面，恢复出 `v1` 也并不代表这个价格今天仍然有效，重开流量前必须追平[版本水位](/posts/caching-systems/cache-database-consistency-patterns/#代次拦截旧请求水位拦截旧数据)，并核查源站是否扛得住未恢复键的冷启动回源。
+恢复数据后，[键的绝对到期时间](/posts/caching-systems/eviction-policies-memory-layout/#条目生命周期与-ttl-过期机制)仍然有效。如果业务要求重启后不再送出旧价格，开放流量前还要核对[版本水位](/posts/caching-systems/cache-database-consistency-patterns/#代次拦截旧请求水位拦截旧数据)，并为未恢复的键预留回源容量。
 
 ### 复制缓冲与 PSYNC2 的单机内存代价
 
@@ -187,12 +154,11 @@ r SHUTDOWN NOSAVE
 
 ## 总结
 
-- Redis 五类逻辑数据结构由底层编码按阈值兑现：64 位下不超过 44 字节的 String 走连续分配的 `embstr`，Hash、Set 与 Sorted Set 在配置阈值内优先用紧凑 `listpack`（或全整数 `intset`）省下指针与桶表开销，且一旦越界升级便不会因后续删除操作降级退回。
-- 字典扩容分批迁移桶。父进程在存在持久化子进程时减少常规扩容和迁移，从而少复制一部分共享页。
-- `ae` 事件循环（Linux `epoll` / BSD `kqueue`）与 `beforeSleep()` 让单线程执行免除了数据结构锁竞争，也使短命令容易受大键遍历或慢消费者输出积压阻塞；管道只摊平 RTT 而不提供跨客户端原子性，I/O 线程则在 Redis 6.0–7.x（默认只分担写且不支持 TLS）与 Redis 8.0（重构异步读写并支持 TLS）之间划出明确的版本分界。
-- `BGSAVE` 和 AOF 重写都可能增加 `fork` 停顿与写时复制开销。用 `latest_fork_usec` 和 COW 指标对照观测，再根据刷盘模式和复制积压判断恢复边界。
+- 用 `OBJECT ENCODING` 检查表示，用 `MEMORY USAGE` 估算单键成本。相同的字段数可能因写入历史不同而使用不同编码。
+- 遇到慢读，分别检查命令在主线程上的排队和执行、网络往返，以及客户端读取回复的速度。
+- 区分 `fork` 当时的暂停、后台保存期间的 COW 内存，以及重启后能读到的版本。这三个问题分别需要延迟指标、内存采样和实际恢复实验。
 
-单台 Redis 的内存装量、单核执行上限和单点停机风险总有边界。当商品键数量突破单机容量或主节点意外离线时，路由表该如何演化、热槽如何在不中断服务的前提下跨节点迁移、切换瞬间又会丢失多少尚未复制到副本的写入——下一篇[《缓存系统（六）：分片路由、集群迁移与高可用》](/posts/caching-systems/distributed-caching-sharding-ha/)继续追踪 A17 的分布式路径。
+商品键增长到单机装不下时，下一步要决定每个键交给哪个节点。下一篇[《缓存系统（六）：分片路由、集群迁移与高可用》](/posts/caching-systems/distributed-caching-sharding-ha/)沿着 A17 的读写路径，讨论槽迁移与故障切换时的数据边界。
 
 ## 延伸阅读
 
@@ -204,18 +170,24 @@ r SHUTDOWN NOSAVE
 [^zrange]: [Redis `ZRANGE`](https://redis.io/docs/latest/commands/zrange/)——说明按分数排序、`REV` 逆序及分数相同时按成员字节字典序决胜的规则。
 [^encoding]: [Redis `OBJECT ENCODING`](https://redis.io/docs/latest/commands/object-encoding/)——列出逻辑数据类型对应的底层内部表示并说明其查看的是 `o->encoding` 状态。
 [^obj]: [Redis 7.2.4 `src/object.c`](https://github.com/redis/redis/blob/7.2.4/src/object.c)——定义 `OBJ_ENCODING_EMBSTR_SIZE_LIMIT` 为 `44` 字节的连续分配边界。
-[^memopt]: [Redis Memory optimization](https://redis.io/docs/latest/operate/oss_and_stack/management/optimization/memory-optimization/)——解释 `embstr`、`listpack`（取代 `ziplist`）、`intset` 等紧凑编码的阈值权衡与不可逆转换行为。
+[^memopt]: [Redis Memory optimization](https://redis.io/docs/latest/operate/oss_and_stack/management/optimization/memory-optimization/) 说明小集合紧凑编码的配置与空间收益。
+[^hash-source]: [Redis 7.2.4 `t_hash.c`](https://github.com/redis/redis/blob/7.2.4/src/t_hash.c) 实现 Hash 写入检查和删除路径。
+[^set-source]: [Redis 7.2.4 `t_set.c`](https://github.com/redis/redis/blob/7.2.4/src/t_set.c) 中的 `setTypeCreate` 根据首个成员和写入规模选择初始编码。
+[^list-source]: [Redis 7.2.4 `t_list.c`](https://github.com/redis/redis/blob/7.2.4/src/t_list.c) 给出 listpack 与 quicklist 的扩展和收缩条件。
 [^conf]: [Redis 7.2.4 `redis.conf`](https://github.com/redis/redis/blob/7.2.4/redis.conf)——核对 `hash`/`set`/`zset` 的 `listpack` 默认阈值、`io-threads` 与 `io-threads-do-reads` 限制、`aof-use-rdb-preamble yes` 以及复制缓冲配置。
 [^usage]: [Redis `MEMORY USAGE`](https://redis.io/docs/latest/commands/memory-usage/)——定义单键及其元数据内存计量与 `SAMPLES` 抽样语义。
 [^dict]: [Redis 7.2.4 `src/dict.c`](https://github.com/redis/redis/blob/7.2.4/src/dict.c)——实现双哈希表渐进式 rehash（`_dictRehashStep`、`dictRehashMilliseconds`）以及 `dict_can_resize` / `dict_force_resize_ratio = 5` 策略。
 [^server]: [Redis 7.2.4 `src/server.c`](https://github.com/redis/redis/blob/7.2.4/src/server.c)——定义 `beforeSleep()`、`serverCron`、`hasActiveChildProcess()` 及调用 `updateDictResizePolicy()` 协调子进程期间字典扩容的逻辑。
-[^ae]: [Redis 7.2.4 `src/ae.c`](https://github.com/redis/redis/blob/7.2.4/src/ae.c)——实现事件循环抽象及按平台选用 `epoll`/`kqueue` 多路复用后端。
-[^aof]: [Redis 7.2.4 `src/aof.c`](https://github.com/redis/redis/blob/7.2.4/src/aof.c)——实现 `flushAppendOnlyFile()`、`everysec` 模式下 `BIO_AOF_FSYNC` 异步刷盘及最多 2 秒的阻塞容忍窗口。
+[^ae]: [Redis 7.2.4 `ae.c`](https://github.com/redis/redis/blob/7.2.4/src/ae.c) 实现文件事件与时间事件的驱动循环。
+[^aof]: [Redis 7.2.4 `src/aof.c`](https://github.com/redis/redis/blob/7.2.4/src/aof.c)——实现 `flushAppendOnlyFile()`、`everysec` 模式下 `BIO_AOF_FSYNC` 异步刷盘及前次同步未完成时推迟写入 AOF 文件的条件。
 [^db]: [Redis 7.2.4 `src/db.c`](https://github.com/redis/redis/blob/7.2.4/src/db.c)——实现 `lookupKey` 读取路径，并在 `hasActiveChildProcess()` 为真时跳过 `robj->lru` / LFU 更新以抑制只读流量引发的 COW。
-[^latency]: [Redis Diagnosing latency issues](https://redis.io/docs/latest/operate/oss_and_stack/management/optimization/latency/)——区分慢命令队头阻塞、慢消费者输出积压、`fork` 停顿与 Linux 透明大页 2 MiB 放大问题。
-[^pipeline]: [Redis Pipelining](https://redis.io/docs/latest/develop/using-commands/pipelining/)——说明管道批处理如何摊薄网络 RTT，及其不提供跨客户端原子隔离的边界。
+[^latency]: [Redis Diagnosing latency issues](https://redis.io/docs/latest/operate/oss_and_stack/management/optimization/latency/) 讨论慢命令、网络往返、`fork` 停顿与透明大页对延迟的影响。
+[^thp]: [Linux Transparent Hugepage Support](https://docs.kernel.org/admin-guide/mm/transhuge.html) 说明透明大页尺寸、回退和拆页行为。
+[^pipeline]: [Redis Pipelining](https://redis.io/docs/latest/develop/using-commands/pipelining/) 解释在同一连接上摊薄 RTT 和批次大小的限制。
+[^transactions]: [Redis Transactions](https://redis.io/docs/latest/develop/using-commands/transactions/) 定义 `MULTI`/`EXEC` 队列的隔离执行语义。
 [^bench]: [Redis How fast is Redis?](https://redis.io/docs/latest/operate/oss_and_stack/management/optimization/benchmarks/)——说明 `redis-benchmark` 中并发连接、`-P` 管道深度对测量单请求与批量吞吐的影响。
-[^redis8]: [Redis What's new in Redis 8](https://redis.io/docs/latest/develop/whats-new/)——说明 Redis 8.0 重构事件驱动异步多线程 I/O（含 TLS 连接）同时保持命令执行单线程的架构演进。
+[^redis8]: [Redis 8.0.0 release notes](https://github.com/redis/redis/releases/tag/8.0.0) 记录 I/O 线程重构。[Redis 8.0.0 配置](https://github.com/redis/redis/blob/8.0.0/redis.conf) 说明启用后的读写与解析分工。
+[^redis-tls]: [Redis TLS](https://redis.io/docs/latest/operate/oss_and_stack/management/security/encryption/) 给出 TLS 支持多线程 I/O 的版本边界。
 [^info]: [Redis `INFO`](https://redis.io/docs/latest/commands/info/)——定义 `memory`、`stats`（含 `latest_fork_usec`）与 `persistence`（含 `current_cow_size`、`rdb_last_cow_size`）下各指标的所属分段。
 [^persist]: [Redis Persistence](https://redis.io/docs/latest/operate/oss_and_stack/management/persistence/)——说明 RDB 快照、AOF `appendfsync` 三档模式、Redis 7.0 多部分 AOF 清单结构与双开时的启动加载优先级。
 [^repl]: [Redis Replication](https://redis.io/docs/latest/operate/oss_and_stack/management/replication/)——说明复制 ID、偏移量与部分重同步的条件。

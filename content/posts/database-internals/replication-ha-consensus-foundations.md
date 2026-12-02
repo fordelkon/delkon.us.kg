@@ -31,7 +31,7 @@ tags: ["database", "go"]
 :::note[复制槽风险、目录膨胀与 PG 17/18 故障切换保护]
 主库维护**复制槽**（replication slot）后，会保留自所有槽位 `restart_lsn` 之后的 WAL 段；若消费端长期掉线或卡死，未清理的 WAL 会在 `pg_wal` 持续积累直至写满磁盘[^standby][^slot]。配置 `max_slot_wal_keep_size` 可在检查点时主动使超限滞后槽位失效（`wal_status = lost`）[^slot]；PostgreSQL 18 还新增 `idle_replication_slot_timeout`（默认 `0` 禁用，单位秒），在检查点核对 `inactive_since` 并自动使长期闲置的槽位失效（`invalidation_reason = 'idle_timeout'`）[^pg18slot]。此外，逻辑复制槽还会在 `pg_replication_slots.catalog_xmin` 上钉住历史系统目录版本以便解码旧 WAL——哪怕业务表几乎无写入，停滞的逻辑槽也会阻碍 `VACUUM` 清理系统目录死元组并推高事务 ID 回卷风险[^logical][^slot]。
 
-PostgreSQL 17 之前，逻辑槽只存在于主库，物理备库晋升后下游逻辑订阅会因丢失槽位进度而被迫重做同步。PostgreSQL 17/18 的**故障切换槽**（failover slot）通过三项配置协同打通断点[^failoverslots][^repconf]：在订阅或逻辑槽声明 `failover = true`，在备库开启 `sync_replication_slots = on`（配合 `primary_slot_name` 与 `hot_standby_feedback = on`）由 `slotsync` 后台同步槽位，并在主库配置 `synchronized_standby_slots` 强制逻辑 `walsender` 等待指定物理备库槽位先收齐并刷盘对应 WAL，确保晋升后的新主绝不落后于逻辑订阅端已消费的位置。
+仅在主库创建的逻辑槽不会随物理备库晋升自动出现。PostgreSQL 17/18 的**故障切换槽**（failover slot）通过三项配置协同打通断点[^failoverslots][^repconf]：在订阅或逻辑槽声明 `failover = true`，在备库开启 `sync_replication_slots = on`（配合 `primary_slot_name` 与 `hot_standby_feedback = on`）由 `slotsync` 后台同步槽位，并在主库配置 `synchronized_standby_slots` 强制逻辑 `walsender` 等待指定物理备库槽位先收齐并刷盘对应 WAL，使候选备库先收到下游将消费的 WAL。切换前还应在候选备库检查所需逻辑槽均已同步、持久且有效[^failoverslots]。
 :::
 
 ### 多主复制：多活场景与写冲突消解
@@ -40,7 +40,7 @@ PostgreSQL 17 之前，逻辑槽只存在于主库，物理备库晋升后下游
 
 1. **最后写入获胜**（Last-Write-Wins，LWW）：为写入附加物理时间戳并保留更大者。跨机房 NTP 偏移或回拨会让后发生的提交带上更小时间戳而被静默覆盖，造成数据丢失[^ddia]。
 2. **保留兄弟版本并自定义合并**：基于因果版本向量识别并发冲突，把多个并发写入产生的**兄弟版本**（siblings）一并保留，由写入钩子或读路径代码合并（如购物车商品求并集），前提是业务能容忍多版本暴露[^ddia]。
-3. **无冲突复制数据类型**（Conflict-Free Replicated Data Type，CRDT）：按同步载体分为两类——基于状态的**收敛型复制数据类型**（state-based CvRDT）将状态组织为偏序集上的**合并半格**（join-semilattice），`merge` 运算同时满足交换律、结合律与幂等律，仅靠全量状态合并即可容忍乱序与重复投递；基于操作的**可交换复制数据类型**（operation-based CmRDT）则直接广播并发满足交换律的更新操作（不经半格合并），要求底层传输提供因果有序且不重复的投递（或对操作额外去重幂等化），否则重复执行非幂等增量操作就会破坏收敛[^crdt]。PN-Counter 与 OR-Set 都能保证单对象最终一致，但 CRDT 无法跨行守住全局不变量（例如两座机房同时放行最后一单导致总库存跌破零）。
+3. **无冲突复制数据类型**（Conflict-Free Replicated Data Type，CRDT）：按同步载体分为两类——基于状态的**收敛型复制数据类型**（state-based CvRDT）将状态组织为偏序集上的**合并半格**（join-semilattice），`merge` 运算同时满足交换律、结合律与幂等律，仅靠全量状态合并即可容忍乱序与重复投递；基于操作的**可交换复制数据类型**（operation-based CmRDT）则直接广播并发满足交换律的更新操作（不经半格合并），要求底层传输提供因果有序且不重复的投递（或对操作额外去重幂等化），否则重复执行非幂等增量操作就会破坏收敛[^crdt]。PN-Counter 与 OR-Set 都能保证单对象最终一致，但 单靠合并计数无法维护库存非负约束；若要各地独立接受扣减，需要预先分配各地可用额度，或让扣减经共同协调。
 
 ### 无主复制：Dynamo 仲裁、草率仲裁与反熵修复
 
@@ -56,9 +56,9 @@ $$
 - 写等 3 个、读等 1 个，任一副本离线就无法凑齐写确认。
 - 写等 1 个、读等 3 个，读延迟取决于最慢的副本。
 
-当协调者从 $R$ 个副本读回多个版本时，会通过**读修复**（read repair）把观测到的最新版本写回落后副本以缩小差异[^dynamo]。同时需要区分两个经常混用的一致性术语：**线性化**（linearizability，又称强一致性）是单对象、受物理实时序约束的读写契约——每次读写必须像在「调用发起到响应返回」时间窗内的某一个原子瞬间生效，一旦某个读返回了新值，物理时间上更晚发起的任何读都不能再退回旧值[^linearizability][^ddia9]；而[第六篇讨论的可串行化](/posts/database-internals/transactions-isolation-anomalies/#调度冲突图与可恢复层级)是**可串行化**（serializability）事务隔离属性，仅要求多对象多操作事务等价于某一个全局串行执行序，不强制该顺序严格服从事务提交的墙上时钟先后（同时满足两者才称**严格可串行化**，strict serializability）[^ddia9]。
+当协调者从 $R$ 个副本读回多个版本时，会通过**读修复**（read repair）把观测到的最新版本写回落后副本以缩小差异[^dynamo]。同时需要区分两个经常混用的一致性术语：**线性化**（linearizability，又称强一致性）是单对象、受物理实时序约束的读写契约——每次读写必须像在「调用发起到响应返回」时间窗内的某一个原子瞬间生效，一旦某个读返回了新值，物理时间上更晚发起的任何读在没有其他写入时都不能再退回旧值[^linearizability][^ddia9]；而[第六篇讨论的可串行化](/posts/database-internals/transactions-isolation-anomalies/#调度冲突图与可恢复层级)是**可串行化**（serializability）事务隔离属性，仅要求多对象多操作事务等价于某一个全局串行执行序，只有在串行顺序还尊重不重叠事务的实时先后时，才称为**严格可串行化**（strict serializability）[^ddia9]。
 
-由此可见，$W + R > N$ 并不会自动提供线性化[^ddia][^ddia9]：如果某次写仅在 1 台副本落盘后因未凑齐 $W = 2$ 返回失败，那份已落盘的新值并未被撤销，后续读只要恰好采到它就会暴露「失败写入」；同样，并发写期间若同步或后台读修复尚未覆盖所有副本，两次顺序读取仍可能先读到新值、后读回旧值[^ddia][^ddia9]。当分区导致偏好列表不足 $W$ 台节点可达时，Dynamo 允许退化为**草率仲裁**（sloppy quorum）与**提示移交**（hinted handoff），暂时把写入寄存在其他节点上换取高写可用性——这会暂时破坏交集保证，直到分区恢复并归还提示数据[^dynamo]。Dynamo 原论文用**向量时钟**（vector clock）比较同一对象的版本：能判断先后时丢弃旧版，互不支配的并发版本则交给应用合并。副本间还用 Merkle 树比较同一键范围的摘要，只向下比较有差异的子树；需要传输的工作量取决于差异分布[^dynamo]。
+由此可见，$W + R > N$ 并不会自动提供线性化[^ddia][^ddia9]：设 $N=3$，$R=W=2$。一次写尚未完成，仅 A 收到新版。第一次读询问 A、B 后返回新版，第二次读随后询问 B、C 却返回旧版。若第一次读取未把新版同步写回仲裁集，就可能观察到这种回退。一次写超时也可能只留下部分副本，客户端须把结果视为未定[^ddia][^ddia9]。当分区导致偏好列表不足 $W$ 台节点可达时，Dynamo 允许退化为**草率仲裁**（sloppy quorum）与**提示移交**（hinted handoff），暂时把写入寄存在其他节点上换取高写可用性——这会暂时破坏交集保证，直到分区恢复并归还提示数据[^dynamo]。Dynamo 原论文用**向量时钟**（vector clock）比较同一对象的版本：能判断先后时丢弃旧版，互不支配的并发版本则交给应用合并。副本间还用 Merkle 树比较同一键范围的摘要，只向下比较有差异的子树；需要传输的工作量取决于差异分布[^dynamo]。
 
 ## 复制进度、同步边界与读一致性
 
@@ -103,7 +103,7 @@ flowchart TB
 | `off` | 不等本地 WAL 刷盘，也不等备库 | 主库崩溃或掉电可能丢近期事务，但不破坏先写日志顺序 |
 | `local` | 仅等待主库本地 WAL 落盘 | 主库单机可靠；主库毁损时备库可能缺末尾已确认事务 |
 | `remote_write` | 主库本地落盘 + 同步备库 `write_lsn` 越过提交位 | 扛住备库进程崩溃，但主备同时掉电仍可能丢失备库页缓存 |
-| `on`（默认） | 主库本地落盘 + 同步备库 `flush_lsn` 越过提交位 | 只要主备不共毁，已确认事务必在备库持久 WAL 中存在 |
+| `on`（默认） | 主库本地落盘 + 同步备库 `flush_lsn` 越过提交位 | 应答所需的同步备库已持久化该提交 |
 | `remote_apply` | 主库本地落盘 + 同步备库 `replay_lsn` 越过提交位 | 提交返回瞬间，该同步备库随后开启的新快照即可读取结果 |
 
 若保持 `synchronous_commit = on` 而将 `synchronous_standby_names` 留空，系统退化为「本地同步、备库全异步」。反之，一旦指定了同步备库数量却凑不齐在线节点，主库后续同步提交将无限期挂起等待，绝不会静默降级为异步提交[^sync][^repconf]。
@@ -119,7 +119,7 @@ DETAIL: The transaction has already committed locally, but might not have been r
 
 多备库下，`FIRST k (s1, s2, ...)` 按优先级列表锁定前 $k$ 个活跃备库（`sync_state = sync`），队首慢节点会直接拖慢主库；`ANY k (s1, ..., sm)` 则允许任意 $k$ 个备库应答即放行（`sync_state = quorum`）[^repconf]。设集群共有 1 台主库和 $m$ 台候选备库（总节点 $N = m + 1$），且 $1 \le k \le m$：
 - 写可用性容错：只要仍有至少 $k$ 台备库在线即可提交，因此最多容忍 $m - k$ 台备库掉线而不阻塞主库写入。
-- 零丢失（RPO 为 0）容错：每次确认的提交都至少保存在「主库 + $k$ 台备库 = $k + 1$ 个副本」上；只要永久损毁的节点不超过 $k$ 台（即使其中包括主库），至少还剩 $(k + 1) - k = 1$ 台备库保留该提交。
+- 在 `on` 或 `remote_apply` 等待持久化且存储正确履行刷盘承诺时，每次确认的提交都至少保存在「主库 + $k$ 台备库 = $k + 1$ 个副本」上；只要永久损毁的节点不超过 $k$ 台（即使其中包括主库），至少还剩一个持久副本保留该提交。
 
 若要求集群既能承受最多 $f$ 台备库维护或掉线而不阻塞写入（$m - k \ge f$），又能在任意 $f$ 个节点同时损毁时不丢失已确认提交（$k \ge f$），则须满足：
 
@@ -141,10 +141,10 @@ $$
 | 保证类型 | 无约束读备库典型违例 | PostgreSQL 备库工程解法 |
 | --- | --- | --- |
 | 写后读 | 下单后刷新列表命中滞后备库，订单消失 | 记录 `pg_current_wal_flush_lsn()` 与时间线，读等 `replay_lsn >= token`，超时回主库 |
-| 单调读 | 连续两次刷新打到不同备库，状态在已付和待付间回跳 | 会话上下文记录已见最高 LSN（或粘性路由），要求 `replay_lsn >= session_lsn` |
+| 单调读 | 连续两次刷新打到不同备库，状态在已付和待付间回跳 | 会话上下文记录已见最高 LSN（或在同一时间线上固定到同一健康副本），要求 `replay_lsn >= session_lsn` |
 | 一致前缀读 | 跨异步通道传播的问答出现「先见回答、不见问题」 | 单分片保提交序；跨分片附带因果版本向量或汇入统一日志[^terry13][^ddia] |
 
-使用 PostgreSQL LSN 令牌检查读备库进度时需要注意两项边界：第一，`pg_current_wal_flush_lsn()` 在主库完成本地同步提交后采样，是本次提交位置的保守上界（异步提交还可能尚未刷盘），可能高于你自己的提交记录，等待备库需带时间线校验与极短超时预算（如 50 ms 后兜底回主库），否则慢备库会反噬接口延迟[^admin]；第二，即使备库在后台追平越过了 `token`，已经打开的 `REPEATABLE READ` 或 `SERIALIZABLE` 事务快照绝不会自动推进，仍停留在最初获取快照时的可见边界上（参见[《快照结构与元组可见性判定》](/posts/database-internals/mvcc-snapshot-isolation-ssi/#快照结构与元组可见性判定)）[^snap]。
+使用 PostgreSQL LSN 令牌检查读备库进度时需要注意两项边界：第一，`pg_current_wal_flush_lsn()` 在主库完成本地同步提交后采样，是本次提交位置的保守上界（异步提交还可能尚未刷盘），可能高于你自己的提交记录，等待备库需带时间线校验与极短超时预算（如 50 ms 后兜底回主库），否则慢备库会反噬接口延迟[^admin]；第二，即使备库在后台追平越过了 `token`，备库上已经取得的 `REPEATABLE READ` 快照仍然固定（PostgreSQL 18 热备不支持 `SERIALIZABLE`）[^hotstandby]，仍停留在最初获取快照时的可见边界上（参见[《快照结构与元组可见性判定》](/posts/database-internals/mvcc-snapshot-isolation-ssi/#快照结构与元组可见性判定)）[^snap]。
 
 ## 故障切换、时间线对齐与脑裂围栏
 
@@ -169,8 +169,8 @@ $$
 
 PostgreSQL 用**时间线**（timeline）标定历史分叉[^rewind]。初始集群运行在时间线 `1`（WAL 文件前 8 位为 `00000001`）；备库 S1 晋升为新主后，会开启时间线 `2` 并生成记录分叉 LSN 的 `00000002.history` 文件[^standby]。如果孤立旧主 P 在断联后多写了哪怕一笔本地事务，网络恢复后绝不能直接挂回 S1 充当备库，必须先清理或导出分叉数据，再按条件二选一重新对齐：
 
-1. **增量回滚重对齐**（`pg_rewind`）：从两台机器最近共同分叉点前的检查点开始扫描 WAL，找出旧主分叉后改写过的所有数据页并从新主拉取覆盖，随后重放新时间线 WAL[^rewind]。`pg_rewind` 要求旧主已干净关停（或先走完单机崩溃恢复），分叉点检查点之后的必需历史 WAL 尚未被回收，且集群已启用 `wal_log_hints = on` 或 `data_checksums`（确保提示位修改也写全页日志，不漏页）——值得注意，自 PostgreSQL 18 起 `initdb` 默认开启 `data_checksums`（除非显式传入 `--no-data-checksums`），因此新初始化的 PostgreSQL 18 集群天然满足该前提；从无校验和旧版本升级而来的集群仍需确认开启 `wal_log_hints = on`[^rewind][^initdb]。
-2. **全量重建**（`pg_basebackup`）：不满足上述任意条件时，只能删除旧主目录重新拉取基础备份[^rewind]。
+1. **增量回滚重对齐**（`pg_rewind`）：从两台机器最近共同分叉点前的检查点开始扫描 WAL，找出旧主分叉后改写过的所有数据页并从新主拉取覆盖，随后重放新时间线 WAL[^rewind]。`pg_rewind` 要求旧主已干净关停（或先走完单机崩溃恢复），分叉点检查点之后的必需历史 WAL 尚未被回收，且集群已启用 `wal_log_hints = on` 或 `data_checksums`（确保提示位修改也写全页日志，不漏页）——值得注意，自 PostgreSQL 18 起 `initdb` 默认开启 `data_checksums`（除非显式传入 `--no-data-checksums`），因此新初始化的 PostgreSQL 18 集群默认满足校验和这一项，还需在目标端保持 `full_page_writes=on`；从无校验和旧版本升级而来的集群仍需确认开启 `wal_log_hints = on`[^rewind][^initdb]。
+2. **全量重建**（`pg_basebackup`）：不满足上述任意条件时，可从新主取一份新的基础备份到空目录，确认追平后再接回集群[^rewind]。
 
 ### 围栏令牌与租约时钟漂移陷阱
 
@@ -190,7 +190,7 @@ sequenceDiagram
  participant Store as 存储节点 (highest_epoch)
  N1->>Store: write(epoch=1, order:42)
  Store-->>N1: ACCEPTED (highest_epoch=1)
- Note over N1: VM 迁移/GC 停顿 12s，自以为租约仍有效
+ Note over N1: 检查租约后暂停 12s，恢复后沿用旧判定
  Coord->>N2: 租约到期，授出新任期 epoch=2
  Note over N1,Store: 围栏屏障窗口：N2 落盘前 N1 旧包仍可能溜过
  N2->>Store: write(epoch=2, _fence=N2)
@@ -199,9 +199,7 @@ sequenceDiagram
  Store-->>N1: REJECTED stale epoch=1 < 2
 ```
 
-在 PostgreSQL 高可用实践（例如 Patroni + etcd）中，这两层防护各司其职且不能互相替代[^patroni][^failover]：
-- **本地看门狗**自隔离（self-fencing）：Patroni 主库代理周期性向 Linux 内核 `/dev/watchdog` 喂狗续命。若节点丧失与 etcd 的租约联系或卡死未能按时降级 PostgreSQL，看门狗计时器归零后会硬重启整台宿主机，物理掐断旧主向本地盘继续写入（Patroni 3.0+ 的 `failsafe_mode` 仅在 etcd 自身全挂且主库通过 REST API 直连确认所有备库仍可达时才暂缓降级，遇到真隔离依然由看门狗兜底）[^patroni]。
-- **外部存储或网关屏障**：宿主机看门狗在计时器归零前的数秒内仍可能放行末尾写请求，也管不到已经发往共享存储、对象存储或连接池代理的在途数据包；因此凡涉及跨节点共享状态边界，仍须依靠存储端或网关层的单调 `epoch` 检验关上最后的窗口[^fencing]。
+例如 Patroni 可在失去领导者锁而无法及时降级时，用看门狗在期限内重启旧主。它保护该节点上的 PostgreSQL 进程。若系统还允许旧客户端向外部共享存储直接发写入，那个写入目标也要核验权限。新主可以先向受保护的目标安装新代次，等目标确认后再开放流量[^patroni][^fencing]。
 
 ## Raft 共识状态机与日志安全性
 
@@ -210,7 +208,7 @@ sequenceDiagram
 2. **有效性**（Validity）：被决定的值必须源自某个节点的提议；
 3. **终止性**（Termination）：所有正确节点最终都能作出决定。
 
-然而，Fischer、Lynch 与 Paterson 于 1985 年证明了著名的**分布式共识异步不可能性定理**（FLP impossibility）：在消息延迟没有时间上界的纯异步网络中，即便只允许 1 个节点发生静默崩溃故障，也不存在任何确定性共识协议能同时保证上述安全性（Agreement / Validity）与活性（Termination）[^flp]。Paxos 与 Raft 都不试图打破这一定理——它们在任意网络延误和分区下绝对守住安全性，转而假设网络在多数时段处于**部分同步**（partial synchrony），并借助**随机化选举超时**（randomized election timeout）打破对称僵局，以概率方式实现工程上的终止性[^raft][^flp]。关于分区下强一致性与可用性的全局权衡（CAP 与 PACELC 定理），参见[下一篇的系统光谱分析](/posts/database-internals/partitioning-sharding-distributed-txn/#cappacelc-与一致性光谱)。
+然而，Fischer、Lynch 与 Paterson 于 1985 年证明了著名的**分布式共识异步不可能性定理**（FLP impossibility）：在消息延迟没有时间上界的纯异步网络中，即便只允许 1 个节点发生静默崩溃故障，也不存在任何确定性共识协议能同时保证上述安全性（Agreement / Validity）与活性（Termination）[^flp]。在 Raft 的崩溃故障模型内，消息延迟和分区不会使两个不同值在同一日志位置提交。推进则需要能彼此通信的多数派，以及足以完成选举和复制的稳定时段。Raft 用随机选举超时减少平票[^raft][^flp]。关于分区下强一致性与可用性的全局权衡（CAP 与 PACELC），参见[下一篇的系统光谱分析](/posts/database-internals/partitioning-sharding-distributed-txn/#cappacelc-与一致性光谱)。
 
 ### 角色状态机、法定人数交集与选举限制
 
@@ -226,7 +224,7 @@ stateDiagram-v2
   Leader --> Follower: 发现更高任期
 ```
 
-协议核心围绕两个 RPC 运转：`Candidate` 群发 `RequestVote`（携带 `term`、`candidateId` 以及末端日志坐标 `(lastLogIndex, lastLogTerm)`）；`Leader` 群发 `AppendEntries`（空包充当心跳抑制选举，非空包携带前序检查点 `(prevLogIndex, prevLogTerm)` 与 `leaderCommit`）[^raft]。利用随机化选举超时（如 150 ms–300 ms），集群能快速打破选票平分，通常由先超时的少数候选者一轮拿齐多数票。
+协议核心围绕两个 RPC 运转：`Candidate` 群发 `RequestVote`（携带 `term`、`candidateId` 以及末端日志坐标 `(lastLogIndex, lastLogTerm)`）；`Leader` 群发 `AppendEntries`（空包充当心跳；请求携带前驱坐标 `(prevLogIndex, prevLogTerm)` 与 `leaderCommit`）[^raft]。利用随机化选举超时（如 150 ms–300 ms），集群能快速打破选票平分，通常由先超时的少数候选者一轮拿齐多数票。
 
 Raft 的安全性由三条紧密咬合的不变量保障[^raft]：
 
@@ -272,7 +270,7 @@ flowchart LR
 5. 正确提交规则：领导者只能通过多数派直接提交自己当前任期（`currentTerm`）生成的条目，旧任期前缀只能随当前任期条目一并复制而**间接提交**[^raft]。任期 4 中 S1 一旦先把一条任期 4 条目（如空屏障 `no-op`）复制到 S1–S3，三者最高任期立即升至 `4`，S5 就再也拿不到多数票。
 
 :::tip[为什么新任 Raft 领导者上任后会写一条空操作]
-新领导者刚当选时并不知道前任遗留日志的提交边界。立即追加并向多数派提交一条 `no-op` 记录，既利用间接提交规则推进前任安全前缀，又同步确立新的围栏代次屏障（并使 `ReadIndex` 得以安全推进）[^raft][^ongaro]。
+新领导者刚当选时并不知道前任遗留日志的提交边界。立即追加并向多数派提交一条 `no-op` 记录，既利用间接提交规则推进前任安全前缀，又满足 `ReadIndex` 对本任期已有提交的要求。外部存储仍需单独安装新代次[^raft][^ongaro]。
 :::
 
 ### 线性化只读优化与稳定性扩展：ReadIndex、LeaseRead、PreVote 与 CheckQuorum
@@ -280,363 +278,85 @@ flowchart LR
 除了写路径日志复制，生产级 Raft 引擎还需解决「如何在不写盘前提下做线性化只读」以及「如何防止局部网络抖动触发全群选举风暴」两大难题[^ongaro]：
 
 - **读索引**（ReadIndex，Ongaro 博士论文 §6.4）：如果领导者直接查本地状态机，一旦它已被隔在少数派而其余节点选出更高任期的新主，旧主就会返回陈旧读，破坏线性化。把只读请求也写进 Raft 日志虽然安全，却白白引入磁盘刷盘开销。`ReadIndex` 的做法是：在确保当前任期已至少提交过一条本任期条目（如上任 `no-op`）后，记录当前 `commitIndex` 作为 `readIndex`；随即向集群发一轮心跳确认自己仍得到多数派承认（尚未被废黜）；待本地状态机应用至 `lastApplied >= readIndex` 后直接本地执行查询返回[^ongaro]。
-- **租约读**（LeaseRead，Ongaro 博士论文 §6.4.1）：为省去每次读的那一轮多数派心跳 RTT，领导者用单调时钟维持一个严格短于最小选举超时（`electionTimeout`）的本地租约期，在租约有效期内直接本地提供线性化只读[^ongaro]。但 `LeaseRead` 隐含了与前文控制面租约完全相同的风险：一旦发生数秒级的虚拟机迁移、GC 停顿或主机时钟严重漂移（clock drift），租约在其余节点眼中早已过期并选出新主，旧主却仍自认持有租约而返回过期读[^ongaro][^fencing]。对实时一致性极严的系统往往宁愿付出一次心跳往返使用 `ReadIndex`。
+- **租约读**（lease read）允许领导者在已确认的租约期内本地回答读请求，省去一次多数派往返。安全条件包括时钟速率误差有界，且租约应短到保证其他节点仍不能选出新主。进程暂停后，如果单调钟继续走时且服务读前重新检查期限，旧主可以发现租约已过期。若暂停期间时钟停走、漂移超出假设，或检查与使用之间出现过长停顿，才有返回陈旧数据的风险[^ongaro][^fencing]。
 - **预投票**（PreVote，Ongaro 博士论文 §9.6）与**多数派存活检查**（CheckQuorum）：在非对称网络分区下，假设节点 `N3` 收不到主节点 `N1` 的心跳，却仍能向 `N2` 发包。标准 Raft 中 `N3` 会不断选举超时并把本地 `term` 刷得极高；一旦网络恢复、`N3` 带着虚高 `term` 发出 `RequestVote`，即使它日志落后拿不到选票，高 `term` 也会按规则迫使健康的 `N1` 立刻 `step_down` 触发全群无谓重选（任期膨胀风暴）[^ongaro]。`PreVote` 增加一轮试探阶段：超时节点先以不自增 `term` 的预候选身份询问多数派是否愿意投票；跟随者在最近一个选举超时内仍收到现役主心跳时一律拒绝预投票（且不修改自身 `term` 与 `votedFor`），从而彻底拦住孤立节点的 term 膨胀[^ongaro]。与之互补，`CheckQuorum` 要求领导者在每个选举超时窗口内检查自己是否仍能收到多数派心跳应答，一旦失去多数派即主动退位，防止被隔在少数派的旧主长期滞留于 `Leader` 状态[^ongaro]。
 
 ### 成员变更、日志压缩与如何管住 PostgreSQL 主库
 
-扩缩容修改集群成员配置时，直接异步切换配置会让新旧两套多数派同时各自成立造成双主；Raft 论文提出双阶段**联合共识**（$C_{\text{old,new}}$）[^raft]，而 Ongaro 在博士论文 §4.1 进一步详证了每次只增减 1 个节点的**单步成员变更**（single-server membership changes）如何通过更简单的不变量保证新旧配置下的任意多数派必有交集[^ongaro]。为了防止日志无限增长，节点定期生成状态机快照并截断旧日志，对大幅落后的跟随者则由领导者直接发送 `InstallSnapshot` RPC 对齐快照[^raft]。
+成员变更期间，Raft 论文的**联合共识**要求同时得到旧配置和新配置各自的多数同意，再切换到新配置[^raft]。Ongaro 博士论文还描述了单步变更：一次只增删一台服务器，前一项配置须先提交。作者后来给出跨任期反例并提出修正：新领导者还必须先提交自己任期中的一条日志，才能追加新的配置条目。相邻配置的多数派相交，只覆盖了安全论证的一部分[^ongaro][^raft-erratum]。
 
-在 PostgreSQL 高可用架构（如 Patroni + etcd）中，Raft 并不直接复制海量业务堆页——它只负责在极小的集群控制面上维护主节点租约、单调任期代次与各节点报告的最新 LSN，业务数据仍走 PostgreSQL 原生 WAL 流式复制；一旦触发切换，控制面代理基于 Raft 共识选出合格备库、用 Linux 看门狗自隔离或外部围栏拦截旧主，并在必要时触发 `pg_rewind` 收敛时间线[^patroni][^failover]。
+日志压缩处理另一个问题。节点可以用状态机快照替代已经应用的旧前缀。若跟随者需要的日志已被截断，领导者先发送 `InstallSnapshot`，再继续复制快照之后的条目[^raft]。
 
-## 实验：PG 回放暂停与 Raft 围栏模拟
+在 PostgreSQL 高可用架构（如 Patroni + etcd）中，Raft 并不直接复制海量业务堆页——它只负责在极小的集群控制面上维护主节点租约、单调任期代次与各节点报告的最新 LSN，业务数据仍走 PostgreSQL 原生 WAL 流式复制；一旦触发切换，控制面代理基于 Raft 共识选出合格备库、按部署方式隔离旧主，并在必要时触发 `pg_rewind` 收敛时间线[^patroni][^failover]。
 
-本节通过两组对照实验验证上述结论：第一组直接控制 PostgreSQL 18 物理备库的回放指针，区分 `flush_lsn` 与 `replay_lsn`，并完成时间线分叉 `pg_rewind` 验证；第二组运行单文件 Go 状态机模拟器，复现 Raft Figure 8 旧任期不可直接提交规则、RPC 遇高任期 `stepDown()` 退位、控制面换主后的数据面围栏窗口与旧主拦截。
+## 实验：观察备库回放与 Raft 提交边界
 
-### 实验一：PostgreSQL 18 物理备库暂停回放与时间线练习
+### 实验一：暂停回放后，备库收到了什么
 
-在提供 PostgreSQL 18 服务端工具的 Unix 环境中，用普通账号将下面脚本保存为 `pg18_repl_lab.sh` 并以 `bash pg18_repl_lab.sh` 执行（脚本通过函数子壳 `run_pg18_repl_lab() ( ... )` 隔离 `set -eu` 与 `trap cleanup EXIT`，因此即使误将整段贴进交互式 `bash`/`zsh` 终端，错误或退出清理也只会结束子壳，不会关闭当前终端会话）。脚本通过 `mktemp` 创建私有套接字目录，若默认临时目录路径超长，先将 `TMPDIR` 指向较短的可写目录[^rewind][^admin]：
+使用一主一备的 PostgreSQL 18 物理流复制测试集群。两边各开一个自动提交的 `psql` 会话，连接同一个数据库，备库需启用热备查询并允许实验账号暂停、恢复回放。以下各轮都用新查询取快照。主库先建表并插入基准行：
 
-```bash title="pg18_repl_lab.sh"
-#!/usr/bin/env bash
-run_pg18_repl_lab() (
-  set -eu
-  lab=$(mktemp -d)
-  cleanup() {
-    result=$?
-    trap - EXIT
-    for instance in s p; do
-      if [ -f "$lab/$instance/postmaster.pid" ]; then
-        pg_ctl -D "$lab/$instance" -m fast -w stop || result=1
-      fi
-    done
-    printf 'Lab files and logs: %s\n' "$lab"
-    exit "$result"
-  }
-  trap cleanup EXIT
-  trap 'exit 1' HUP INT TERM
-
-  export PGHOST="$lab" PGUSER=labuser PGDATABASE=postgres
-  # PG 18 initdb enables data_checksums by default; keep wal_log_hints=on for portability.
-  initdb -D "$lab/p" -U "$PGUSER" -A trust >/dev/null
-  printf "listen_addresses=''\nunix_socket_directories='%s'\nport=55431\nwal_log_hints=on\nwal_keep_size=128MB\n" \
-    "$lab" >> "$lab/p/postgresql.conf"
-  pg_ctl -D "$lab/p" -l "$lab/p.log" -w start
-
-  p() { psql -XAt -v ON_ERROR_STOP=1 -p 55431 "$@"; }
-  s() { psql -XAt -v ON_ERROR_STOP=1 -p 55432 "$@"; }
-  wait_cond() {
-    fn=$1
-    sql=$2
-    i=1
-    while [ "$i" -le 30 ]; do
-      [ "$("$fn" -c "$sql")" = t ] && return 0
-      sleep 1
-      i=$((i + 1))
-    done
-    return 1
-  }
-
-  # --- Phase 1: Initialize primary + physical standby ---
-  p -c 'CREATE TABLE receipt (id int PRIMARY KEY)'
-  pg_basebackup -h "$lab" -p 55431 -U "$PGUSER" -D "$lab/s" -R -X stream --checkpoint=fast
-  pg_ctl -D "$lab/s" -o '-p 55432' -l "$lab/s.log" -w start
-  p -c 'SELECT version()'; p -c 'SHOW synchronous_commit'; p -c 'SHOW synchronous_standby_names'
-  s -c 'SELECT pg_is_in_recovery()'
-
-  # --- Phase 2: Pause replay to separate flush_lsn vs replay_lsn ---
-  s -c 'SELECT pg_wal_replay_pause()'
-  p -c 'INSERT INTO receipt VALUES (0)'
-  wait_cond s "SELECT pg_get_wal_replay_pause_state() = 'paused'"
-
-  p -c 'INSERT INTO receipt VALUES (42)'
-  target=$(p -c 'SELECT pg_current_wal_flush_lsn()')
-  wait_cond s "SELECT pg_last_wal_receive_lsn() >= '$target'::pg_lsn"
-
-  p -c 'SELECT sync_state,sent_lsn,write_lsn,flush_lsn,replay_lsn FROM pg_stat_replication'
-  s -c "SELECT pg_last_wal_receive_lsn(),pg_last_wal_replay_lsn(),'$target'::pg_lsn"
-  s -c 'SELECT count(*) FROM receipt WHERE id=42'
-
-  s -c 'SELECT pg_wal_replay_resume()'
-  wait_cond s "SELECT pg_last_wal_replay_lsn() >= '$target'::pg_lsn"
-  s -c 'SELECT count(*) FROM receipt WHERE id=42'
-
-  # --- Phase 3: Timeline divergence and incremental pg_rewind ---
-  s -c 'SELECT pg_promote()'
-  s -c 'INSERT INTO receipt VALUES (99)'
-  s -c 'CHECKPOINT'
-  new_lsn=$(s -c 'SELECT pg_current_wal_flush_lsn()')
-  p -c 'INSERT INTO receipt VALUES (999)'
-  pg_ctl -D "$lab/p" -m fast -w stop
-  pg_rewind -R --target-pgdata="$lab/p" \
-    --source-server="host=$lab port=55432 user=$PGUSER dbname=postgres"
-  pg_ctl -D "$lab/p" -o '-p 55431' -l "$lab/p_rewound.log" -w start || {
-    tail -n 30 "$lab/p_rewound.log" >&2
-    exit 1
-  }
-  wait_cond p "SELECT pg_last_wal_replay_lsn() >= '$new_lsn'::pg_lsn"
-  p -c "SELECT pg_is_in_recovery(), count(*) FILTER (WHERE id=99) AS new_ok, count(*) FILTER (WHERE id=999) AS diverged FROM receipt"
-)
-run_pg18_repl_lab
+```sql
+SET synchronous_commit = local;
+CREATE TABLE replay_demo (id integer PRIMARY KEY);
+INSERT INTO replay_demo VALUES (1);
 ```
 
-在 PostgreSQL 18.6 的一次实测中，前两阶段使用默认的 `synchronous_commit = on` 和空同步列表，`sync_state` 显示 `async`。插入订单 `42` 后，主库刷盘位置与备库接收位置都到达目标 LSN；备库处于 `paused` 态时 `replay_lsn` 仍小于目标，查询订单 `42` 的计数为 `0`，调用 `pg_wal_replay_resume()` 追平后计数变为 `1`（注意主库视图更新可能略滞后于直接在备库调用查询函数）[^admin]。第三阶段晋升备库 `s` 并写入 `99` 后，旧主 `p` 上的分叉写入 `999` 在执行 `pg_rewind -R`（依赖提前保留至共同检查点之后的 WAL 段与 `data_checksums` / `wal_log_hints=on`）并重新启动为备库后被增量回滚覆盖，最终验收查询呈现 `new_ok=1`、`diverged=0`[^rewind]。
+在备库运行 `SELECT * FROM replay_demo;`，等它返回 `1` 后执行 `SELECT pg_wal_replay_pause();`。这只是提出暂停请求。在主库执行 `INSERT INTO replay_demo VALUES (2);` 产生一点 WAL，再到备库查询 `SELECT pg_get_wal_replay_pause_state();`，等结果变为 `paused`。此时才在主库插入要观察的订单：
 
-### 实验二：Go Raft 共识、Figure 8 规则与存储围栏模拟
+```sql
+INSERT INTO replay_demo VALUES (42);
+SELECT pg_current_wal_flush_lsn() AS target;
+```
 
-实验一运行的是真实 PostgreSQL 进程，只涉及流式 WAL 复制而非协议内部选主；要精确验证 Raft Figure 8 提交限制、任期回退与围栏屏障窗口，本实验改用单文件零依赖的 Go 实现确定性状态机模拟。分布式共识与高可用控制面（如 Go 实现的 `etcd/raft` 与 CockroachDB，以及 Patroni 依赖的 etcd 协调层）天然围绕「节点状态、有序日志切片与清晰的 RPC 边界」建模：Go 用结构体方法 `requestVote()` / `appendEntries()` 与 `map[int]bool` 计票表直接表达协议语义，无需为可变切片互借或位掩码计票引入额外生命周期与位运算噪音；同时在无定时器与 goroutine 竞态的同步调度下，`elect()` 与 `syncLog()` 每次运行都确定复现一致的日志截断与围栏交错顺序。
+记下查询返回的 LSN。主库已本地同步提交，因此订单 42 的提交记录末尾不晚于 `target`。在备库的 `psql` 输入下面的命令，粘贴该 LSN，然后重复查询到 `received` 为真[^admin]。
 
-模拟代码在日志索引 `0` 放入哨兵条目（`term = 0`）简化前驱检查，在 `syncLog()` 中按 `matchIdx` 排序中位数并核对 `l.log[q].term == l.term` 落实 Figure 8 规则，并在 `requestVote()`、`appendEntries()` 及两处 RPC 响应检查中统一调用 `stepDown()` 守住更高任期退位不变量，从而在 Part 2 清晰解剖「新主 `N2` 已在 Raft 控制面当选并提交 `noop:fence=2`，但尚未把 `epoch=2` 写入 `StorageNode` 数据面」这段真实存在的围栏屏障窗口。
+```sql
+\prompt 'Primary target LSN: ' target
+SELECT pg_last_wal_receive_lsn() >= :'target'::pg_lsn AS received,
+       pg_last_wal_replay_lsn() >= :'target'::pg_lsn AS replayed,
+       EXISTS (SELECT FROM replay_demo WHERE id = 42) AS visible;
+```
 
-将下方源码保存为 `raft_fencing_sim.go`，在安装 Go（本篇验证使用 Go 1.25.4，仅依赖标准库）的环境中运行 `go run raft_fencing_sim.go`：
+在 PostgreSQL 18.6 的测试主备上，暂停期间得到 `t | f | f`。执行 `SELECT pg_wal_replay_resume();`，等回放到达目标后重新执行查询，预期为 `t | t | t`。若未能在实验预定时间内收到目标位置，也先恢复回放，再检查复制连接。结束后在主库执行 `DROP TABLE replay_demo;`。实验复现的是传输进度和查询可见性的差别；判断能否安全提升某个备库还需检查时间线和围栏。
 
-```go title="raft_fencing_sim.go"
+### 实验二：同样是三票，为什么只有一次能提交
+
+Raft 论文 Figure 8 的关键可以写成一个 Go 函数。输入是领导者日志各位置的任期、五台投票节点各自已匹配的最高索引（含领导者自身），以及当前提交位置。假定成员固定、索引 0 是哨兵，所有匹配索引都是本任期确认的有效范围。保存为 `raft_commit.go`，运行 `go run raft_commit.go`。
+
+```go title="raft_commit.go"
 package main
 
 import (
 	"fmt"
-	"slices"
+	"sort"
 )
 
-const (
-	Follower  = "Follower"
-	Candidate = "Candidate"
-	Leader    = "Leader"
-)
-
-type Entry struct {
-	term int
-	cmd  string
-}
-
-func (e Entry) String() string { return e.cmd }
-
-type StorageNode struct {
-	epoch int
-	kv    map[string]string
-}
-
-func (s *StorageNode) write(epoch int, k, v string) (bool, string) {
-	if epoch < s.epoch {
-		return false, fmt.Sprintf("REJECTED stale epoch=%d < %d", epoch, s.epoch)
+func advance(commit, term int, logTerms, matched []int) int {
+	sorted := append([]int(nil), matched...)
+	sort.Ints(sorted)
+	// At least a strict majority has matched this index.
+	candidate := sorted[(len(sorted)-1)/2]
+	if candidate > commit && logTerms[candidate] == term {
+		return candidate
 	}
-	s.epoch, s.kv[k] = epoch, v
-	return true, fmt.Sprintf("ACCEPTED epoch=%d %s=%s", epoch, k, v)
-}
-
-type RaftNode struct {
-	term, votedFor, commitIdx int
-	role                      string
-	log                       []Entry
-	matchIdx                  []int
-}
-
-func newCluster(n int) []*RaftNode {
-	nodes := make([]*RaftNode, n)
-	for i := range nodes {
-		// Index 0 holds a sentinel entry (term 0) so prevLogIndex needs no 0-guards.
-		nodes[i] = &RaftNode{
-			role: Follower, votedFor: -1,
-			log: make([]Entry, 1), matchIdx: make([]int, n),
-		}
-	}
-	return nodes
-}
-
-func (r *RaftNode) stepDown(t int) {
-	if t > r.term {
-		r.term, r.role, r.votedFor = t, Follower, -1
-	}
-}
-
-func (r *RaftNode) requestVote(term, cand, lt, li int) (int, bool) {
-	r.stepDown(term)
-	myLI := len(r.log) - 1
-	upToDate := lt > r.log[myLI].term || (lt == r.log[myLI].term && li >= myLI)
-	if term == r.term && upToDate && (r.votedFor == -1 || r.votedFor == cand) {
-		r.votedFor = cand
-		return r.term, true
-	}
-	return r.term, false
-}
-
-func (r *RaftNode) appendEntries(
-	term, pIdx, pTerm, commit int, entries []Entry,
-) (int, int, bool) {
-	if term < r.term {
-		return r.term, 0, false
-	}
-	r.stepDown(term)
-	if r.role == Candidate {
-		r.role = Follower
-	}
-	if pIdx >= len(r.log) || r.log[pIdx].term != pTerm {
-		return r.term, 0, false
-	}
-	for k, e := range entries {
-		if i := pIdx + 1 + k; i == len(r.log) || r.log[i].term != e.term {
-			r.log = append(r.log[:i], entries[k:]...)
-			break
-		}
-	}
-	matched := pIdx + len(entries)
-	if commit > r.commitIdx {
-		r.commitIdx = min(commit, matched)
-	}
-	return r.term, matched, true
-}
-
-func elect(nodes []*RaftNode, cand int, peers []int) bool {
-	c := nodes[cand]
-	c.term, c.role, c.votedFor = c.term+1, Candidate, cand
-	li := len(c.log) - 1
-	votes := map[int]bool{cand: true}
-	for _, p := range peers {
-		if p == cand {
-			continue
-		}
-		if t, ok := nodes[p].requestVote(c.term, cand, c.log[li].term, li); t > c.term {
-			c.stepDown(t)
-			return false
-		} else if ok {
-			votes[p] = true
-		}
-	}
-	if len(votes) <= len(nodes)/2 {
-		c.role = Follower
-		return false
-	}
-	c.role = Leader
-	c.matchIdx = make([]int, len(nodes))
-	c.matchIdx[cand] = li
-	return true
-}
-
-func syncLog(nodes []*RaftNode, ldr int, cmd string, peers ...int) {
-	l := nodes[ldr]
-	if cmd != "" {
-		l.log = append(l.log, Entry{l.term, cmd})
-		l.matchIdx[ldr] = len(l.log) - 1
-	}
-	for _, peer := range peers {
-		if peer == ldr || l.role != Leader {
-			continue
-		}
-		for pIdx := len(l.log) - 1; pIdx >= 0 && l.role == Leader; pIdx-- {
-			if l.matchIdx[peer] >= len(l.log)-1 {
-				break
-			}
-			t, matched, ok := nodes[peer].appendEntries(
-				l.term, pIdx, l.log[pIdx].term, l.commitIdx, l.log[pIdx+1:],
-			)
-			if t > l.term {
-				l.stepDown(t)
-				break
-			}
-			if !ok {
-				continue
-			}
-			l.matchIdx[peer] = max(l.matchIdx[peer], matched)
-			m := slices.Clone(l.matchIdx)
-			slices.Sort(m)
-			// Raft Figure 8: only directly commit current-term entries.
-			if q := m[(len(m)-1)/2]; q > l.commitIdx && l.log[q].term == l.term {
-				l.commitIdx = q
-			}
-		}
-	}
-}
-
-func must(ok bool) {
-	if !ok {
-		panic("raft simulation invariant failed")
-	}
+	return commit
 }
 
 func main() {
-	// Part 1: Raft Figure 8 — old-term majority cannot commit directly.
-	f8 := newCluster(5)
-	must(elect(f8, 0, []int{0, 1, 2}))
-	f8[0].role = Follower
-	must(elect(f8, 0, []int{0, 1, 2})) // Term 2: S1 replicates old:t2 to S2.
-	syncLog(f8, 0, "old:t2", 1)
-	f8[0].role = Follower
-	// S5 catches up to term 2 on try 1, then wins term 3 and appends rival:t3.
-	must(!elect(f8, 4, []int{2, 3, 4}) && elect(f8, 4, []int{2, 3, 4}))
-	syncLog(f8, 4, "rival:t3")
-	f8[4].role = Follower
-	// S1 catches up past term 3 and wins term 4 on {S1..S4}.
-	must(!elect(f8, 0, []int{0, 1, 2, 3}) && elect(f8, 0, []int{0, 1, 2, 3}))
-	syncLog(f8, 0, "", 1, 2) // old:t2 on {S1, S2, S3} (3/5) cannot commit.
-	must(f8[0].commitIdx == 0)
-	fmt.Printf("fig8_old_term_majority: term=%d commit_idx=%d\n",
-		f8[0].term, f8[0].commitIdx)
-
-	syncLog(f8, 0, "noop:t4", 1, 2) // Current term commits both (idx=1, 2).
-	must(f8[0].commitIdx == 2)
-	// First fails in term 4 (voted for S1); second fails in term 5 (S2/S3 lastLogTerm=4).
-	must(!elect(f8, 4, []int{1, 2, 3, 4}) && !elect(f8, 4, []int{1, 2, 3, 4}))
-	fmt.Printf("fig8_cur_term_commit:   term=%d commit_idx=%d s5_t5_ok=false\n",
-		f8[0].term, f8[0].commitIdx)
-
-	// Part 2: Partition, fencing barrier window, and RPC stepDown.
-	c := newCluster(3)
-	st := StorageNode{kv: make(map[string]string)}
-	mustWrite := func(epoch int, k, v string, want bool) string {
-		ok, msg := st.write(epoch, k, v)
-		must(ok == want)
-		return msg
-	}
-	must(elect(c, 0, []int{0, 1, 2}))
-	syncLog(c, 0, "order:42=paid", 1, 2)
-	fmt.Printf("phase1_normal: %s\n", mustWrite(c[0].term, "order:42", "paid", true))
-
-	syncLog(c, 0, "order:43=stale") // Minority {N1} stays uncommitted.
-	must(c[0].commitIdx == 1 && elect(c, 1, []int{1, 2}))
-	syncLog(c, 1, "noop:fence=2", 2)
-	// Window before N2 installs _fence(epoch=2): zombie N1 (epoch=1) slips through.
-	m2 := mustWrite(c[0].term, "order:43", "zombie_pre", true)
-	fmt.Printf("phase2_pre_fence_window: %s\n", m2)
-	fmt.Printf("phase3_install_fence:    %s\n", mustWrite(c[1].term, "_fence", "N2", true))
-
-	m4 := mustWrite(c[0].term, "order:43", "zombie_post", false)
-	must(st.kv["order:43"] == "zombie_pre")
-	syncLog(c, 1, "order:44=shipped", 2)
-	m5 := mustWrite(c[1].term, "order:44", "shipped", true)
-	fmt.Printf("phase4_post_fence: %s | %s\n", m4, m5)
-
-	// Partition heals: N1's stale AE gets term=2 -> stepDown, then catches up.
-	syncLog(c, 0, "", 1)
-	must(c[0].role == Follower && c[0].term == 2)
-	syncLog(c, 1, "", 0)
-	want := []Entry{{1, "order:42=paid"}, {2, "noop:fence=2"}, {2, "order:44=shipped"}}
-	must(slices.Equal(c[0].log[1:], want))
-	fmt.Printf("phase5_healed: N1_role=%s N1_term=%d log=%q\n",
-		c[0].role, c[0].term, c[0].log[1:])
+	terms := []int{0, 1, 2, 4}
+	old := advance(1, 4, terms, []int{3, 2, 2, 1, 1})
+	current := advance(old, 4, terms, []int{3, 3, 3, 1, 1})
+	fmt.Println(old, current)
 }
 ```
 
-实测输出如下：
-
-```text
-fig8_old_term_majority: term=4 commit_idx=0
-fig8_cur_term_commit:   term=4 commit_idx=2 s5_t5_ok=false
-phase1_normal: ACCEPTED epoch=1 order:42=paid
-phase2_pre_fence_window: ACCEPTED epoch=1 order:43=zombie_pre
-phase3_install_fence:    ACCEPTED epoch=2 _fence=N2
-phase4_post_fence: REJECTED stale epoch=1 < 2 | ACCEPTED epoch=2 order:44=shipped
-phase5_healed: N1_role=Follower N1_term=2 log=["order:42=paid" "noop:fence=2" "order:44=shipped"]
-```
-
-Part 1 证实即使 `old:t2` 在任期 4 已经落在 3/5 多数派上，`commit_idx` 仍保持 `0`，直到 `noop:t4` 达到多数派才一并推进至 `2` 并彻底封死 `S5` 的任期 5 反扑；Part 2 则刻画了控制面与存储面的分工——在 `N2` 当选并提交 `noop:fence=2` 之后、尚未把 `epoch=2` 刷到 `StorageNode` 的瞬间窗口，僵尸 `N1` 仍有机会写穿，唯有存储节点落盘新 `epoch` 才能彻底拒收旧主迟到写入；分区愈合后，`N1` 的旧 `appendEntries()` 调用从 `N2` 收到更高任期响应（`term=2`）并经 `stepDown()` 自动退回 `Follower`，随后在同步阶段截断未提交的 `order:43=stale`。如果后续业务看板还要异步消费逻辑变更来更新日汇总，则需进一步按[投影的消费水位与幂等逻辑](/posts/database-internals/denormalization-query-oriented-modeling/#cqrsoutbox-与变更日志投影)衡量延迟。
+输出 `1 3`。第一轮多数派已经确认索引 2，但这个位置属于任期 2，任期 4 的领导者仍保留提交位置 1。第二轮多数派确认本任期的索引 3，提交位置直接前进到 3，索引 2 也随前缀一起提交。函数只接收已由复制协议验证的位置，日志匹配、投票和持久化须由调用方保证[^raft]。下游若再用这条日志更新报表，还要跟踪[投影的消费水位与幂等逻辑](/posts/database-internals/denormalization-query-oriented-modeling/#cqrsoutbox-与变更日志投影)。
 
 ## 总结
 
-- 单主复制把写序集中在唯一主库：物理流复制传递全集群页变更且可直接晋升，逻辑复制输出表级行变更并依赖 `REPLICA IDENTITY`、物理槽位保护（`max_slot_wal_keep_size`、PostgreSQL 18 `idle_replication_slot_timeout` 与 `failover` 槽位同步）来防目录 `catalog_xmin` 膨胀与切换断点；多主面临 LWW 时钟丢数，CRDT 中只有状态型 CvRDT 通过半格幂等合并容忍重复投递，操作型 CmRDT 须依赖因果不重复通道；无主复制的 $W+R>N$ 并不自动提供线性化，仍须读修复与 Merkle 反熵兜底。
-- `sent_lsn`、`write_lsn`、`flush_lsn`、`replay_lsn` 刻画发送、页缓存、落盘与应用四道边界；`synchronous_commit` 取消等待会留下「已本地提交但未必已同步」的隐患，而 `ANY k` 须满足 $k \ge f$ 与 $m \ge 2f$ 才同时扛住 $f$ 节点停写与丢数。
-- Bayou（1994）给出写后读、单调读、写跟随读与单调写，Terry（2013）与 DDIA 补入一致前缀读；用 PostgreSQL LSN 令牌检验备库时须校对时间线并设回源兜底，且已打开的可重复读事务快照不会随回放自动前进。
-- 备库已刷盘未回放的 WAL 只计入 RTO；PostgreSQL 18 默认启用 `data_checksums`（`--no-data-checksums` 可关闭）开箱满足 `pg_rewind` 前提，而防止旧主脑裂写入须把本地 Linux 看门狗自隔离与外部存储端单调 `epoch` 围栏叠在一起。
-- FLP 定理排除了异步网络下确定性共识同时保安全与终止的可能，Raft 靠多数派交集、选举限制与「只直接提交当前任期条目」守住日志安全，再配合 `ReadIndex` / `LeaseRead` 与 `PreVote` / `CheckQuorum` 兼顾线性化只读和分区稳定性。
+备库读不到刚提交的订单时，先检查它与主库是否在同一条历史上，再问两个问题：提交记录是否已落到该备库，以及查询取快照前是否已重放到那里。前者影响主库毁损后的可恢复性，后者决定当前查询能否看见订单。
+
+故障切换还要解决旧主能否继续写入。Raft 通过多数派和任期规则守住其自身的已提交日志。若业务数据库走独立的 WAL 复制链路，选主之后仍需核对候选备库的数据进度，并在实际接受写入的位置隔离旧主。
 
 下一篇[《数据库内核（十）：分区、分片重平衡与分布式事务》](/posts/database-internals/partitioning-sharding-distributed-txn/#单库分区裁剪与跨节点分片边界)跨出单分片边界，讨论如何将数据拆到多组主库上、如何无丢写地迁移范围所有权，以及跨片原子提交与长活补偿的代价。
 
@@ -656,7 +376,7 @@ Part 1 证实即使 `old:t2` 在任期 4 已经落在 3/5 多数派上，`commit
 [^ddia9]: [Martin Kleppmann，《Designing Data-Intensive Applications》第一版第 9 章](https://www.oreilly.com/library/view/designing-data-intensive-applications/9781491903063/ch09.html)——区分线性化（Linearizability）与可串行化（Serializability），并论证仲裁读为何不自动等价线性化以及线性化与共识的关系。
 [^linearizability]: [Maurice P. Herlihy & Jeannette M. Wing: Linearizability: A Correctness Condition for Concurrent Objects (ACM TOPLAS 1990)](https://dl.acm.org/doi/pdf/10.1145/78969.78972)——形式化定义基于实时区间与线性化点的单对象强一致性条件。
 [^crdt]: [Marc Shapiro 等: Convergent and Commutative Replicated Data Types (INRIA RR-7506)](https://inria.hal.science/inria-00555588v1/document)——形式化区分状态型 CvRDT（合并半格与幂等去重）和操作型 CmRDT（可交换操作与因果不重复投递要求）。
-[^dynamo]: DeCandia 等，[Dynamo: Amazon’s Highly Available Key-value Store](https://assets.amazon.science/ac/1d/eb50c4064c538c8ac440ce6a1d91/dynamo-amazons-highly-available-key-value-store.pdf)，§4.4–4.7 分别说明向量时钟、读写协调、读修复、提示移交和 Merkle 树反熵。
+[^dynamo]: DeCandia 等，[Dynamo: Amazon’s Highly Available Key-value Store](https://www.amazon.science/publications/dynamo-amazons-highly-available-key-value-store)，§4.4–4.7 分别说明向量时钟、读写协调、读修复、提示移交和 Merkle 树反熵。
 [^stats]: [PostgreSQL 18: `pg_stat_replication`](https://www.postgresql.org/docs/18/monitoring-stats.html#MONITORING-PG-STAT-REPLICATION-VIEW)——定义四个 LSN 位置与滞后时间统计含义。
 [^sync]: [PostgreSQL 18: `synchronous_commit`](https://www.postgresql.org/docs/18/runtime-config-wal.html#GUC-SYNCHRONOUS-COMMIT)——列出五档提交模式对应的持久化与可见性保证。
 [^repconf]: [PostgreSQL 18: Replication Settings](https://www.postgresql.org/docs/18/runtime-config-replication.html#GUC-SYNCHRONOUS-STANDBY-NAMES)——定义 `FIRST k` / `ANY k` 语法、无同步备库等待行为、热备延迟及槽位同步相关参数。
@@ -671,5 +391,6 @@ Part 1 证实即使 `old:t2` 在任期 4 已经落在 3/5 多数派上，`commit
 [^fencing]: [Martin Kleppmann: How to do distributed locking](https://martin.kleppmann.com/2016/02/08/how-to-do-distributed-locking.html)——论证物理时钟租约失效原因与存储端单调 fencing token 检验。
 [^flp]: [Michael J. Fischer, Nancy A. Lynch & Michael S. Paterson: Impossibility of Distributed Consensus with One Faulty Process (JACM 1985)](https://groups.csail.mit.edu/tds/papers/Lynch/jacm85.pdf)——证明纯异步网络下单节点静默崩溃场景下确定性共识的不可能性（FLP 定理）。
 [^raft]: [Diego Ongaro & John Ousterhout: In Search of an Understandable Consensus Algorithm (Raft)](https://raft.github.io/raft.pdf)——§5.2–5.4 阐述任期、选举限制与 Figure 8 反例，§6–7 说明联合共识与快照压缩。
+[^raft-erratum]: Diego Ongaro，[Bug in single-server membership changes](https://groups.google.com/g/raft-dev/c/t4xj6dJTP6E)，给出跨任期竞争配置的反例与修正条件。
 [^ongaro]: [Diego Ongaro: Consensus: Bridging Theory and Practice (Stanford PhD Thesis)](https://web.stanford.edu/~ouster/cgi-bin/papers/OngaroPhD.pdf)——§4.1 详述单步成员变更安全性，§6.4 详述 `ReadIndex` 与 §6.4.1 时钟租约读，§9.6 提出防任期膨胀的 `PreVote` 扩展。
-[^patroni]: [Patroni Documentation](https://patroni.readthedocs.io/)——展示结合 etcd/Consul 共识租约、Linux 看门狗自隔离（`watchdog`）、`failsafe_mode` 与 `pg_rewind` 管理 PostgreSQL 主库的工程模式。
+[^patroni]: [Patroni, Watchdog support](https://patroni.readthedocs.io/en/latest/watchdog.html) 与 [Replication modes](https://patroni.readthedocs.io/en/latest/replication_modes.html) 说明领导者锁、自隔离和同步复制在故障切换中的作用。

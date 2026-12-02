@@ -30,14 +30,14 @@ flowchart TB
 
 在单台 PostgreSQL 18 实例中，可以把逻辑表 `orders` 声明为父表，再按范围（`RANGE`）、列表（`LIST`）或哈希（`HASH`）三种方式拆分子分区[^pg]。以按 `day` 做范围分区为例，真正存储堆元组与索引的是 `jan`、`feb` 等子分区表：一月分区覆盖左闭右开区间 `[2027-01-01, 2027-02-01)`，二月从 `2027-02-01` 开始。插入 `2027-02-01` 的订单时，引擎自动把它路由进 `feb`，绝不会在两个子表各存一份；若没有任何子分区（且未定义 `DEFAULT` 分区）能接纳该值，写入直接报错拒绝[^pg]。
 
-需要注意，直至 PostgreSQL 18，官方仍未合入原生的 `ALTER TABLE ... SPLIT PARTITION` 或 `MERGE PARTITIONS` 语法[^pg]。线上若想把某个月的大分区一分为二或合并历史分区，仍需先用 `DETACH PARTITION [CONCURRENTLY]` 解绑旧表，再手工新建目标子表并把元组重路由进去。
+PostgreSQL 18 提供 `ATTACH PARTITION` 和 `DETACH PARTITION`。要改变既有范围，可在维护事务中拆下旧表、迁移数据并挂接新表。允许持续写入时还要处理切换期间落入该范围的写请求[^pg]。
 
 当查询携带条件 `WHERE day >= DATE '2027-01-01' AND day < DATE '2027-02-01'` 时，优化器可以直接证明二月及以后各子分区的下界都大于或等于查询的排他上界、不可能出现匹配行，从而跳过这些子表——这叫**分区裁剪**（partition pruning），PostgreSQL 18 默认开启 `enable_partition_pruning = on`[^pg]。**分区裁剪依靠的是区间边界的逻辑证明，而不是子表上的 B-树索引**：即使计划节点对 `jan` 选择了全表顺序扫描（`Seq Scan on jan`），依然已经成功排除了 `feb`；反之，在每张子表上给 `id` 建好 B-树索引，仅凭 `WHERE id = 501` 仍无法推知该行落在哪一个月，必须依次检索所有子分区[^pg]。
 
 PostgreSQL 18 区分**编译期裁剪**（planning-time pruning）与**执行期裁剪**（execution-time pruning），其中执行期裁剪又按参数获知时机细分为两个阶段[^pg]：
 
 - 编译期裁剪：查询条件为常量或 `IMMUTABLE` 表达式时，优化器在生成执行计划前就剔除无关子表；被排除的子表压根不会出现在计划树中，执行期也无需对其加锁[^pg]。
-- 执行器初始化阶段裁剪（initialization-time pruning）：当条件依赖 `PREPARE`/`EXECUTE` 通用计划（generic plan）的绑定参数，或依赖不关联外层行的 `InitPlan` 标量子查询等在执行启动瞬间即可求值的运行期参数时，计划树的 `Append` / `MergeAppend` 节点在规划期仍保留候选子表；待到执行器初始化子计划前，立即剪除无关分区。在 `EXPLAIN (ANALYZE)` 输出中，`Append` 节点会显示 `Subplans Removed: N`，而被移除的子分区扫描节点不会出现在最终计划树里（但因规划期仍挂在树上，执行启动前仍需先获取其表锁）[^pg]。
+- 执行器初始化阶段裁剪（initialization-time pruning）：当条件依赖 `PREPARE`/`EXECUTE` 通用计划（generic plan）的绑定参数等初始化时已知的值时，计划树的 `Append` / `MergeAppend` 节点在规划期仍保留候选子表；待到执行器初始化子计划前，立即剪除无关分区。在 `EXPLAIN (ANALYZE)` 输出中，`Append` 节点会显示 `Subplans Removed: N`，而被移除的子分区扫描节点不会出现在最终计划树里（但因规划期仍挂在树上，执行启动前仍需先获取其表锁）[^pg]。
 - 实际执行重扫阶段裁剪（execution-time rescan pruning）：当条件依赖随外层迭代不断变化的参数（例如 `Nested Loop` 连接的内表参数化扫描或关联子查询）时，执行器必须先初始化全部候选子表，并在每次重扫时动态跳过不匹配分区；整轮执行一次都未命中的子表会保留在 `EXPLAIN (ANALYZE)` 计划树中，并标记为 `(never executed)`[^pg]。
 
 ### 单节点分区与分布式分片的边界
@@ -51,7 +51,7 @@ PostgreSQL 18 区分**编译期裁剪**（planning-time pruning）与**执行期
 | 与复制的关系 | 同一份分区树整体随物理流复制到备机 | 复制拷贝同一所有者的状态，分片拆分不同键范围的所有权 |
 | 跨组查询与事务成本 | 仍在同一本地锁管理器与单一事务快照内完成 | 涉及网络扇出、分布式连接、重平衡窗口与跨节点协调提交 |
 
-换言之，如上一篇所述，在分片 B 后面加挂两台只读备机，能分担读流量和提供故障切换容灾，却无法分摊分片 B 主库的写入压力；只有把 `[50, 75)` 这段键范围的所有权迁给分片 C，才能把写入并发拆成两半。
+换言之，如上一篇所述，在分片 B 后面加挂两台只读备机，能分担读流量和提供故障切换容灾，却无法分摊分片 B 主库的写入压力；只有把 `[50, 75)` 这段键范围的所有权迁给分片 C，才能把这个范围的后续写入交给 C；具体分走多少流量取决于键的热度。
 
 ## 分片策略、热点拆分与二级索引
 
@@ -80,7 +80,7 @@ MongoDB 8.0 在评估分片键时总结了三条决定集群能否水平扩展�
 
 当单个租户占了九成写入流量，可把分片键改为 `(tenant_id, bucket)`。按 `bucket = hash(order_id) % B` 把该租户的订单分入 $B$ 个桶，再把桶分配到不同分片[^key]。例如 8 个桶分给 8 个分片时，单笔订单可以直接路由，全租户订单列表则可能需要查询 8 个分片。实际负载是否分散，取决于散列结果和桶的分配。
 
-这里的虚拟节点倾斜检验属于纯离线散列环统计，不涉及多协程并发或超时唤醒；继续沿用 Python 标准库 `hashlib` 与 `bisect`，在二十余行内就能把 6 台分片节点、10,000 个订单键在 `v=1` 与 `v=100` 下的最大/最小负载比定量对比清楚：
+用 Python 标准库构造可重复的散列环。固定 6 个节点和 10,000 个订单键，只改每个节点的环点数，再比较最忙与最闲分片收到的键数。
 
 ```python title="vnode_skew.py"
 from __future__ import annotations
@@ -97,6 +97,8 @@ def hash_pos(key: str) -> int:
 def vnode_skew(
     nodes: list[str], vnodes: int, n_keys: int = 10000
 ) -> tuple[float, int, int]:
+    if len(set(nodes)) != len(nodes) or not nodes or vnodes < 1 or n_keys < 1:
+        raise ValueError('Use distinct nodes and positive vnode and key counts')
     ring = sorted((hash_pos(f"{n}#v{i}"), n) for n in nodes for i in range(vnodes))
     positions = [pos for pos, _ in ring]
     counts = {n: 0 for n in nodes}
@@ -104,7 +106,7 @@ def vnode_skew(
         idx = bisect.bisect_left(positions, hash_pos(f"order:{k}")) % len(ring)
         counts[ring[idx][1]] += 1
     lo, hi = min(counts.values()), max(counts.values())
-    return round(hi / lo, 2), lo, hi
+    return (round(hi / lo, 2) if lo else float('inf')), lo, hi
 
 
 if __name__ == "__main__":
@@ -120,7 +122,7 @@ vnode_skew v=1   ratio=11.14 min=334 max=3721
 vnode_skew v=100 ratio=1.28 min=1427 max=1824
 ```
 
-每台物理机从仅挂 1 个环点增至 100 个虚拟节点后，最忙分片与最闲分片的负载比从 `11.14` 收敛至 `1.28`（区间从 `334–3721` 收窄到 `1427–1824`），直接印证了标准差按 $O(1/\sqrt{v})$ 压低的工程效果[^karger][^dynamo]。
+同一组键从每节点 1 个环点增至 100 个后，最大与最小负载比从 `11.14` 降到 `1.28`。这组固定输入展示了变化方向；两个观测点无法用来估计随机环的方差，也无法预测有热键时的请求负载。
 
 ### 文档分区本地索引与词项分区全局索引
 
@@ -133,7 +135,7 @@ vnode_skew v=100 ratio=1.28 min=1427 max=1824
 | 非分片键查询方式 | **散射汇集**（scatter-gather）：路由器广播所有分片并归并结果 | 定向单分片查找：直接定位索引分片（通常还需回表主分片） |
 | 尾延迟与热点风险 | 查询延迟受制于最慢分片，并发扇出放大长尾；局部强一致 | 点查可水平扩展；但低基数索引列会产生单点写热点 |
 
-采用本地索引时，给分片 A 和分片 B 各自加上 `order_id` 的 B-树索引只能降低单机内部扫描页数，无法帮路由器免掉向全部分片广播的动作[^routing]。这还会带来显著的**长尾延迟放大**：假设单个分片超时（超过延迟预算，例如落在 P99 长尾之外）的概率为 $p$，当一次散射查询同时扇出到 $K$ 个分片并等待全员返回时，只要有任意一片落入长尾就会拖慢整条请求，命中慢分片的概率上升为：
+采用本地索引时，给分片 A 和分片 B 各自加上 `order_id` 的 B-树索引只能降低单机内部扫描页数，无法帮路由器免掉向全部分片广播的动作[^routing]。这还会带来显著的**长尾延迟放大**：假设单个分片超时（超过延迟预算，例如落在 P99 长尾之外）的概率为 $p$，假设各分片的超时事件相互独立。当一次散射查询同时扇出到 $K$ 个分片并等待全员返回时，只要有任意一片落入长尾就会拖慢整条请求，命中慢分片的概率上升为：
 
 $$
 P(\text{至少一片超时}) = 1 - (1 - p)^K
@@ -154,13 +156,13 @@ $$
 同样危险的是缺乏显式交割的盲目切目录：假如协调者仅单方面在元数据目录里把 `[50, 75)` 改指向 C 并开放 C 写入，而恰巧因网络分区或消息滞后导致原所有者 B 尚未感知版本推进，此时带着旧路由缓存 `epoch=1` 的客户端仍会把新写入发给 B 并获得成功——B 与 C 就会在同一键范围上同时接受写入形成脑裂双主。参考 MongoDB 8.0 分片均衡器（balancer）的安全协议，完整在线迁移必须由迁出方与目录共同按状态机推进[^migrate]：
 
 1. 一致快照拷贝：选定一致性快照起点，将分片 B 上 `[50, 75)` 的历史数据批量拷贝至分片 C，此时所有线上读写仍由 B 独占负责。
-2. 增量日志追赶：持续读取拷贝期间 B 在该范围产生的增量操作日志（WAL / oplog）并重放至 C，把两者的差距收敛到毫秒级。
-3. 写屏障排空与显式交割：到达切换临界点时，B 主节点自身对范围 `[50, 75)` 施加极短暂的**写屏障**（write barrier）——拒收或暂缓新写请求，排空已在途本地写事务，把最后一批尾部增量刷至 C 并确认追平。**原所有者 B 必须显式交出所有权**（或等待第九篇所述的有界 Raft 领导者租约彻底过期），在 B 本地先推进代次或吊销该范围权限，绝不允许在 B 仍认为自己可写时就开放 C 接收写入[^migrate]。
+2. 增量日志追赶：持续读取拷贝期间 B 在该范围产生的增量操作日志（WAL / oplog）并重放至 C，缩小切换时需要补齐的变更量。
+3. 写屏障排空与显式交割：到达切换临界点时，B 主节点自身对范围 `[50, 75)` 施加极短暂的**写屏障**（write barrier）——拒收或暂缓新写请求，排空已在途本地写事务，把最后一批尾部增量刷至 C 并确认追平。**原所有者 B 必须显式交出所有权**，并确保旧主重启后也会遵守交割结果，在 B 本地先推进代次或吊销该范围权限，绝不允许在 B 仍认为自己可写时就开放 C 接收写入[^migrate]。
 4. 原子更新带代次的路由目录：向高可用元数据目录（通常由 [Raft 共识组](/posts/database-internals/replication-ha-consensus-foundations/#raft-共识状态机与日志安全性)维护）提交原子更新，把 `[50, 75)` 所有权从 B 改写为 C，同时递增路由版本号（`route_epoch: 1 → 2`）[^migrate]。
 5. 陈旧路由器拦截与重定向：由于 B 在第 3 步已先一步推进了本地代次并放弃 `[50, 75)`，即便随后发生短暂网络分区，缓存着旧目录 `epoch = 1` 的路由器只要继续把针对租户 `52` 的读写发往 B，B 就能确定地比对本地代次与归属范围，当场拒绝并返回 `StaleConfig` / 重定向响应，强制调用方刷新路由目录后重试 C[^routing]。
 6. 异步安全清理：确认不再有旧快照长读请求停留在 B 的 `[50, 75)` 范围后，后台异步删除 B 上已迁出的孤立数据[^migrate]。
 
-从本节开始，后续三个分布式控制面实验切到 **Go**（标准库单文件 `package main`，保存后直接执行 `go run <file>.go`）：CockroachDB 路由层、TiDB PD 与 etcd 等分布式控制面普遍采用 Go 实现，强类型结构体与方法能直接把节点本地代次 `Epoch`、写屏障范围 `WriteBarrier` 与所有权边界刻进分片状态机。下面的 `shard_epoch.go` 演示快照拷贝后发生并发写 `502` 时为什么必须先立屏障并追平尾部增量，再推进代次拦截陈旧路由：
+以下三个状态机用 Go 标准库表达，分别保存为各自的 `.go` 文件并执行 `go run 文件名.go`。第一个程序按顺序安排一次迟到的写：第一次复制之后把订单 `502` 写入 B，立起屏障后再次复制小范围，模拟增量日志已经追平的结果。模型省略网络、磁盘及路由目录的共识协议。
 
 ```go title="shard_epoch.go"
 package main
@@ -170,89 +172,53 @@ import (
 	"slices"
 )
 
-type Range struct{ Lo, Hi int }
-
-func (r Range) Has(k int) bool { return r.Lo <= k && k < r.Hi }
-
-type Order struct{ Tenant, ID int }
-
 type Shard struct {
-	Name                string
-	Epoch               int
-	Owned, WriteBarrier Range
-	Rows                []Order
+	Epoch   int
+	Owns    bool
+	Barrier bool
+	Orders  []int
 }
 
-func (s *Shard) Write(tenant, id, epoch int) string {
-	if s.WriteBarrier.Has(tenant) {
-		return fmt.Sprintf("WRITE_BARRIER shard=%s tenant=%d", s.Name, tenant)
-	}
-	if epoch < s.Epoch || !s.Owned.Has(tenant) {
-		return fmt.Sprintf("StaleConfig shard=%s cli=%d loc=%d", s.Name, epoch, s.Epoch)
-	}
-	s.Rows = append(s.Rows, Order{tenant, id})
-	return "OK"
-}
-
-func (s *Shard) Read(id, tenant, epoch int) (string, []Order) {
-	if epoch < s.Epoch || (tenant >= 0 && !s.Owned.Has(tenant)) {
-		return "StaleConfig", nil
-	}
-	var out []Order
-	for _, r := range s.Rows {
-		if r.ID == id && s.Owned.Has(r.Tenant) && (tenant < 0 || r.Tenant == tenant) {
-			out = append(out, r)
-		}
-	}
-	return "OK", out
-}
-
-func copyRange(src, dst *Shard, r Range) {
-	dst.Rows = nil
-	for _, o := range src.Rows {
-		if r.Has(o.Tenant) {
-			dst.Rows = append(dst.Rows, o)
-		}
+func (s *Shard) Write(epoch, id int) string {
+	switch {
+	case epoch != s.Epoch || !s.Owns:
+		return "STALE_ROUTE"
+	case s.Barrier:
+		return "RETRY"
+	default:
+		s.Orders = append(s.Orders, id)
+		return "OK"
 	}
 }
 
 func main() {
-	b := &Shard{Name: "B", Epoch: 1, Owned: Range{50, 100}, Rows: []Order{{52, 501}, {83, 801}}}
-	c := &Shard{Name: "C", Epoch: 1}
-	route := func(ep, k int) *Shard {
-		if ep >= 2 && k < 75 {
-			return c
-		}
-		return b
-	}
-	copyRange(b, c, Range{50, 75})
-	route(1, 52).Write(52, 502, 1)
-	fmt.Println("before_delta_c:", c.Rows)
-	b.WriteBarrier = Range{50, 75}
-	fmt.Println("barrier:", route(1, 52).Write(52, 503, 1))
-	copyRange(b, c, Range{50, 75})
-	b.Owned, b.WriteBarrier, b.Epoch = Range{75, 100}, Range{}, 2
-	c.Owned, c.Epoch = Range{50, 75}, 2
-	staleRd, _ := route(1, 52).Read(502, 52, 1)
-	fmt.Println("stale_router:", staleRd, "|", route(1, 52).Write(52, 503, 1))
-	_, bHits := b.Read(502, -1, 2)
-	_, cHits := c.Read(502, -1, 2)
-	b.Rows = slices.DeleteFunc(b.Rows, func(o Order) bool { return !b.Owned.Has(o.Tenant) })
-	_, got := route(2, 52).Read(502, 52, 2)
-	fmt.Printf("handover: c=%v scatter=%v b_left=%v\n", got, append(bHits, cHits...), b.Rows)
+	b := Shard{Epoch: 1, Owns: true, Orders: []int{501}}
+	c := Shard{Orders: slices.Clone(b.Orders)}
+	b.Write(1, 502)
+	fmt.Println("snapshot:", c.Orders)
+
+	b.Barrier = true
+	fmt.Println("barrier:", b.Write(1, 503))
+	c.Orders = slices.Clone(b.Orders)
+	b.Owns, b.Epoch = false, 2
+	c.Owns, c.Epoch = true, 2
+	fmt.Println("old route:", b.Write(1, 503))
+	fmt.Println("new route:", c.Write(2, 503))
+	fmt.Println("new owner:", c.Orders)
 }
 ```
 
-使用 Go 1.25.4 运行 `go run shard_epoch.go` 的实测输出：
+执行 `go run shard_epoch.go`：
 
 ```text
-before_delta_c: [{52 501}]
-barrier: WRITE_BARRIER shard=B tenant=52
-stale_router: StaleConfig | StaleConfig shard=B cli=1 loc=2
-handover: c=[{52 502}] scatter=[{52 502}] b_left=[{83 801}]
+snapshot: [501]
+barrier: RETRY
+old route: STALE_ROUTE
+new route: OK
+new owner: [501 502 503]
 ```
 
-`before_delta_c` 显示快照拷贝后新到的订单 `502` 尚未到达 C，若缺少第 3 步 `WriteBarrier` 与尾部增量追赶便贸然切目录，就会直接丢单；而在交割推进 `Epoch=2` 后，`epoch=1` 的陈旧读/写打到 B 均立刻被 `StaleConfig` 拦截。尤其注意 `scatter=[{52 502}]` 发生在清理 B 的孤立数据之前——即使此时 B、C 磁盘上同时存着 `502`，读路径按当前所有权过滤也不会重复计数。
+两个结构体各自只表示待迁移的范围。最初的快照里没有 `502`。B 挡住 `503`，追平 `502` 后交出所有权；C 接管后才接受重试的 `503`。真实系统还要把屏障、归属与代次持久化，使节点重启时能恢复正确的写权限。
 
 ### 分片所有权转移与副本同步的叠放
 
@@ -268,24 +234,23 @@ handover: c=[{52 502}] scatter=[{52 502}] b_left=[{83 801}]
 
 分布式查询执行器处理跨分片 `JOIN` 时，依据表分布方式选择三类物理策略[^distributed]：
 
-- **共置连接**（co-located join）：若订单主表与订单明细表采用完全相同的分片键（如 `tenant_id`）及一致的槽位/范围边界，且连接谓词包含分片键，路由或协调者即可把连接直接下推到各个分片本地完成，零跨节点洗牌网络开销。
+- **共置连接**（co-located join）：若订单主表与订单明细表采用完全相同的分片键（如 `tenant_id`）、槽位或范围边界一致、对应分区实际位于同一工作节点，且连接谓词要求两侧分片键相等，路由或协调者即可把连接直接下推到各个分片本地完成，零跨节点洗牌网络开销。
 - **广播连接**（broadcast join）：当小表（如几十行仓库字典表 `warehouses`）需要与按租户切分的大表 `orders` 连接时，把小表全量广播拷贝到每个订单分片即可实现本地并行连接。
-- **重分区哈希连接**（repartition / shuffle hash join）：如果按租户分片的 `orders` 与按仓库分片的 `inventory` 在 `sku_id` 上连接且双方都很大，执行器只能从所有分片扫描匹配行，按连接键 `hash(sku_id)` 通过网络重新分发到临时工作节点做哈希连接。其网络传输成本正比于参与连接的过滤后行数 × 行宽。
+- **重分区哈希连接**（repartition / shuffle hash join）：如果按租户分片的 `orders` 与按仓库分片的 `inventory` 在 `sku_id` 上连接且双方都很大，可从各分片取出匹配行，按连接键 `hash(sku_id)` 通过网络重新分发到临时工作节点做哈希连接。其网络传输成本正比于参与连接的过滤后行数 × 行宽。
 
-针对 `GROUP BY tenant` 等全局聚合，系统则采用**两阶段聚合**（two-phase aggregation）：先下推到各分片做局部预聚合，再由协调节点合并局部状态[^distributed]。`SUM` 与 `COUNT` 只需收集各片局部和再相加；`AVG` 必须下推收集 `(local_sum, local_count)` 二元组而非局部平均值；而精确 `COUNT(DISTINCT user_id)` 若未按 `user_id` 分片，则不能直接把各片去重计数相加，只能按去重键重新洗牌或换用 HyperLogLog 近似合并。
+针对 `GROUP BY tenant` 等全局聚合，系统则采用**两阶段聚合**（two-phase aggregation）：先下推到各分片做局部预聚合，再由协调节点合并局部状态[^distributed]。`SUM` 与 `COUNT` 只需收集各片局部和再相加；`AVG` 必须下推收集 `(local_sum, local_count)` 二元组而非局部平均值；而精确 `COUNT(DISTINCT user_id)` 若未按 `user_id` 分片，则不能直接把各片去重计数相加，可按去重键重新分发、合并各分片的去重集合，或在允许近似时合并 HyperLogLog 摘要。
 
 ### CAP、PACELC 与一致性光谱
 
 跨节点协作必须面对两个相互咬合的分布系统边界：
 
 - **CAP 定理**：Gilbert 与 Lynch（2002）形式化证明了 Brewer 猜想——在异步网络里，节点间消息可能任意延迟或丢失，因此网络分区容忍性（Partition tolerance，P）是必选项而非可选项；当网络真正断开形成分区时，系统只能在**线性一致性**（Consistency，C——任意读总能看到最新已完成写入，不同于 ACID 的语义完整性约束）与**可用性**（Availability，A——所有非故障节点必返回非错误响应）之间二选一[^cap]。
-- **PACELC 定理**：Abadi（2012）指出 CAP 只描绘了罕见的分区故障态（If P）；而在没有分区的绝大多数正常时间里（Else），系统依然要在延迟（Latency，L）与一致性（Consistency，C）之间取舍[^pacelc]：
+- **PACELC 框架**：Abadi 把常态运行的权衡补充进来。分区时考察可用性和一致性，平时则考察跨副本协调带来的延迟。选择哪条读写路径、是否允许陈旧结果，都会影响取舍[^pacelc]。
 
 | 代表路线 | 分区时取舍 | 常态下取舍 | 典型实现与核心机制 |
 | --- | --- | --- | --- |
 | PC/EC | 保一致（拒少数派） | 付同步延迟换强一致 | Google Spanner、CockroachDB、TiDB：Paxos/Raft 共识 + 2PC/TrueTime/TSO |
 | PA/EL | 保可用（草率仲裁） | 异步复制换毫秒低延迟 | Amazon Dynamo：向量时钟 + 提示移交（第九篇无主仲裁模型） |
-| 本地 ACID + Saga | 各服务本地可用 | 单步立即放锁提交（L） | 跨异构微服务长链路：放弃跨步隔离性，靠补偿日志最终收敛 |
 
 ### 两阶段提交的阻塞边界、3PC 与现代加固
 
@@ -317,130 +282,79 @@ sequenceDiagram
 PostgreSQL 用 `PREPARE TRANSACTION` 支持外部 XA/2PC 事务管理器，且持久化后的准备状态能在数据库重启后继续保留锁。正因遗留未决的 `pg_prepared_xacts` 记录会长期霸占行锁并锁住全局 `xmin` 水位、阻断[全库 `VACUUM` 回收死元组](/posts/database-internals/mvcc-snapshot-isolation-ssi/#vacuum空间膨胀与事务-id-回卷)，PostgreSQL 18 默认将 `max_prepared_transactions` 设为 `0` 禁用该特性，仅在接入可靠外部协调者时才按需开启并严密监控[^prepare][^maxprep]。
 :::
 
-学界曾尝试用协议本身的第三阶段消除阻塞：Dale Skeen 在 1981 年提出**三阶段提交**（Three-Phase Commit，3PC），在 `Prepared` 与 `COMMIT` 之间插入 `Pre-Commit` 缓冲阶段[^skeen3pc]。在「节点只发生停机故障（fail-stop）且网络绝不发生分区」的理想假设下，只要任一存活节点处于 `Pre-Commit` 态，就能断定全员均已投出 `YES`，于是新接管的协调者可安全推进提交而不永久阻塞。然而一旦放入允许任意网络分区的真实异步网络，若协调者刚发出一半 `Pre-Commit` 消息便发生分区，收到 `Pre-Commit` 的分区一侧超时后会自动提交，而另一侧仍停在 `Prepared` 态且收不到消息的节点却可能超时回滚（或只得退回阻塞以防脑裂）——3PC 无法在异步分区网络里同时守住非阻塞与原子性[^paxoscommit]。
+学界曾尝试用协议本身的第三阶段消除阻塞：Dale Skeen 在 1981 年提出**三阶段提交**（Three-Phase Commit，3PC），在 `Prepared` 与 `COMMIT` 之间插入 `Pre-Commit` 缓冲阶段[^skeen3pc]。在「节点只发生停机故障（fail-stop）、消息延迟有界且没有网络分区」的理想假设下，只要任一存活节点处于 `Pre-Commit` 态，就能断定全员均已投出 `YES`，于是新接管的协调者可安全推进提交而不永久阻塞。然而一旦放入允许任意网络分区的真实异步网络，若协调者刚发出一半 `Pre-Commit` 消息便发生分区，收到 `Pre-Commit` 的分区一侧超时后会自动提交，而另一侧仍停在 `Prepared` 态且收不到消息的节点却可能超时回滚（或只得退回阻塞以防脑裂）——3PC 无法在异步分区网络里同时守住非阻塞与原子性[^paxoscommit]。
 
-因此现代分布式数据库放弃了 3PC，改用共识日志加固 2PC 并配合精密时间戳设计全局快照：
+跨片协议还要回答两个不同的问题：提交决定记在哪里，以及事务按什么顺序对外可见。以下四种设计各自解决其中的一部分。
 
-1. Paxos Commit（Gray & Lamport 2004）：用多副本共识协议组取代单台协调者持久化每一笔提交决议，把协调者单点阻塞风险直接收容到多数派容错之内[^paxoscommit]。
-2. Google Spanner（Paxos 分片 + TrueTime 与 Commit Wait）：每个分片运行在独立 Paxos 共识组上以消除协调者与参与者的单点宕机阻塞；跨分片提交的外部一致性（External Consistency）则依赖原子钟与 GPS 支撑的 TrueTime API[^spanner]。每次调用 `TT.now()` 返回包含当前真实物理时间的不确定性区间 $[\text{earliest}, \text{latest}]$（宽度记为 $2\epsilon$，典型上限 1–7 ms）。跨片 2PC 协调者选定提交时间戳 $s \ge \text{latest}$ 后，在对外确认成功与放锁前必须主动执行**提交等待**（Commit Wait）——等待直到 $\text{earliest} > s$（至少经过 $2\epsilon$ 窗口）才放行[^spanner]。这保证在真实物理时间上晚于该事务结束的所有后续读取，无需加锁即可在快照上读到该提交[^spanner]。
-3. CockroachDB（HLC 与不确定性读取重启）：在普通云机器与 NTP 同步条件下没有原子钟，CockroachDB 采用**混合逻辑时钟**（Hybrid Logical Clock，HLC）并在事务启动读取时刻 $T_{\text{read}}$ 划出宽度为 `max_offset` 的不确定性窗口 $(T_{\text{read}}, T_{\text{read}} + \text{max\_offset}]$[^crdb]。若事务读到某条落在该窗口内的新写入 $T_{\text{write}}$（无法区分对方究竟发生在因果过去还是时钟超前导致的未来），系统通过推进时间戳或触发**不确定性读取重启**（uncertainty read restart）把自身推到 $T_{\text{write}}$ 之后重读，以轻量的重试代价换取可串行化隔离[^crdb]。
-4. Percolator 与 TiDB / TiKV（TSO + 主锁原子见证）：Google Percolator 以及在其之上发展出并行提交与悲观锁优化的 TiDB / TiKV，引入中心高可用**时间戳授时器**（Timestamp Oracle，TSO；TiDB 中由 PD 分配单调递增的 `start_ts` 与 `commit_ts`）彻底消除了分布式时钟漂移区间[^percolator][^tikv]。协议把锁与提交状态直接下沉到存储引擎的 `data`、`lock`、`write` 列族中：`Prewrite` 阶段客户端任选一个写入键作为**主锁**（Primary Lock），其余键写为在 `lock` 列族中指向该主锁位置的从锁（Secondary Locks）；进入 `Commit` 阶段后，客户端先以单行原子操作将主锁从 `lock` 列族移除并在 `write` 列族写入 `commit_ts` 记录。**主锁提交记录在存储层的原子落盘才是整笔跨分片事务的唯一提交见证**：即便协调客户端在清理其余从锁前崩溃，后续任何撞上残留从锁的并发事务只需回查主锁的 `write` / `lock` 状态，就能确定地前滚提交或回滚清理从锁，彻底摆脱协调进程失联导致的阻塞[^percolator][^tikv]。
+1. Paxos Commit 为每个参与者的 `Prepared` 或 `Aborted` 分别运行一个 Paxos 实例。所有实例都选定 `Prepared` 才提交，有任一 `Aborted` 就中止。多数接受者可用且通信最终及时，才能继续推进[^paxoscommit]。
+2. Spanner 用 Paxos 复制每个分片，用 2PC 汇合跨片决议。协调者选取满足各参与者准备时间戳和 TrueTime 上界等约束的提交时间戳 $s$。发出成功答复前，它等到 `TT.after(s)` 为真，即此刻区间的最早时间也已超过 $s$。等待可与 Paxos 复制重叠。若另一事务在这次答复之后才开始，它必须排在已提交事务之后；显式选择过去快照的历史读仍然可以读旧版本[^spanner]。
+3. CockroachDB 用混合逻辑时钟（HLC）给版本编号。新版本的时间戳若稍大于事务的读时间戳，差距又落在时钟不确定区间内，系统可能需要提高读时间戳并重试，以免漏掉在事务开始前已完成的写。这解决的是时钟误差下的读序问题，完整的隔离保证还依赖并发控制[^crdb]。
+4. Percolator 的经典两阶段协议先锁定一个主键与若干从键，再以原子单行操作写入主键的提交记录。客户端失联后，其他事务可以通过主键判断已提交的从键应当向前完成；主锁仍未决时需要等待或按协议清理。TiKV 的经典乐观事务沿用此思路，由时间戳服务分配事务顺序。主键所在分片不可访问时，决议的查询仍可能阻塞[^percolator][^tikv]。
 
-要在代码层面把「参与者持锁等待外部决议、超时阻塞以及协调者读盘重放放锁」真实跑通，Go 原生的 `context.WithTimeout`、`sync.Mutex` 与通道广播刚好对应 RPC 阻塞窗口与异步唤醒机制。下面的 `twopc_recovery.go` 让 `Coordinator` WAL 与多键 `Participant` WAL 分别模拟「决议落盘前崩溃（默认中止）」和「`COMMIT` 落盘后崩溃导致并发 `tx102` 阻塞超时的存疑窗口」：
+每个参与者只管理一个整数和一条准备记录，就足以区分两种崩溃时机。这里把记录留在内存中模拟重启后能读回的状态。若另一个事务已经准备，`Prepare` 直接返回 `false`；实际数据库的锁等待放在本章最后的双会话 SQL 实验观察。
 
 ```go title="twopc_recovery.go"
 package main
 
-import (
-	"context"
-	"fmt"
-	"sync"
-	"time"
-)
+import "fmt"
 
-type Op struct {
-	Key   string
+type Shard struct {
+	Value int
+	Owner string
 	Delta int
 }
 
-type Participant struct {
-	name   string
-	mu     sync.Mutex
-	notify chan struct{}
-	bal    map[string]int
-	locks  map[string]string
-	wal    map[string][]Op
+func (s *Shard) Prepare(tx string, delta int) bool {
+	if s.Owner != "" {
+		return s.Owner == tx && s.Delta == delta
+	}
+	s.Owner, s.Delta = tx, delta
+	return true
 }
 
-func (p *Participant) Prepare(ctx context.Context, tx string, ops []Op) string {
-	for {
-		p.mu.Lock()
-		ch, owner, key := p.notify, "", ""
-		for _, op := range ops {
-			if owner = p.locks[op.Key]; owner != "" && owner != tx {
-				key = op.Key
-				break
-			}
-		}
-		if key == "" {
-			for _, op := range ops {
-				p.locks[op.Key] = tx
-			}
-			p.wal[tx] = append(p.wal[tx], ops...)
-			p.mu.Unlock()
-			return "YES"
-		}
-		p.mu.Unlock()
-		select {
-		case <-ch:
-		case <-ctx.Done():
-			return fmt.Sprintf("%s:%s LOCKED_IN_DOUBT_BY %s (%v)", p.name, key, owner, ctx.Err())
-		}
+func (s *Shard) Finish(tx string, commit bool) {
+	if s.Owner != tx {
+		return
 	}
-}
-
-func (p *Participant) Finalize(tx, decision string) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	for _, op := range p.wal[tx] {
-		if decision == "COMMIT" {
-			p.bal[op.Key] += op.Delta
-		}
-		delete(p.locks, op.Key)
+	if commit {
+		s.Value += s.Delta
 	}
-	delete(p.wal, tx)
-	close(p.notify)
-	p.notify = make(chan struct{})
-}
-
-type Coordinator map[string]string
-
-func (c Coordinator) Recover(tx string, ps ...*Participant) string {
-	dec, ok := c[tx]
-	if !ok {
-		dec = "ABORT" // Presumed Abort: no COMMIT record in coordinator WAL.
-	}
-	for _, p := range ps {
-		p.Finalize(tx, dec)
-	}
-	return dec
+	s.Owner, s.Delta = "", 0
 }
 
 func main() {
-	newP := func(name string, bal map[string]int) *Participant {
-		return &Participant{name: name, notify: make(chan struct{}), bal: bal,
-			locks: map[string]string{}, wal: map[string][]Op{}}
+	orders, stock := Shard{}, Shard{Value: 5}
+	committed := make(map[string]bool)
+	recoverTx := func(tx string) {
+		orders.Finish(tx, committed[tx])
+		stock.Finish(tx, committed[tx])
 	}
-	orders := newP("orders", map[string]int{"count": 0})
-	stock := newP("stock", map[string]int{"sku7": 5, "sku8": 3})
-	coord, bg := Coordinator{}, context.Background()
 
-	orders.Prepare(bg, "tx100", []Op{{"count", 1}})
-	stock.Prepare(bg, "tx100", []Op{{"sku7", -1}, {"sku8", 1}})
-	fmt.Println("presumed_abort:", coord.Recover("tx100", orders, stock), orders.bal, stock.bal)
-
-	orders.Prepare(bg, "tx101", []Op{{"count", 1}})
-	stock.Prepare(bg, "tx101", []Op{{"sku7", -2}, {"sku8", 2}})
-	coord["tx101"] = "COMMIT"
-	ctx, cancel := context.WithTimeout(bg, 15*time.Millisecond)
-	fmt.Println("during_crash:", stock.Prepare(ctx, "tx102", []Op{{"sku7", -1}}))
-	cancel()
-	dec := coord.Recover("tx101", orders, stock)
-	stock.Prepare(bg, "tx102", []Op{{"sku7", -1}})
-	stock.Finalize("tx102", "COMMIT")
-	fmt.Println("after_recovery:", dec, orders.bal, stock.bal)
+	for _, tx := range []string{"before", "after"} {
+		if !orders.Prepare(tx, 1) || !stock.Prepare(tx, -2) {
+			panic("unexpected vote")
+		}
+		if tx == "after" {
+			committed[tx] = true
+		}
+		fmt.Println(tx, "other can prepare:", stock.Prepare("other", -1))
+		recoverTx(tx)
+		recoverTx(tx)
+		fmt.Println(tx, "orders:", orders.Value, "stock:", stock.Value)
+	}
 }
 ```
 
-使用 Go 1.25.4 运行 `go run twopc_recovery.go` 的实测输出：
+执行 `go run twopc_recovery.go`：
 
 ```text
-presumed_abort: ABORT map[count:0] map[sku7:5 sku8:3]
-during_crash: stock:sku7 LOCKED_IN_DOUBT_BY tx101 (context deadline exceeded)
-after_recovery: COMMIT map[count:1] map[sku7:2 sku8:5]
+before other can prepare: false
+before orders: 0 stock: 5
+after other can prepare: false
+after orders: 1 stock: 3
 ```
 
-协调者在 `tx100` 尚未写下任何决议记录时重启，`Recover` 依据默认中止直接释放两片锁与预写记录；而在 `tx101` 持久化 `COMMIT` 后发生协调者失联时，`tx102` 申请 `sku7` 会在 `15 ms` 的超时窗口内卡死在 `LOCKED_IN_DOUBT_BY tx101`，直至协调者读出 WAL 并重放 `COMMIT` 放锁后，`tx102` 才得以继续将 `sku7` 扣减到 `2`。
+两次故障都发生在参与者投票之后。第一轮没有提交决议，恢复按默认中止释放预留；第二轮能读回提交决议，恢复交付订单并扣两件库存。通知再次送达时，准备记录已经清除，金额和库存保持原值。模型假定事务 ID 唯一、准备请求先于该事务的最终通知。
 
 ### 跨分片分布式死锁：局部检测盲区与处理策略
 
@@ -453,7 +367,7 @@ after_recovery: COMMIT map[count:1] map[sku7:2 sku8:5]
 
 1. 短锁等待超时（lock timeout）：简单可靠，但阈值过短会误伤正常长耗时查询，过长则会抬高尾部延迟。
 2. 基于全局时间戳的无环预防：直接沿用[第六篇的 Wait-Die 与 Wound-Wait 策略](/posts/database-internals/transactions-isolation-anomalies/#时间戳预防wait-diewound-wait-与加锁排序)，为跨片事务分配全局单调启动时间戳，迫使等待边在时间戳方向上单调推进从而结构性绝环[^distributed]。
-3. 边缘追踪探边与幻象死锁（edge-chasing & phantom deadlock）：分片之间沿「等待者 → 持有者」边界转发探测消息（如 Chandy–Misra–Haas 探针），探针绕回发起事务自身即判为死锁。但在异步网络里，如果 $T_1 \to T_2$ 的探测消息尚未抵达时 $T_2$ 恰好已完成提交并放锁，过时的探边消息仍可能在汇总过程中拼出一条已经不存在的**幻象死锁**（phantom deadlock）导致无辜中止。因此现代分布式数据库常以短锁超时配合 Wait-Die/Wound-Wait 预防（或局部集中探环后交给客户端幂等重试）为主。
+3. 分布式探测（edge chasing）：沿等待关系转发探针，识别横跨节点的环。朴素地合并不同时刻的边可能拼出幻象死锁；Chandy、Misra 与 Haas 的算法规定何时能转发探针，在论文的等待模型中证明不会误报[^cmh]。
 
 ### 长活事务 Saga：隔离缺失、补偿重试与防护对策
 
@@ -466,47 +380,47 @@ after_recovery: COMMIT map[count:1] map[sku7:2 sku8:5]
 
 无论采用编排式还是协同式，只要服务先提交本地业务表再向消息队列发送领域事件或补偿命令，两者之间就同样存在崩溃丢消息的裂口；工程上必须通过[事务发件箱与 CDC 投递](/posts/database-internals/denormalization-query-oriented-modeling/#双写原子性陷阱与事务发件箱)把业务状态更新与事件记录写进同一本地 ACID 事务，再以至少一次语义投递出去[^saga-io]。
 
-```mermaid mobile-direction="TB" title="Saga 的可补偿前缀、枢轴分界与逆向补偿" description="枢轴之前的每一步都可低成本语义撤回：T1 预留库存与 T2 建待定订单各自本地提交；若枢轴步 T3 扣款失败，编排器按逆序调用幂等补偿 C2 与 C1 收敛。一旦跨越枢轴，只能带幂等键重试推进 T4 确认订单，不再回退。"
+```mermaid mobile-direction="TB" title="Saga 的可补偿前缀、枢轴分界与逆向补偿" description="枢轴之前的每一步都可低成本语义撤回：T1 预留库存与 T2 建待定订单各自本地提交；若支付方明确拒绝枢轴步 T3 的扣款，编排器按逆序调用幂等补偿 C2 与 C1 收敛。一旦跨越枢轴，只能带幂等键重试推进 T4 确认订单，不再回退。"
 flowchart LR
   t1["T1 预留库存<br/>(可补偿步)"] -->|推进| t2["T2 建待定单<br/>(语义锁 PENDING)"]
   t2 -->|进入枢轴| t3["T3 外部扣款<br/>(枢轴事务)"]
   t3 -->|成功: 不再回退| t4["T4 确认订单<br/>(可重试推进)"]
-  t3 -.->|失败: 逆序补偿| c2["C2 取消订单<br/>(幂等撤销)"]
+  t3 -.->|明确拒绝: 逆序补偿| c2["C2 取消订单<br/>(幂等撤销)"]
   c2 -.->|幂等重试直到收敛| c1["C1 释放库存<br/>(归还可用量)"]
   class t1,t2,t4 actor
   class t3 state
   class c2,c1 risk
 ```
 
-一个完整 Saga 的步骤必然划分为三类：**可补偿事务**（compensable transactions）→ **枢轴事务**（pivot transaction）→ **可重试事务**（retriable transactions）[^saga-io]。特别需要注意补偿事务本身也必须是可重试的：在业务协议里，补偿步骤 $C_i$ 不能再以逻辑失败退回（否则系统既无法前进也无法「撤销撤销」），必须带幂等键借助持久化日志无限期指数退避重试直到成功收敛；只有遇到不可恢复的数据损坏等极端异常时，才转入死信队列（Dead-Letter Queue，DLQ）触发人工对账兜底[^saga-io]。
+对于有不可逆步骤的工作流，可以按可补偿前缀、枢轴和可重试后缀设计。扣款被支付方明确拒绝，才能开始取消订单、释放预留；若只是请求超时，应凭同一个支付幂等键查询结果或重试。补偿执行也可能暂时失败，编排器要记住未完成的步骤，按策略重试或交给人工对账[^saga-io]。
 
 | 维度 | 两阶段提交（2PC） | 长活事务补偿模式（Saga） |
 | --- | --- | --- |
 | 原子性实现 | 协议层预留锁与持久状态，物理回滚未提交变更 | 业务层执行逆向补偿事务（语义撤销，物理历史保留） |
-| 隔离性保障 | 强隔离（准备阶段持续持有物理锁直至决议落地） | 无跨步全局隔离（中间已提交状态立即对外可见） |
+| 隔离性保障 | 2PC 只约定共同决议，隔离级别由锁、快照和跨片并发控制决定 | 各步独立提交，中间状态可能对其他请求可见 |
 | 并发与锁阻塞 | 高（协调者或网络故障导致参与者进入阻塞窗口） | 低（单步提交即放锁，适合长链路与跨异构服务） |
 | 对外部动作兼容性 | 无法直接回滚已发短信或外部三方扣款 | 靠重排枢轴位置与异步退款/人工兜底消化不可逆副作用 |
 
-由于每一步都在本地直接提交放锁，Saga 只保留了 ACID 中的 **ACD**（原子性 Atomicity、一致性 Consistency、持久性 Durability），唯独缺失隔离性（Isolation）。其他并发请求可以在 $S_1$ 全部收口前看到并修改中间状态，引发三类并发异常[^saga][^saga-io]：
+各本地事务遵守各自的隔离级别，但其他请求可能在整个 Saga 完成前看到中间结果。补偿可以更正业务状态，却无法收回已被其他服务观察到的结果[^saga][^saga-io]。
 
-1. 脏读：Saga 实例 $S_1$ 的步 $T_1$ 刚把库存从 5 扣到 3 并提交，随后支付失败触发补偿退回 2 件；并发下单或展示请求 $S_2$ 在补偿完成前就已经看到了「只剩 3 件」甚至误触发缺货提示。
+1. 中间状态可见：Saga 实例 $S_1$ 的步 $T_1$ 刚把库存从 5 扣到 3 并提交，随后支付失败触发补偿退回 2 件；并发下单或展示请求 $S_2$ 在补偿完成前就已经看到了「只剩 3 件」甚至误触发缺货提示。
 2. 丢失更新：$S_1$ 在 $T_1$ 修改了订单状态后、整个 $S_1$ 尚未结束；此时并发取消请求 $S_2$ 直接把订单覆盖为 `CANCELLED`，随后 $S_1$ 的后续步骤或补偿又覆写了 $S_2$ 的修改。
 3. 不可重复读：同一用户连续两次读取同一订单，第一次在 $S_1$ 提交 $T_1$ 后看到「库存已扣、订单 `PENDING`」，一秒后 $S_1$ 支付失败补偿完毕，第二次却退回初始状态。
 
-因此，真实生产落地 Saga 必须搭配一组 ACD 防护对策（ACD countermeasures）[^saga-io]：
+可按业务约束选择以下防护措施[^saga-io]。
 
 - **语义锁**（semantic lock）：在 $T_1$ 中不直接扣除真实可用状态，而是为行打上 `PENDING` / `RESERVED` 标记（例如将订单写为 `PENDING`、库存转入预留字段），强制后续并发读或修改请求识别未决状态并按规则排队或避让。
 - **交换律更新**（commutative updates）：把依赖读取旧值再覆写的 `SET balance = 3` 改为可交换的增量运算 `ADD balance, -2` / `ADD balance, +2`，使补偿动作即使与并发加减交叉执行也不至于互相覆写丢数。
 - **悲观视图**（pessimistic view）与枢轴编排：悲观视图指通过重排步骤顺序来最小化脏读暴露的业务风险窗口——优先把低成本可补偿且最可能触发约束拒绝的预留扣减步（如先冻结扣减额度或预占库存，使并发脏读宁可保守拒单也不会误超卖）放在可补偿前缀里；把不可逆外部动作（如向银行网关请款）放在所有可补偿步之后作为枢轴事务；而把放宽限制、发放权益或确认发货等高风险结果推迟到枢轴之后的可重试事务阶段（跨越枢轴后只准带幂等键往前重试推进直到成功，不能再回退）[^saga-io]。
 - 版本校验与幂等补偿：每步正向、逆向和重试操作都必须绑定唯一业务幂等键（如 `(tx_id, step)`），防止网络超时重试时把一次释放库存重复加两次；更新前按版本号复查（如乐观锁比对 `version`）拦截错序覆盖。
 
-此外，在对并发脏读或资金超卖更为敏感的业务域，常见一种与 Saga 互补的变体——**TCC**（Try–Confirm–Cancel）：借鉴 Pat Helland 提出的实体边界与双向预留协议思想，TCC 要求每个参与服务拆出 `Try`（资源检查与冻结预留）、`Confirm`（使用预留确认扣减）和 `Cancel`（释放冻结）三个业务接口。相比 Saga 先把变更写入正式业务状态、失败后再发散补偿，TCC 把并发隔离窗口收拢到 `Try` 预留态，脏读不会看到虚高的可用余额，代价则是每个参与服务都要维护三套幂等接口，并自行处理空回滚与防悬挂等边界状态。
+若业务允许把资源显式预留，还可采用 **TCC**（Try–Confirm–Cancel）。`Try` 建立预留，`Confirm` 消费预留，`Cancel` 释放预留。服务须用同一个业务键识别重复请求，并处理 `Cancel` 先于迟到的 `Try` 到达等情况。
 
 :::tip[用枢轴事务和语义锁收住 Saga 的并发暴露面]
 不要把「发起第三方扣款」放在第一步、把「检查并预留内部库存」放在最后一步。优先执行可低成本撤销的语义锁预留，把不可逆外部调用作为枢轴分界线；同时在持久化编排日志里为每一条补偿和尾步操作登记幂等键，才能让超时重放不至于把库存越补越多[^saga-io]。
 :::
 
-工业界成熟的编排式工作流与分布式事务框架（例如 Go 生态的 Temporal 与 DTM）同样把正向前进、语义锁校验、枢轴分界与幂等补偿收敛在强类型的控制面状态机中。下面的 `saga_pivot.go` 在单个 Go 程序里验证三条边界：订单处于 `PENDING` 语义锁期间拒绝并发篡改；枢轴支付失败后触发逆向补偿且重复释放库存直接幂等跳过；枢轴成功后重复确认同样幂等收敛，超卖预留则被库存护栏拦下：
+下面只保留一笔预留的输入和终态。订单号兼作幂等键，同号同数量的重试读取已有状态，同号不同数量则拒绝。支付结果未知时保持 `PENDING`。支付方给出明确结果后，状态只允许离开 `PENDING` 一次。示例逐次调用；实际服务中，状态变更与库存增减须在同一个数据库事务中执行。
 
 ```go title="saga_pivot.go"
 package main
@@ -514,107 +428,85 @@ package main
 import "fmt"
 
 type Order struct {
-	SKU, Status string
-	Qty         int
+	Qty   int
+	State string
 }
 
-type Saga struct {
-	stock, reserved map[string]int
-	orders          map[int]*Order
-	done            map[string]bool
+type Store struct {
+	Available int
+	Orders    map[int]Order
 }
 
-func (s *Saga) Reserve(sku string, qty int) string {
-	if s.stock[sku] < qty {
-		return fmt.Sprintf("INSUFFICIENT_STOCK %s=%d", sku, s.stock[sku])
+func (s *Store) Reserve(id, qty int) string {
+	if old, ok := s.Orders[id]; ok {
+		if old.Qty != qty {
+			return "KEY_CONFLICT"
+		}
+		return old.State
 	}
-	s.stock[sku] -= qty
-	s.reserved[sku] += qty
-	return "RESERVED"
+	if qty <= 0 || qty > s.Available {
+		return "REJECTED"
+	}
+	s.Available -= qty
+	s.Orders[id] = Order{Qty: qty, State: "PENDING"}
+	return "PENDING"
 }
 
-func (s *Saga) Release(tx, sku string, qty int) string {
-	k := tx + ":rel:" + sku
-	if s.done[k] {
-		return "COMP_IDEMPOTENT_SKIP"
+func (s *Store) Settle(id int, payment string) string {
+	order, ok := s.Orders[id]
+	if !ok {
+		return "UNKNOWN_ORDER"
 	}
-	if s.reserved[sku] < qty {
-		return "COMP_UNDERFLOW"
+	if order.State != "PENDING" {
+		return order.State
 	}
-	s.reserved[sku] -= qty
-	s.stock[sku] += qty
-	s.done[k] = true
-	return "COMP_RELEASED"
-}
-
-func (s *Saga) ExternalModify(caller string, id int, status string) string {
-	if s.orders[id].Status == "PENDING" {
-		return fmt.Sprintf("SEMANTIC_LOCKED caller=%s order=%d status=PENDING", caller, id)
+	switch payment {
+	case "declined":
+		s.Available += order.Qty
+		order.State = "CANCELLED"
+	case "paid":
+		order.State = "CONFIRMED"
+	default:
+		return "PENDING"
 	}
-	s.orders[id].Status = status
-	return "UPDATED"
-}
-
-func (s *Saga) PayPivot(id int, fail bool) string {
-	if fail {
-		return fmt.Sprintf("PIVOT_PAYMENT_FAILED order=%d", id)
-	}
-	return "PIVOT_PAID"
-}
-
-func (s *Saga) CancelOrder(id int) string {
-	if s.orders[id].Status == "CANCELLED" {
-		return "COMP_IDEMPOTENT_SKIP"
-	}
-	s.orders[id].Status = "CANCELLED"
-	return "COMP_CANCELLED"
-}
-
-func (s *Saga) ConfirmOrder(id int) string {
-	o := s.orders[id]
-	if o.Status == "CONFIRMED" {
-		return "RETRY_IDEMPOTENT_SKIP"
-	}
-	if o.Status != "PENDING" || s.reserved[o.SKU] < o.Qty {
-		return "CONFIRM_REJECTED"
-	}
-	s.reserved[o.SKU] -= o.Qty
-	o.Status = "CONFIRMED"
-	return "ORDER_CONFIRMED"
+	s.Orders[id] = order
+	return order.State
 }
 
 func main() {
-	s := &Saga{map[string]int{"sku7": 5}, map[string]int{}, map[int]*Order{}, map[string]bool{}}
-	s.Reserve("sku7", 2)
-	s.orders[201] = &Order{SKU: "sku7", Qty: 2, Status: "PENDING"}
-	fmt.Printf("intermediate: stock=%d reserved=%d order201=%s\n",
-		s.stock["sku7"], s.reserved["sku7"], s.orders[201].Status)
-	fmt.Println("semantic_lock:", s.ExternalModify("s_other", 201, "CANCELLED"))
-	payMsg := s.PayPivot(201, true)
-	c1, c2, c3 := s.CancelOrder(201), s.Release("s1", "sku7", 2), s.Release("s1", "sku7", 2)
-	fmt.Printf("compensated: %s %s %s %s stock=%d\n", payMsg, c1, c2, c3, s.stock["sku7"])
-	s.Reserve("sku7", 2)
-	s.orders[202] = &Order{SKU: "sku7", Qty: 2, Status: "PENDING"}
-	s.PayPivot(202, false)
-	f1, f2 := s.ConfirmOrder(202), s.ConfirmOrder(202)
-	fmt.Printf("pivot_commit: %s %s stock=%d %s\n", f1, f2, s.stock["sku7"], s.Reserve("sku7", 4))
+	store := Store{Available: 5, Orders: make(map[int]Order)}
+	show := func(state string) { fmt.Println(state, store.Available) }
+	show(store.Reserve(201, 2))
+	show(store.Reserve(201, 2))
+	show(store.Settle(201, "timeout"))
+	show(store.Settle(201, "declined"))
+	show(store.Settle(201, "declined"))
+	show(store.Reserve(202, 2))
+	show(store.Settle(202, "paid"))
+	show(store.Settle(202, "paid"))
+	show(store.Reserve(203, 4))
 }
 ```
 
-使用 Go 1.25.4 运行 `go run saga_pivot.go` 的实测输出：
+执行 `go run saga_pivot.go` 可对照各步的可用库存：
 
 ```text
-intermediate: stock=3 reserved=2 order201=PENDING
-semantic_lock: SEMANTIC_LOCKED caller=s_other order=201 status=PENDING
-compensated: PIVOT_PAYMENT_FAILED order=201 COMP_CANCELLED COMP_RELEASED COMP_IDEMPOTENT_SKIP stock=5
-pivot_commit: ORDER_CONFIRMED RETRY_IDEMPOTENT_SKIP stock=3 INSUFFICIENT_STOCK sku7=3
+PENDING 3
+PENDING 3
+PENDING 3
+CANCELLED 5
+CANCELLED 5
+PENDING 3
+CONFIRMED 3
+CONFIRMED 3
+REJECTED 3
 ```
 
-`s1` 在释放库存 `Release` 时哪怕遭遇超时重试，第二次调用也会被幂等键 `s1:rel:sku7` 跳过，避免把可用库存错补成 `7`；而跨越枢轴 `PayPivot` 之后，`ConfirmOrder` 只能向前幂等重试收敛，剩余 `3` 件库存也拦下了后续 `4` 件的超卖请求。
+订单 201 的支付超时后仍占用两件库存。明确拒付才触发释放，重复通知后可用量仍为 5。订单 202 支付成功后再收同样的通知，可用量仍是 3。
 
 ## 实验：PostgreSQL 18 分区裁剪与 2PC 持锁实测
 
-前面各节已经用独立的 Python 与 Go 控制面程序验证了虚拟节点负载倾斜、范围迁移写屏障、2PC 崩溃恢复与 Saga 语义锁补偿；下面回到真实的 PostgreSQL 18 实例，实测单库表分区裁剪的计划行为，并附带动态裁剪与 `PREPARE TRANSACTION` 持锁阻塞的读者扩展 SQL[^pg][^prepare]。
+前面各节已经用独立的 Python 与 Go 控制面程序验证了虚拟节点负载倾斜、范围迁移写屏障、2PC 决议恢复与 Saga 幂等补偿；下面回到真实的 PostgreSQL 18 实例，实测单库表分区裁剪的计划行为，并附带动态裁剪与 `PREPARE TRANSACTION` 持锁阻塞的读者扩展 SQL[^pg][^prepare]。
 
 在本地 PostgreSQL 18 的 `psql` 中运行以下单事务临时分区脚本，所有对象均建在回滚事务内，不污染既有库表；本实验观察扫描节点对不同时间窗口的裁剪结果，不以耗时对比为准[^pg]：
 
@@ -632,9 +524,9 @@ SELECT id FROM orders_p WHERE day >= DATE '2027-01-01' AND day < DATE '2027-03-0
 ROLLBACK;
 ```
 
-在 PostgreSQL 18.6 的一次隔离实验中，上述两条 `EXPLAIN` 计划给出精确的编译期静态裁剪对照：第一条查询仅输出单节点 `Seq Scan on jan`（实际返回 1 行，`feb` 在规划期已被彻底剔除）；第二条查询跨两个月边界，计划树展示 `Append` 下挂 `Seq Scan on jan` 与 `Seq Scan on feb`（各扫描返回 1 行）。两者均发生在同一个测试实例与事务快照之内[^pg]。
+两条查询只改变日期上界。第一条的计划应只访问 `jan`，返回一行；第二条覆盖两个分区，`Append` 下可见 `jan` 和 `feb`，各返回一行。计划文本还取决于实例设置。
 
-下面的读者扩展练习（未并入上述 PostgreSQL 18.6 实测输出，计划形态取决于测试实例的统计信息与设置）展示了两项进阶验证：第一段（练习 A）对同一预处理语句先强制自定义计划触发编译期裁剪（仅留 `jan_d`），再强制通用计划观察执行器初始化阶段裁剪——`Append` 节点会标出 `Subplans Removed: 1` 且被剪掉的子表节点不出现在计划树中（若改为 `Nested Loop` 内表动态重扫裁剪，未命中的子节点则会保留并标 `(never executed)`）；第二段（练习 B，需先在测试实例 `postgresql.conf` 设置 `max_prepared_transactions = 4` 并重启）使用普通表而非临时表，因为 `PREPARE TRANSACTION` 禁止事务内对临时表或会话临时命名空间执行任何操作（不仅是新建，读写或删除已有临时表同样触发回滚）；预提交后可利用 `pg_locks` 观察到脱离后端会话的持锁行（`pid IS NULL`），若再开第二个会话更新 `'sku7'` 则会阻塞并可在 `pg_locks` 中看到 `granted = false` 的等锁条目，直到 `COMMIT PREPARED` 后用 `DROP TABLE` 清理实验表[^pg][^prepare]：
+练习 A 在同一会话切换自定义计划和通用计划，观察 `jan_d` 与 `Subplans Removed`。练习 B 需要独立的空测试库、两个会话，以及已启用 `max_prepared_transactions` 的测试实例。用 `psql -X -v ON_ERROR_STOP=1` 执行；若测试表或事务名已存在，先换一个空测试库和未使用的事务名。按注释切换会话，在第二个会话等待时查看锁，在第一个会话发出最终决议后再清理[^pg][^prepare]。
 
 ```sql
 -- Reader exercise A: planning-time vs initialization-time pruning with PREPARE / EXECUTE
@@ -653,8 +545,8 @@ EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF) EXECUTE q_by_day('2027-01-31');
 ROLLBACK;
 
 -- Reader exercise B: inspect 2PC prepared state & pg_locks wait (requires max_prepared_transactions > 0)
-CREATE TABLE IF NOT EXISTS stock_2pc (sku text PRIMARY KEY, qty int);
-INSERT INTO stock_2pc VALUES ('sku7', 5) ON CONFLICT (sku) DO UPDATE SET qty = 5;
+CREATE TABLE stock_2pc (sku text PRIMARY KEY, qty int);
+INSERT INTO stock_2pc VALUES ('sku7', 5);
 BEGIN;
 UPDATE stock_2pc SET qty = qty - 2 WHERE sku = 'sku7';
 PREPARE TRANSACTION 'tx_order_101';
@@ -675,13 +567,9 @@ DROP TABLE stock_2pc;
 
 ## 总结
 
-- 单库分区通过区间边界证明缩小同一节点上的扫描、维护和删除成本，PostgreSQL 18 区分编译期、执行器初始化期（`Subplans Removed: N`）与重扫期（`(never executed)`）裁剪；分布式分片切割的是跨节点的数据所有权，必须考量基数、倾斜与单调写热点。
-- 虚拟节点把一致性哈希环负载方差压低至 $O(1/\sqrt{v})$，固定逻辑槽位则彻底解耦键映射与节点数量；本地二级索引受限于散射长尾 $1 - (1 - p)^K$，全局二级索引虽支持点查却要权衡低基数写热点与覆盖投影/回表 RPC 开销。
-- 在线重平衡必须串联快照拷贝、增量追赶、写屏障排空、迁出方显式交割与代次推进、陈旧路由拦截及异步清理，才能根除丢失更新与脑裂双主。
-- CAP 与 PACELC 揭示了分布事务在分区取舍之外的常态延迟/一致性权衡；3PC 无法在允许任意网络分区的异步模型下同时保非阻塞与原子性，现代强一致数据库转而采用共识复制 2PC、TrueTime Commit Wait、HLC 不确定性重启或 TSO + 主锁见证加固原子提交，并以超时、Wait-Die/Wound-Wait 或谨慎探边化解跨分片死锁。
-- Saga 放弃跨步隔离性以换取无阻塞吞吐，须靠事务发件箱防双写丢失，借助语义锁、交换更新、悲观视图、枢轴分界与可重试幂等补偿控制 ACD 异常，或在强预留场景选用 TCC。
+按月份裁剪订单表，用日期边界判断要扫哪些数据。把租户迁到新分片，还要保证旧所有者先停写、新所有者再接手。如果一次修改跨越多个所有者，2PC 让准备好的各方遵循同一个决议；若业务允许中间结果先被看见，Saga 可以改用预留、确认与补偿。两者针对不同的业务约束。
 
-主线数据库内核引擎已走到跨分片分布式事务终点。接下来最后一篇关联应用专题[《数据库内核（十一）：反规范化、CDC 与查询驱动读模型》](/posts/database-internals/denormalization-query-oriented-modeling/#什么时候用冗余换读取建模与预算)回到应用与数据工程结合部，讨论何时以及如何安全地用冗余、物化视图与幂等 CDC 投影消化高并发读聚合。
+若一次下单需要立即决定扣款与库存是否共同生效，可以沿本章的原子提交路径追踪决议。若目标是让看板稍后反映这笔订单，下一篇[反规范化、CDC 与查询驱动读模型](/posts/database-internals/denormalization-query-oriented-modeling/#什么时候用冗余换读取建模与预算)解释怎样投递、去重和对账。
 
 ## 延伸阅读
 
@@ -697,16 +585,18 @@ DROP TABLE stock_2pc;
 [^dynamo]: [Giuseppe DeCandia 等: Dynamo: Amazon's Highly Available Key-value Store (SOSP 2007)](https://www.allthingsdistributed.com/files/amazon-dynamo-sosp2007.pdf)——引入虚拟节点（virtual nodes）平抑一致性哈希方差并适配异构节点容量。
 [^ddia6]: [Martin Kleppmann，《Designing Data-Intensive Applications》第一版第 6 章](https://www.oreilly.com/library/view/designing-data-intensive-applications/9781491903063/ch06.html)——全面对比文档分区本地索引（scatter-gather）与词项分区全局索引的读写权衡。
 [^dynamodb]: [DynamoDB 本地二级索引](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/LSI.html)与 [Query](https://docs.aws.amazon.com/amazondynamodb/latest/APIReference/API_Query.html) 定义分区键和可选排序键条件；[二级索引对照](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/SecondaryIndexes.html)列出 GSI 的读取一致性边界。
-[^migrate]: [MongoDB 8.0 Manual: Sharded Cluster Balancer](https://www.mongodb.com/docs/v8.0/core/sharded-cluster-balancer/)、[Manage Sharded Cluster Balancer](https://www.mongodb.com/docs/v8.0/tutorial/manage-sharded-cluster-balancer/) 与 [Sharding Data Partitioning](https://www.mongodb.com/docs/v8.0/core/sharding-data-partitioning/)——说明块迁移中的快照拷贝、增量追赶、写屏障排空、提交目录变更与异步清理流程。
-[^cap]: [Seth Gilbert & Nancy Lynch: Brewer's Conjecture and the Feasibility of Consistent, Available, Partition-Tolerant Web Services (ACM SIGACT News, 2002)](https://www.cs.princeton.edu/courses/archive/fall06/cos518/papers/cap.pdf)——形式化证明异步网络分区下线性一致性（C）与可用性（A）不可兼得。
-[^pacelc]: [Daniel J. Abadi: Consistency Tradeoffs in Modern Distributed Database System Design (IEEE Computer, 2012)](https://www.cs.umd.edu/~abadi/papers/abadi-pacelc.pdf)——提出 PACELC 定理，将权衡延伸至无分区常态下的延迟（L）与一致性（C）取舍。
+[^migrate]: [MongoDB 8.0 Manual: Sharded Cluster Balancer](https://www.mongodb.com/docs/v8.0/core/sharding-balancer-administration/)、[Manage Sharded Cluster Balancer](https://www.mongodb.com/docs/v8.0/tutorial/manage-sharded-cluster-balancer/) 与 [Sharding Data Partitioning](https://www.mongodb.com/docs/v8.0/core/sharding-data-partitioning/)——说明块迁移中的快照拷贝、增量追赶、写屏障排空、提交目录变更与异步清理流程。
+[^cap]: [Seth Gilbert & Nancy Lynch: Brewer's Conjecture and the Feasibility of Consistent, Available, Partition-Tolerant Web Services (ACM SIGACT News, 2002)](https://doi.org/10.1145/564585.564601)——形式化证明异步网络分区下线性一致性（C）与可用性（A）不可兼得。
+[^pacelc]: [Daniel J. Abadi: Consistency Tradeoffs in Modern Distributed Database System Design (IEEE Computer, 2012)](https://www.cs.umd.edu/~abadi/papers/abadi-pacelc.pdf)——提出 PACELC 框架，将权衡延伸至无分区常态下的延迟（L）与一致性（C）取舍。
 [^prepare]: [PostgreSQL 18: `PREPARE TRANSACTION`](https://www.postgresql.org/docs/18/sql-prepare-transaction.html)——说明外部 XA/2PC 事务管理器接口、持久化准备状态、禁止临时表或临时命名空间操作限制与持锁等待恢复代价。
 [^maxprep]: [PostgreSQL 18: `max_prepared_transactions`](https://www.postgresql.org/docs/18/runtime-config-resource.html#GUC-MAX-PREPARED-TRANSACTIONS)——说明该参数默认值为 `0` 的防资源泄露初衷，以及对备库查询配置与 `VACUUM` 推进的影响。
-[^skeen3pc]: [Dale Skeen: Nonblocking Commit Protocols (ACM SIGMOD 1981)](https://ecommons.cornell.edu/handle/1813/6265)——提出引入 `Pre-Commit` 阶段的 3PC 协议，在仅限 fail-stop 且无分区假设下消除协调者单点阻塞。
+[^skeen3pc]: [Dale Skeen: Nonblocking Commit Protocols (SIGMOD 1981)](https://www.cs.cornell.edu/courses/cs614/2004sp/papers/Ske81.pdf) 讨论同步通信和停机故障模型下的非阻塞提交。
 [^paxoscommit]: [Jim Gray & Leslie Lamport: Consensus on Transaction Commit (ACM TODS / arXiv 2004)](https://arxiv.org/pdf/cs/0408036)——形式化证明 2PC 作为单协调者特例的阻塞下界与异步分区下无非阻塞提交的约束，并提出以多副本共识消除协调者阻塞窗口的 Paxos Commit。
-[^spanner]: [James C. Corbett 等: Spanner: Google's Globally-Distributed Database (OSDI 2012)](https://www.usenix.org/system/files/conference/osdi12/osdi12-final-16.pdf)——展示基于 Paxos 分片、TrueTime 不确定性区间 $[\text{earliest}, \text{latest}]$ 与 Commit Wait ($\ge 2\epsilon$) 实现跨分片外部一致性的架构。
+[^spanner]: [James C. Corbett 等: Spanner: Google's Globally-Distributed Database (OSDI 2012)](https://www.usenix.org/system/files/conference/osdi12/osdi12-final-16.pdf)——展示基于 Paxos 分片、TrueTime 不确定性区间 $[\text{earliest}, \text{latest}]$ 与 Commit Wait（等待 `TT.after(s)`） 实现跨分片外部一致性的架构。
 [^crdb]: [CockroachDB Docs: Transaction Layer](https://www.cockroachlabs.com/docs/stable/architecture/transaction-layer)——说明混合逻辑时钟（HLC）的 `max_offset` 不确定性窗口与读取不确定性重启机制。
 [^percolator]: [Daniel Peng & Frank Dabek: Large-scale Incremental Processing Using Distributed Transactions and Notifications (OSDI 2010)](https://www.usenix.org/legacy/event/osdi10/tech/full_papers/Peng.pdf)——提出基于 Bigtable `lock`/`write` 列族、主锁提交见证与全局时间戳的客户端驱动两阶段提交协议。
 [^tikv]: [TiKV Deep Dive: Percolator](https://tikv.org/deep-dive/distributed-transaction/percolator) 与 [TiDB Docs: Optimistic Transaction](https://docs.pingcap.com/tidb/stable/optimistic-transaction)——说明由 TSO（PD）分配 `start_ts`/`commit_ts` 并围绕主锁执行并行 Prewrite 与异步从锁清理的工程实现。
-[^saga]: [Hector Garcia-Molina & Kenneth Salem: Sagas (Princeton Tech Report / SIGMOD 1987)](https://www.cs.princeton.edu/techreports/1987/070.pdf)——首次提出将长活事务拆分为可独立提交短事务与逆向补偿序列的模型。
+[^saga]: [Hector Garcia-Molina & Kenneth Salem: Sagas (Princeton Tech Report / SIGMOD 1987)](https://www.cs.princeton.edu/techreports/1987/070.pdf)——论述长事务的分步提交与逆向补偿。
+[^cmh]: [Chandy、Misra 与 Haas: Distributed Deadlock Detection](https://www.cs.utexas.edu/~misra/scannedPdf.dir/DistrDeadlockDetection.pdf) 证明资源等待模型中的探针算法可检出死锁且不误报。
+
 [^saga-io]: [Chris Richardson: Microservices.io — Pattern: Saga](https://microservices.io/patterns/data/saga.html)——对比编排与协同式 Saga，界定可补偿/枢轴/可重试三类事务及补偿可重试要求，并归纳缺少隔离性（ACD）引发的异常及语义锁、交换更新、悲观视图等对策。

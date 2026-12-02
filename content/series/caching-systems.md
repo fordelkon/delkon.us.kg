@@ -41,7 +41,7 @@ flowchart LR
 
 ## 本地实验
 
-访问轨迹和异步交错用 Python 3 标准库模拟，可以先跑[工作集容量对照](/posts/caching-systems/caching-observability-benchmarking-troubleshooting/#实验固定访问轨迹隔离工作集容量)，观察增减缓存槽位如何改变回源次数。命令实验使用隔离 Linux 环境中的 Redis Open Source 7.2.4。单节点实验使用临时目录及 Unix 域套接字。[六节点集群实验](/posts/caching-systems/distributed-caching-sharding-ha/#在线扩缩容与六节点实验分清-moved-与-ask)使用回环端口 7100 至 7105，另用 17100 至 17105 作为集群总线端口。
+先用 Python 重放[固定的商品读取序列](/posts/caching-systems/caching-observability-benchmarking-troubleshooting/#实验固定访问轨迹隔离工作集容量)，只改缓存容量，看查库次数怎样变化。第三篇用[两条读写顺序](/posts/caching-systems/cache-database-consistency-patterns/#代次拦截旧请求水位拦截旧数据)复演旧价回填；第四篇用 [Go 的 `singleflight`](/posts/caching-systems/cache-failures-thundering-herd-hotkeys/#合并同键在途加载singleflight-与取消隔离)演示两个请求共享一次仍在执行的查询。涉及对象编码、持久化和[六节点迁槽](/posts/caching-systems/distributed-caching-sharding-ha/#在线扩缩容与六节点实验分清-moved-与-ask)的实验以 Redis Open Source 7.2.4 为基准，在独立测试实例上运行。
 
 ## 延伸阅读
 

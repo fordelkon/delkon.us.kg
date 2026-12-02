@@ -32,9 +32,9 @@ tags: ["database", "python"]
 
 订单域还包含一类依附关系：`OrderLine`（订单明细）。同一笔订单允许同一款商品因分批或不同折扣拆成两行发货，因此 `(order_id, sku)` 不一定唯一；系统为每笔订单的明细从 1 开始局部编号 `line_no`。脱离所属订单，单独一个 `line_no = 1` 无法识别行身份——这类没有独立全局主键、靠**标识联系**（identifying relationship）依附于强实体的集合称为**弱实体集**（weak entity set），其局部编号 `line_no` 称为**部分键**（partial key）[^er]。
 
-遵循 Silberschatz 等人的 ER 记法，完全参与与存在依赖使用无箭头粗实线表示，避免箭头在 `1` 端与 `N` 端之间产生语义倒置；所有 `1:N` 联系统一按“1 端 → 联系 → N 端”方向连接，多值属性则直接附着在所有者实体旁而不标注会引发外键矛盾的 `1:N` 基数比[^er]：
+图中以 `1`、`N` 标出最大基数，用粗线表示完全参与、细线表示部分参与。例如每条明细必须属于一个订单，但允许先建立尚无明细的订单。
 
-```mermaid mobile-direction="TB" title="订单领域的概念 ER 模型" description="矩形表示强实体集，双边矩形表示弱实体集订单明细，菱形表示统一按 1:N 方向连接的联系集，胶囊节点表示多值属性。无箭头粗实线表示完全参与或存在依赖，无箭头细实线表示部分参与与属性连接；实体内首行为主键（或部分键），次行为非键属性。"
+```mermaid mobile-direction="TB" title="订单领域的概念 ER 模型" description="矩形表示强实体集，双边矩形表示弱实体集订单明细，菱形表示统一按 1:N 方向连接的联系集，胶囊节点表示多值属性。无箭头粗实线表示完全参与或存在依赖，无箭头细实线表示部分参与与属性连接；实体内标出主键（或部分键）与示例属性。"
 flowchart LR
  buyer["买家 Buyer<br/>PK: buyer_id<br/>buyer_name"]
  phone(["联系电话（多值）<br/>phone"])
@@ -61,27 +61,30 @@ flowchart LR
 
 当业务出现子类分化（如支付 `Payment` 特化为银行卡 `CardPayment` 与对公转账 `BankTransfer`），需在 ISA 继承层次上显式约定不相交/重叠（一条父实体至多属一子类还是可兼属多子类）以及完全/部分覆盖（是否必须归入某子类）[^er]。由 ER 模型落地为关系表的标准七步映射法按以下顺序转换[^elmasri]：
 
-1. 强实体：每类强实体建表，展平复合属性，选定主键并为其余候选键加 `UNIQUE`。
+1. 强实体：每类强实体建表，展平复合属性，选定主键。其余候选键的每一列声明 `NOT NULL`，再对整组列声明 `UNIQUE`。
 2. 弱实体：建表并引入所属强实体主键作非空外键，与部分键组成复合主键，例如 `PRIMARY KEY (order_id, line_no)`[^elmasri][^pg-constraints]。
 3. 1:1 联系：将外键与 `UNIQUE` 约束置于完全参与的一端（如 `invoice.order_id UNIQUE NOT NULL`）；若两侧均稀疏部分参与可另建联系表[^elmasri]。
 4. 1:N 联系：在 `N` 端表中存 `1` 端外键；`N` 端完全参与则加 `NOT NULL`（如 `orders.buyer_id`）。
 5. M:N 联系：独立建关联表，以两端主键组成外键及复合主键并存放联系属性。
 6. 多值属性：单独建表存放“所有者主键 + 属性值”，例如 `buyer_phone(buyer_id, phone)`，将两列联合作为复合主键[^elmasri]。
-7. 多元联系与 ISA 继承：三元及以上联系单独建表；ISA 继承通常在三种映射策略中权衡落地[^elmasri][^fowler-inh]：
+7. 多元联系：为联系单独建表，以各参与实体的键为外键，按联系的基数约束确定候选键[^elmasri]。
+
+ISA 属于扩展 ER 模型。下面三种策略处理的是额外的继承约束[^elmasri][^fowler-inh]。
 
 | ISA 映射方案 | 表结构组织 | 约束与查询取舍 |
 | --- | --- | --- |
 | 类表继承（ER 分表） | 父表存公共列，各子类表以 `父类 PK` 兼作 PK 与 FK | 无空值浪费、子类约束清楚；查全貌需 `LEFT JOIN` 子类[^fowler-inh] |
-| 具体表继承（仅子类建表） | 不建父表，将公共列复制进每张子类表 | 查单子类零连接；难以用单一外键指向全体父类记录[^elmasri] |
+| 具体表继承（仅子类建表） | 每张子类表都保存公共列 | 需子类完全覆盖父类才能表示所有实体；若子类可重叠，共有属性可能重复存储。查单个子类无需连接，指向整个父类的外键难以声明[^elmasri] |
 | 单表继承（STI） | 合并为一张大表，加鉴别列 `kind` 与全部子类可空列 | 查询零连接；需靠条件 `CHECK` 防止错填无关子类列[^pg-constraints][^fowler-inh] |
 
-单表继承把所有子类字段平铺在一张表里，密集出现的 `NULL` 值与列顺序还会放大空值位图和结构体对齐填充开销，底层布局见[堆元组头、空值位图与内存对齐填充](/posts/database-internals/storage-pages-tuples-heap-files/#堆元组头空值位图与内存对齐填充)。
+在 PostgreSQL 中，行含 `NULL` 时才需要空值位图，位图大小取决于列数。空字段本身不占数据区空间，非空字段的类型和排列才决定对齐填充，详见[堆元组布局](/posts/database-internals/storage-pages-tuples-heap-files/#堆元组头空值位图与内存对齐填充)。
 
-下面的 PostgreSQL 18 DDL 片段仅用于对照语法语义（不附带虚构运行输出），展示软删除部分唯一索引与默认 `VIRTUAL` vs `STORED` 生成列的边界[^pg-gen][^pg-partial]：
+以下 PostgreSQL 18 示例允许商品下架后重新使用 SKU。明细引用稳定的 `product_id`，因此旧订单仍指向原商品。后文推导函数依赖时采用更简单的业务规则，即 SKU 永不复用[^pg-gen][^pg-partial]。
 
 ```sql title="pg18_ddl_semantics.sql"
 CREATE TABLE product (
-    sku text PRIMARY KEY,
+    product_id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    sku text NOT NULL,
     product_name text NOT NULL,
     deleted_at timestamptz
 );
@@ -91,13 +94,10 @@ CREATE UNIQUE INDEX product_active_sku_uidx
 CREATE TABLE order_line (
     order_id bigint NOT NULL,
     line_no integer NOT NULL,
-    sku text NOT NULL REFERENCES product (sku),
+    product_id bigint NOT NULL REFERENCES product (product_id),
     qty integer NOT NULL CHECK (qty > 0),
     unit_price integer NOT NULL CHECK (unit_price >= 0),
-    -- PG 18 defaults GENERATED ALWAYS AS to VIRTUAL (no storage, not indexable).
-    line_amount bigint GENERATED ALWAYS AS (qty::bigint * unit_price) VIRTUAL,
-    -- STORED persists in the heap tuple (adds tuple width) and supports indexes.
-    line_amount_stored bigint GENERATED ALWAYS AS (qty::bigint * unit_price) STORED,
+    line_amount bigint GENERATED ALWAYS AS (qty::bigint * unit_price) STORED,
     PRIMARY KEY (order_id, line_no)
 );
 ```
@@ -116,7 +116,7 @@ $$
 t_1[X] = t_2[X] \implies t_1[Y] = t_2[Y].
 $$
 
-函数依赖代表跨越全体合法状态的不变式，而非样本数据里的偶然相关[^design]：今天库里只有一位买家叫 `Lin`，绝不意味着 $\text{buyer\_name} \to \text{buyer\_id}$ 成立。工程上把函数依赖翻译为 SQL 约束时，还须堵住 `NULL` 的两处语义缺口：其一，标准 SQL 与 PostgreSQL 默认 `UNIQUE` 把多个 `NULL` 视为互不相等，除非显式声明 `UNIQUE NULLS NOT DISTINCT` 或将决定项列设为 `NOT NULL`；其二，复合外键默认采用 `MATCH SIMPLE`——只要外键各列中出现任意一个 `NULL`，引擎就直接放行而不再匹配父表（要求全有或全无空值须声明 `MATCH FULL`），详见[键约束与参照完整性动作](/posts/database-internals/relational-architecture-query-lifecycle/#键约束与参照完整性动作)[^pg-constraints]。
+函数依赖代表跨越全体合法状态的不变式，而非样本数据里的偶然相关[^design]：今天库里只有一位买家叫 `Lin`，绝不意味着 $\text{buyer\_name} \to \text{buyer\_id}$ 成立。工程上把函数依赖翻译为 SQL 约束时，还须堵住 `NULL` 的两处语义缺口：其一，PostgreSQL 默认 `UNIQUE` 把多个 `NULL` 视为互不相等，除非显式声明 `UNIQUE NULLS NOT DISTINCT` 或将决定项列设为 `NOT NULL`；其二，复合外键默认采用 `MATCH SIMPLE`——只要外键各列中出现任意一个 `NULL`，引擎就直接放行而不再匹配父表（要求全有或全无空值须声明 `MATCH FULL`），详见[键约束与参照完整性动作](/posts/database-internals/relational-architecture-query-lifecycle/#键约束与参照完整性动作)[^pg-constraints]。
 
 回到订单宽表 $R$。把七个统一列记为：$o = \text{order\_id}$、$n = \text{line\_no}$、$b = \text{buyer\_id}$、$\text{bn} = \text{buyer\_name}$、$s = \text{sku}$、$\text{pn} = \text{product\_name}$、$p = \text{unit\_price}$。这四类业务事实给出依赖集 $F$：
 
@@ -143,7 +143,7 @@ $$
 - 增广律：若 $X \to Y$，则对任意 $Z \subseteq R$ 有 $XZ \to YZ$。
 - 传递律：若 $X \to Y$ 且 $Y \to Z$，则 $X \to Z$。
 
-这组公理之所以可靠（sound），是因为三条规则在任何满足 $F$ 的关系实例上都恒真，不会凭空造出假依赖；之所以完备（complete），是因为对于任意不在公理闭包中的 $X \to Y$，总能构造一张仅含两行的反例表——两行在属性集 $X^+$ 上取值全相同、在 $R \setminus X^+$ 上全不同——该表满足 $F$ 中每一条规则却唯独违反 $X \to Y$，从而证明语义蕴含与公理推导等价[^armstrong][^design]。由此还可直接导出三条常用规则[^design]：
+这组公理之所以可靠（sound），是因为三条规则在任何满足 $F$ 的关系实例上都恒真，不会凭空造出假依赖；之所以完备（complete），是因为对于任意不在公理闭包中的 $X \to Y$，总能构造一张仅含两行的反例表——两行在属性集 $X^+$ 上取值全相同、在 $R \setminus X^+$ 上全不同——该表满足 $F$ 中每一条规则且违反 $X \to Y$，从而证明语义蕴含与公理推导等价[^armstrong][^design]。由此还可直接导出三条常用规则[^design]：
 
 - 合并律：$X \to Y$ 且 $X \to Z \implies X \to YZ$（增广得 $X \to XY$ 与 $XY \to YZ$ 再传递）。
 - 分解律：$X \to YZ \implies X \to Y$ 且 $X \to Z$（自反 $YZ \to Y$ 接传递）。
@@ -157,7 +157,7 @@ $$
 2. 遍历 $F$ 中每条 $\alpha \to \beta$：若 $\alpha \subseteq \text{result}$，则令 $\text{result} := \text{result} \cup \beta$。
 3. 重复第 2 步直至不再有新属性加入，返回 $X^+ = \text{result}$。
 
-该过程至多循环 $\lvert R \rvert$ 轮即可停机；判定 $X \to Y \in F^+$ 只需检验 $Y \subseteq X^+$，判定 $X$ 是否超键只需检验 $X^+ = R$[^design]。
+每个使结果增长的轮次至少加入一个新属性，所以至多有 $\lvert R \setminus X \rvert$ 个增长轮次，再扫描一轮确认收敛。检验 $Y \subseteq X^+$ 可判定 $F$ 是否蕴含 $X \to Y$，检验 $X^+ = R$ 可判定 $X$ 是否为超键[^design]。
 
 接下来用 $L / B / \text{RO}$ 划分法求解宽表 $R$ 的全部候选键（用 $\text{RO}$ 命名仅出现在右部的集合，避免与关系模式 $R$ 混淆）：
 
@@ -170,7 +170,7 @@ $$
 
 模式合成前，可以先化简依赖集。**正则覆盖**（canonical cover）$F_c$ 是与原集合 $F$ 逻辑等价（$F_c^+ = F^+$）、左部已合并且不含**无关属性**（extraneous attribute）的极简依赖集[^design]。检验某条 $\alpha \to \beta \in F$ 中属性 $A$ 是否无关时，左部与右部的测试方法并不对称：
 
-- 左部无关（$A \in \alpha$）：用原依赖集 $F$ 检查 $\beta \subseteq (\alpha \setminus \{A\})^+_F$，若成立则 $A$ 在左部无关（其余规则足以补回 $A$）。
+- 左部无关（$A \in \alpha$）：用原依赖集 $F$ 检查 $\beta \subseteq (\alpha \setminus \{A\})^+_F$，若成立则 $A$ 在左部无关（删去它仍能推出右部）。
 - 右部无关（$A \in \beta$）：必须先构造删去 $A$ 的新依赖集 $F' = (F \setminus \{\alpha \to \beta\}) \cup \{\alpha \to (\beta \setminus \{A\})\}$（若 $\beta \setminus \{A\} = \emptyset$ 则整条移除），再检查 $A \in \alpha^+_{F'}$；不能在原 $F$ 下测 $\alpha^+$，否则 $\alpha \to \beta$ 本身总能平凡推出 $A$[^design]。
 
 注意正则覆盖并不唯一：消除无关属性的顺序不同，可能得到不同的极小依赖集（例如 $\{A \to B, B \to A, A \to C, B \to C\}$ 既可以保留 $A \to C$ 也可以保留 $B \to C$）。以 $A \to B$、$B \to C$ 与 $AB \to C$ 为例：在原集下 $\{A\}^+_F = \{A, B, C\} \supseteq \{C\}$，故 $AB \to C$ 左部可删去 $B$ 得 $A \to C$；接着在 $F' = \{A \to B, B \to C\}$ 下 $\{A\}^+_{F'} = \{A, B, C\} \ni C$，故 $A \to C$ 右部的 $C$ 也无关，整条移除，最终保留 $F_c = \{A \to B, B \to C\}$[^design]。
@@ -199,7 +199,7 @@ $$
 
 ### 第四范式（4NF）与第五范式边界
 
-即便到了 BCNF，仍然存在另一类冗余。假设 `buyer_contact(buyer_id, phone, delivery_address)` 记录买家电话与收货地址：买家 `7` 有 2 个电话和 3 个互不绑定的常用地址，表里被迫存满 $2 \times 3 = 6$ 行笛卡尔积。由于 `buyer_id` 既不决定唯一电话也不决定唯一地址，整张表没有非平凡函数依赖，天然满足 BCNF，却在增删任一电话时牵连所有地址行[^fagin]。
+即便到了 BCNF，仍然存在另一类冗余。假设 `buyer_contact(buyer_id, phone, delivery_address)` 记录买家电话与收货地址：买家 `7` 有 2 个电话和 3 个互不绑定的常用地址，表里被迫存满 $2 \times 3 = 6$ 行笛卡尔积。再假定电话、地址都可被多位买家共用，业务也没有规定其他非平凡函数依赖，则该关系，天然满足 BCNF，却在增删任一电话时牵连所有地址行[^fagin]。
 
 这种由两个独立多值属性交叉产生的膨胀称为**多值依赖**（multivalued dependency，MVD），记作 $X \twoheadrightarrow Y$：令 $Z = R \setminus (X \cup Y)$。若两行 $t_1, t_2$ 拥有相同的 $X$ 值，则将它们的 $Y$ 分量互换构造的交叉行 $t_3, t_4$ 也必属于合法实例[^fagin][^design]：
 
@@ -232,7 +232,7 @@ $$
 
 ### 无损连接判据与 Chase 检验
 
-无空值模型且满足全属性覆盖 $R_1 \cup R_2 = R$ 时，二元分解 $(R_1, R_2)$ 满足**无损连接**（lossless join）的充要条件是交集至少函数决定一侧全属性[^design][^ahu]：
+若约束集仅含函数依赖 $F$，在无空值模型中且满足全属性覆盖 $R_1 \cup R_2 = R$ 时，二元分解 $(R_1, R_2)$ 满足**无损连接**（lossless join）的充要条件是交集至少函数决定一侧全属性[^design][^ahu]：
 
 $$
 \begin{aligned}
@@ -255,7 +255,7 @@ flowchart TB
  class good result
 ```
 
-下面的独立 SQL 示例兼容标准 SQL、PostgreSQL 18 与 SQLite 3；保存为 `lossy_vs_lossless.sql` 并执行 `sqlite3 -header -column :memory: < lossy_vs_lossless.sql`，即可直接看到两条事实怎样被有损连接放大成四行，又怎样在按决定项拆分后精确还原：
+以下查询可在 PostgreSQL 18 或 SQLite 3 中执行。保存为 `lossy_vs_lossless.sql`，在 `sqlite3 :memory:` 会话中执行 `.read lossy_vs_lossless.sql`，即可直接看到两条事实怎样被有损连接放大成四行，又怎样在按决定项拆分后精确还原：
 
 ```sql title="lossy_vs_lossless.sql"
 CREATE TABLE order_buyer_sku (
@@ -306,7 +306,7 @@ $$
 \left(\bigcup_{i=1}^{k} \pi_{R_i}(F)\right)^+ = F^+
 $$
 
-分解才满足**依赖保持**（dependency preservation）——意味着每条业务规则都能用单表主键、`UNIQUE` 或行约束拦截，无需跨表连接才发现坏写入[^design]。实操检验并不需要真正构造指数大小的 $F^+$ 或 $\pi_{R_i}(F)$，而是对原集 $F$ 中每条 $\alpha \to \beta$ 执行如下多项式时间不动点迭代：
+分解才满足**依赖保持**（dependency preservation）——意味着只要各子表满足各自的投影依赖，连接就满足原依赖集。一般函数依赖可能涉及同表多行，SQL 的 `UNIQUE` 或行级 `CHECK` 未必能直接表达[^design]。实操检验并不需要真正构造指数大小的 $F^+$ 或 $\pi_{R_i}(F)$，而是对原集 $F$ 中每条 $\alpha \to \beta$ 执行如下多项式时间不动点迭代：
 
 1. 令 $\text{result} := \alpha$。
 2. 对每个子模式 $R_i$，计算 $t := (\text{result} \cap R_i)^+_F \cap R_i$，并令 $\text{result} := \text{result} \cup t$。
@@ -323,9 +323,9 @@ $$
 实际落库通常二选一：
 
 - 留守 3NF 并用复合外键联动锁死：先建 `specialist_sku(specialist PK, sku, UNIQUE(specialist, sku))`，再在 `assignment_3nf` 上声明 `PRIMARY KEY (customer, sku)` 守住规则 1，并用 `FOREIGN KEY (specialist, sku) REFERENCES specialist_sku (specialist, sku)` 守住规则 2（同时由 `specialist -> sku` 与 `(customer, sku)` 唯一性连带保住 `(customer, specialist)` 唯一），以受控的 `sku` 冗余换取单表写入即时拒绝[^pg-constraints]。
-- 采用 BCNF 并补齐跨表并发串行化：要注意在 PostgreSQL 中，针对尚不存在的 `(customer, sku)` 执行裸 `SELECT ... FOR UPDATE` 并不能拦住并发违例——PostgreSQL 的行锁不设间隙锁，在 `READ COMMITTED` 下扫描不到行就会锁定 0 行、两个会话双双插入；在 `REPEATABLE READ`（快照隔离）下双双读取同一旧快照且写入不同主键 `(Cust-7, Alice)` 与 `(Cust-7, Bob)`，同样直接放行并提交，酿成典型写偏差（Write Skew）。正确做法是改为锁定已存在的父表 `customer` 行（`SELECT 1 FROM customer WHERE customer = ... FOR UPDATE`）、使用事务级咨询锁 `pg_advisory_xact_lock`，或启用 `SERIALIZABLE` 隔离级别由 SSI 检测 `rw`-反依赖并触发 `40001` 重试，具体机制见[幻读防护与 PostgreSQL 显式锁模式](/posts/database-internals/transactions-isolation-anomalies/#幻读防护与-postgresql-显式锁模式)与[快照隔离的写偏差与 SSI 反依赖机制](/posts/database-internals/mvcc-snapshot-isolation-ssi/#快照隔离的写偏差与-ssi-反依赖机制)[^pg-lock][^pg-iso]。
+- 采用 BCNF 时，两笔派单可能同时查到「尚无专员」并插入不同的行。`SELECT ... FOR UPDATE` 只能锁住已有行。在 PostgreSQL 的 `READ COMMITTED` 下，可要求所有写入者先锁同一条 `customer` 父行，再用下一条语句重新查询派单并决定是否插入。若使用 `REPEATABLE READ`，等待父行锁不会自动刷新已有快照。这时可改用 `SERIALIZABLE`，在每笔派单事务内先查询约束、再写入，并在 `40001` 后重试整个事务。见[SSI 对写偏差的处理](/posts/database-internals/mvcc-snapshot-isolation-ssi/#快照隔离的写偏差与-ssi-反依赖机制)[^pg-lock][^pg-iso]。
 
-下面用标准 SQL 直接对比 BCNF 拆表与 3NF 复合外键的写入边界（保存为 `bcnf_vs_3nf.sql`，在 PostgreSQL 18 中可直接运行；在 SQLite 3 中由于外键检查默认关闭，须按连接开启后执行 `sqlite3 -header -column -cmd "PRAGMA foreign_keys = ON;" :memory: < bcnf_vs_3nf.sql`[^sqlite-fk]）：
+将以下 SQL 保存为 `bcnf_vs_3nf.sql`。在独立的 `sqlite3 :memory:` 会话中先执行 `PRAGMA foreign_keys = ON;`，再执行 `.read bcnf_vs_3nf.sql`。最后两次插入预期各报一次约束错误，继续执行最后的查询即可查看保留的行[^sqlite-fk]。
 
 ```sql title="bcnf_vs_3nf.sql"
 CREATE TABLE specialist_sku (
@@ -451,7 +451,7 @@ def preserves_deps(decomp: list[AttrSet], fds: list[FD]) -> bool:
 def find_bcnf_violation(sub: AttrSet, fds: list[FD]) -> FD | None:
     """Find (X, Y) in pi_sub(F) violating BCNF, with Y = (X+ & sub) - X."""
     ordered = sorted(sub)
-    for size in range(1, len(ordered)):
+    for size in range(len(ordered)):
         for cols in combinations(ordered, size):
             x = frozenset(cols)
             proj = closure(x, fds) & sub
@@ -488,12 +488,13 @@ if __name__ == "__main__":
         assert all(find_bcnf_violation(s, fds) is None for s in decomp)
         print(f"{label}: keys={fmt(candidate_keys(rel, fds))} | "
               f"preserves={preserves_deps(decomp, fds)} | bcnf={fmt(decomp)}")
+    assert find_bcnf_violation(frozenset("AB"), [fd("", "A")]) == fd("", "A")
     viol = find_bcnf_violation(frozenset("ACD"), cases[1][2])
     assert viol == (frozenset("A"), frozenset("C"))
     print(f"Hidden pi_ACD(F) violation: {fmt(viol[0])} -> {fmt(viol[1])}")
 ```
 
-在 Python 3.14.0 与 Python 3.9.6 上均通过全部断言并得到一致输出：
+脚本对订单宽表、投影中的隐藏依赖和空决定项做断言，预期输出如下。
 
 ```text
 Wide: keys=[{line_no, order_id}] | preserves=True | bcnf=[{buyer_id, buyer_name}, {buyer_id, order_id}, {line_no, order_id, sku, unit_price}, {product_name, sku}]
@@ -507,10 +508,7 @@ Hidden pi_ACD(F) violation: {A} -> {C}
 
 ## 总结
 
-- 从 ER 模型到关系七步映射：区分强实体、带部分键的弱实体、多值属性以及 ISA 继承（不相交/重叠、完全/部分）的三种建表法，结合软删除部分唯一索引与 PostgreSQL 18 生成列语义先划清边界再写 DDL。
-- 函数依赖与属性闭包：在无空值假设下定义 $X \to Y$（留意 SQL `UNIQUE` 空值与复合外键 `MATCH SIMPLE` 的缺口），用 Armstrong 公理、属性闭包 $X^+$、消去平凡依赖后的 $L/B/\text{RO}$ 划分及非对称正则覆盖 $F_c$ 求解候选键与无关属性，不能靠增加自增 `id` 掩盖部分依赖。
-- 1NF 到 5NF 的演进主线：1NF 消除重复组，2NF 消除部分依赖，3NF 消除传递依赖，BCNF 要求所有投影决定项 $\pi_{R_i}(F)$ 皆为超键，4NF 拆解独立多值依赖 $X \twoheadrightarrow Y$ 的笛卡尔膨胀，5NF 处理无法靠二元拆表消除的连接依赖。
-- 以无损连接为底线权衡依赖保持：保证属性并集覆满 $R$、交集决定一侧或通过 $n$ 元 Chase 检验避免虚假元组；当 BCNF 与依赖保持冲突时，根据写入约束成本选择 3NF 复合外键或 BCNF 配合父行锁、咨询锁与 `SERIALIZABLE` 重试。
+订单的成交价依赖交易明细，当前目录名依赖商品。分别存放这两类事实后，靠订单号、商品号就能无损拼回宽表。售后派单的取舍不同：按专员拆到 BCNF 可以免去重复的商品号，却失去了局部检查「同一客户同一商品只配一位专员」的能力。选 3NF 还是 BCNF，要看这条约束准备在哪里、以什么代价执行。
 
 逻辑表结构定型后，接下来有两条互补的阅读路线：顺着存储与执行引擎继续向下，可在[存储页、元组与堆文件布局](/posts/database-internals/storage-pages-tuples-heap-files/#槽位页与堆元组的物理布局)与[查询处理与执行](/posts/database-internals/query-processing-execution/#查询执行模型从-volcano-到向量化)观察这些规范化表如何装入数据页并经连接算子拼回；若面临频繁连接带来的读取延迟，则可先跳至专题篇[《反规范化与面向查询的建模》](/posts/database-internals/denormalization-query-oriented-modeling/#什么时候用冗余换读取建模与预算)，以本篇规范化模型作基准安全维护读副本。
 
@@ -545,13 +543,13 @@ Hidden pi_ACD(F) violation: {A} -> {C}
 
 [^fagin]: [Multivalued Dependencies and a New Normal Form for Relational Databases](https://doi.org/10.1145/320557.320571)——定义多值依赖 $X \twoheadrightarrow Y$、第四范式（4NF）准入条件以及基于 MVD 的二元无损连接充要判据。
 
-[^fagin5]: [Normal Forms and Relational Database Operators](https://doi.org/10.1145/582095.582120)——定义投影—连接范式（PJ/NF，即 5NF），刻画无法由二元投影重构替代的三元及以上连接依赖。
+[^fagin5]: [Fagin: Normal Forms and Relational Database Operators](https://research.ibm.com/publications/normal-forms-and-relational-database-operators) 给出投影—连接范式（PJ/NF）及其与键的关系。
 
 [^ahu]: [The Theory of Joins in Relational Databases](https://doi.org/10.1145/320083.320091)——证明连接无损性的充要判定条件并提出在函数依赖下判定任意多元分解无损性的 Chase 算法。
 
 [^pg-constraints]: [PostgreSQL 18: Constraints](https://www.postgresql.org/docs/18/ddl-constraints.html)——说明主键、复合主键、唯一约束（含默认 `NULL` 互异与 `NULLS NOT DISTINCT`）、复合外键（含默认 `MATCH SIMPLE` 与 `MATCH FULL`）以及条件 `CHECK` 约束语义。
 
-[^pg-gen]: [PostgreSQL 18: Generated Columns](https://www.postgresql.org/docs/18/ddl-generated-columns.html)——说明 PostgreSQL 18 默认生成列为 `VIRTUAL`（读时计算且不可直接建索引），`STORED` 列落盘并支持索引，且表达式须为仅引用当前行的 `IMMUTABLE` 表达式。
+[^pg-gen]: [PostgreSQL 18: Generated Columns](https://www.postgresql.org/docs/18/ddl-generated-columns.html) 说明生成列的求值方式与表达式限制；[18 分支的索引检查](https://github.com/postgres/postgres/blob/REL_18_STABLE/src/backend/commands/indexcmds.c) 限制对虚拟列建索引。
 
 [^pg-partial]: [PostgreSQL 18: Partial Indexes](https://www.postgresql.org/docs/18/indexes-partial.html)——说明带 `WHERE` 谓词的部分唯一索引可用于仅对未软删除活跃行强制唯一性。
 

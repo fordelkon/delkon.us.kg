@@ -11,34 +11,23 @@ PostgreSQL 把订单 907 存在地址 `(0,1)`。块号 `0` 找到第一个堆页
 
 ## 为什么按页访问：存储介质与行列布局
 
-### 存储介质层级、块传输与 SSD 写特征
+### 页长、传输粒度与写放大
 
-数据库围绕固定大小的**页**（page）组织数据与缓存，根源在于内存与非易失存储之间的延迟和寻址断层。主存按字节寻址，典型 DRAM 延迟在几十到百纳秒量级；进入 NVMe SSD 后，访问粒度变为 4–16 KiB 闪存页，随机延迟跃升二到三个数量级，若落到机械盘寻道则扩大到约五个数量级[^storage-hierarchy]。
+数据库把一段固定大小的存储空间称为**页**（page）。引擎按文件与块号定位页，读入内存后用一个**缓冲帧**（buffer frame）容纳它。PostgreSQL、InnoDB 和 SQLite 的常见默认页长分别为 8 KiB、16 KiB 和 4 KiB。数据库页、设备暴露的逻辑块与闪存内部的编程页分别由不同层定义，大小可以不同。[^layout][^innodb-page][^sqlite-page][^storage-hierarchy]
 
-| 存储层级 | 典型访问粒度 | 典型随机延迟 | 对存储引擎的约束 |
-| --- | --- | --- | --- |
-| CPU 缓存 | 64 B 缓存行 | ~1–15 ns | 元组对齐与紧凑列排布决定单次载入几列 |
-| 主存 DRAM | 64 B / 4 KiB 页 | ~60–100 ns | 热页命中时，性能取决于内存带宽与闩锁竞争 |
-| NVMe SSD | 4–16 KiB 闪存页 | 约 20–100 μs | 随机覆盖可能触发闪存转换层的垃圾回收 |
-| 机械硬盘 HDD | 512 B / 4 KiB 扇区 | ~4–10 ms | 寻道与旋转主导延迟，顺序吞吐远胜随机读 |
+假设每个 8 KiB 堆页装 80 条订单，连续扫描 8,000 条约需访问 100 页。若 100 条目标订单恰好散落在 100 个冷页，虽然每页只取一条，仍要读入 800 KiB。估算读放大时要先数不同页，再看其中有多少已在缓存里。
 
-逐条把 40 字节的订单交给内核，会为每条记录付出系统调用开销。批量按页读写时，引擎可用 `(file_id, block_number)` 寻址，一个**缓冲帧**（buffer frame）容纳一个磁盘页。常见默认页长为 PostgreSQL 8 KiB、InnoDB 16 KiB 和 SQLite 4 KiB[^layout][^innodb-page][^sqlite-page]。
-
-页长是一道权衡：假设 8 KiB 堆页平均装 80 条订单，顺序扫描 8,000 条只需约 100 页；但稀疏点读从 100 个分散页各取 1 条时，仍得搬运全部 800 KiB。页越大，页头分摊和顺序局部性越好，稀疏读写的**读/写放大**（read/write amplification）也越大；且当 8 KiB 或 16 KiB 数据库页横跨多个 4 KiB 操作系统页或 512 B/4 KiB 磁盘扇区刷盘时，中途掉电会留下半新半旧的页撕裂窗口[^storage-hierarchy][^wal-reliability]。
-
-现代固态硬盘还内嵌**闪存转换层**（Flash Translation Layer，FTL）。NAND 闪存以 4–16 KiB 页写入，却只能以数 MiB 的**擦除块**（erase block）为单位擦除后重写。随机小更新在 SSD 内部实际变成“异地追加 + 更新映射表 + 后台垃圾回收擦除整块”。频繁原地改页再刷盘会把压力放大成闪存擦除磨损，这也是后续[LSM 追加合并架构](/posts/database-internals/indexes-btree-lsm-concurrency/#lsm-树sstable-与布隆过滤器)兴起的重要物理背景[^ftl]。
-
-操作系统页缓存（OS page cache）与数据库缓冲池之间还存在**双重缓冲**（double buffering）边界：使用普通 `read`/`write` 走 Buffered I/O 时，同一磁盘页会在内核页缓存和用户态缓冲池各存一份副本，多出内存拷贝且脏页写回节奏受制于内核。因此 PostgreSQL 默认保留 Buffered I/O 并习惯将 `shared_buffers` 配在约 25% 物理内存，把余下内存留给内核缓存与预读（PostgreSQL 18 新增异步 I/O 参数 `io_method`，可选后台进程 `worker`、Linux `io_uring` 或同步回退 `sync`，而 `debug_io_direct` 仅作开发测试绕过内核缓存之用）；而 InnoDB 在 Linux 常开启 `O_DIRECT` 绕过内核缓存，直接将 70%–80% 物理内存划给自有缓冲池[^pg-memory][^innodb-io]。
+NAND 闪存按页编程、按更大的块擦除。闪存转换层可以把修改写到新位置，随后回收旧块。数据库将零散修改攒成批次会改变设备看到的写流；其对总写入量的影响还取决于引擎的后台工作，例如 [LSM 的多层合并](/posts/database-internals/indexes-btree-lsm-concurrency/#lsm-树sstable-与布隆过滤器)。[^ftl]
 
 ### 行存 NSM、列存 DSM 与混合 PAX 布局
 
 确定了按页搬运，页内多行多列有三种基本排布[^storage-models]：
 
-1. **N 元存储模型**（N-ary Storage Model，NSM）：把一条完整元组的所有列紧挨着存放。`SELECT * FROM orders WHERE id = 907` 一页即取齐全部列，插入也只改一页；但分析聚合少数几列时不得不把整页里的长备注也搬进 CPU 缓存。
+1. **N 元存储模型**（N-ary Storage Model，NSM）：把一条完整元组的所有列紧挨着存放。`SELECT * FROM orders WHERE id = 907` 一页即取齐全部列（假设数据均在行内），一次堆插入只需为该元组选一个堆页；但只聚合少数几列时，扫描仍会读入夹杂无关字段的页，缓存行也可能装入无用字节。
 2. **分解存储模型**（Decomposition Storage Model，DSM）：把每列拆成独立、按位置对齐的定长列数组（变长列配合偏移数组）。扫描单列完全跳过无关字段、极利 SIMD 与压缩，代价是还原整行时需要跨多列按行号重新拼接。
 3. **PAX 混合页布局**（Partition Attributes Across，PAX）：先按行组把一批元组划进同一页，再在页内部把同一列的值聚到各自的**微页**（minipage）里，兼顾页内行组局部性与列式连续性（概念上与 Parquet Row Group + Column Chunk 一脉相承）[^storage-models][^pax]。
 
-列存与 PAX 的真正威力来自**列式压缩**（columnar compression）与**延迟物化**（late materialization）[^storage-models]。同列相邻值高度相似或单调，支持直接在压缩编码上做过滤：
+列存与 PAX 的真正威力来自**列式压缩**（columnar compression）与**延迟物化**（late materialization）[^storage-models]。数据分布决定哪种编码值得采用，有些谓词可直接在编码值上求值：
 
 - **游程编码**（Run-Length Encoding，RLE）：如某列自偏移 `100` 起连续 320 行都是 `'paid'`，可直接压成三元组 `('paid', 100, 320)`（即 `(值, 起始位置, 连续长度)`）。
 - **字典编码**（Dictionary Encoding）：变长状态文本映射为 1–2 字节整数编码，条件判断变为定长整数比较。
@@ -49,12 +38,12 @@ PostgreSQL 把订单 907 存在地址 `(0,1)`。块号 `0` 找到第一个堆页
 | 对比维度 | NSM 行存 | DSM 列存 | PAX 混合页布局 |
 | --- | --- | --- | --- |
 | 物理排布 | 整行元组连续存放 | 每列独立存储 | 行组内按列划分微页 |
-| 整行点查/更新 | 一次定位覆盖全列 | 跨列定位、重组开销大 | 同页读各列微页，写需重整列段 |
+| 整行点查/更新 | 一次定位覆盖全列 | 跨列定位、重组开销大 | 同页读各列微页，更新成本依列的编码和变长布局而定 |
 | 少数列全表扫 | 搬运全部无用列 | 只读所需列，极利 SIMD | 跳过无关微页，兼顾缓存局部性 |
-| 编码与延迟物化 | 仅适用通用块压缩 | 原生支持 RLE/字典/差分 | 支持页内列式编码与延迟物化 |
+| 编码与延迟物化 | 可用行内或页级压缩 | 原生支持 RLE/字典/差分 | 支持页内列式编码与延迟物化 |
 
 :::note[为什么事务主表默认仍选 NSM 页]
-订单系统以“插入整行、按主键取单笔、更新状态”为主。NSM 只需定位一页即可完成写入与整行读取，不必维护跨列行号对齐；PostgreSQL 堆表与 InnoDB 聚簇页都基于行存页，而列存与 PAX 主导分析型引擎[^storage-models][^layout]。下文追踪 PostgreSQL 18 堆表与缓冲池。
+订单系统以“插入整行、按主键取单笔、更新状态”为主。在行内存储情形下，NSM 定位堆页后即可访问该行各字段；索引维护与页外大字段会带来额外访问，不必维护跨列行号对齐；PostgreSQL 堆表与 InnoDB 聚簇页都基于行存页，而列存与 PAX 主导分析型引擎[^storage-models][^layout]。下文追踪 PostgreSQL 18 堆表与缓冲池。
 :::
 
 ## 槽位页与堆元组的物理布局
@@ -88,35 +77,28 @@ PostgreSQL 把订单 907 存在地址 `(0,1)`。块号 `0` 找到第一个堆页
 
 - `LP_UNUSED`（0）：空槽，可直接复用。
 - `LP_NORMAL`（1）：正常槽，指向页内有效元组。
-- `LP_REDIRECT`（2）：**堆内只更新**（Heap-Only Tuple，HOT）转发桩。未改索引键且本页尚有空间时（表默认 `fillfactor = 100` 会尽量填满新页，更新频繁的表常调低至 70–90 预留本页余量），HOT 更新先把新版本写入本页并通过旧元组的 `t_ctid` 链接，此时原根槽仍保持 `LP_NORMAL` 以供并发快照读取旧版本；直到旧根元组对所有活跃事务不可见并触发后续 **HOT 剪枝**（HOT pruning，由 `heap_page_prune_and_freeze` 执行）回收其字节后，原槽才被改写为指向链上首个仍存活槽号的 `LP_REDIRECT`，使外部 B+ 树索引全程无需改写旧 `ctid`[^hot][^fillfactor]。
-- `LP_DEAD`（3）：元组字节已由页内剪枝回收，但索引中仍有指针指向该槽号，须等待 `VACUUM` 清理索引后才能安全复位为 `LP_UNUSED`[^layout][^vacuum]。
+- `LP_REDIRECT`（2）保存同页另一个槽号。若新版本能放进原页，且未改动非汇总索引引用的列（含键、载荷、表达式和谓词的依赖列），PostgreSQL 可做 **HOT 更新**（heap-only tuple update）。先由旧元组的 `t_ctid` 链到新版本，等旧根版本可回收且链上仍有存活版本，剪枝才把根槽改为转发槽；整链均可回收时，根槽可先成为 `LP_DEAD`。原索引项一直指向根槽。调低表的 `fillfactor` 可为同页更新预留空间。[^hot][^fillfactor]
+- `LP_DEAD`（3）：元组字节已由页内剪枝回收，但索引中仍有指针指向该槽号，须等旧索引引用清理后才能安全复位为 `LP_UNUSED`[^layout][^vacuum]。
 
 图上槽 #1 的 `lp_off = 8152`、`lp_len = 36`，而 `8152 + 36 = 8188` 距页尾还差 4 字节，因为 64 位平台 `MAXIMUM_ALIGNOF = 8` 要求元组起始地址 8 字节对齐：`MAXALIGN(36) = 40`、`8192 - 40 = 8152`；同理 `MAXALIGN(109) = 112`、`8152 - 112 = 8040`[^layout]。
 
-```mermaid mobile-direction="TB" title="整理前后，同一槽号指向哪里" description="槽 #3 占 80 字节（7960 至 8040），紧缩后移至 8072（8152 减去 80），索引仍通过原槽号找到它；槽 #2 要等旧索引项清除后才能复位为 UNUSED。"
-flowchart LR
- s1["槽 #1 · 8152"] -->|原位| a1["槽 #1 · 8152"]
- s2["槽 #2 · DEAD"] -->|清除索引项后| a2["槽 #2 · UNUSED"]
- s3["槽 #3 · 7960"] -->|紧缩 80 B| a3["槽 #3 · 8072"]
- class s2,a2 state
- class a3 result
-```
+沿用这两个偏移，假设第 0 块又插入一条 80 字节的元组，分到槽 #3。等 #2 的旧版本可以回收时，页内紧缩会把 #3 的元组搬到紧邻 #1 的位置。此时用原来的索引项查找，会读到哪个字节？
 
-槽位间接层让页内紧缩不惊动外部索引；相反，普通跨页 `UPDATE` 会生成带有新 `ctid` 的新版本，因此绝不能将 `ctid` 当作持久业务主键[^ctid]。
+槽位间接层让页内紧缩时保持活槽号稳定；相反，普通跨页 `UPDATE` 会生成带有新 `ctid` 的新版本，因此绝不能将 `ctid` 当作持久业务主键[^ctid]。
 
 ### 堆元组头、空值位图与内存对齐填充
 
-每条堆记录开头都有固定 23 字节的 `HeapTupleHeaderData`[^layout]：
+在本例的 64 位构建中，`HeapTupleHeaderData` 的固定部分占 23 字节[^layout]：
 
 | 字节区间 | 字段名 | 大小 | 职责 |
 | --- | --- | ---: | --- |
 | `0..3` / `4..7` | `t_xmin` / `t_xmax` | 各 4 B | 插入与删除/锁定该行版本的事务 ID |
 | `8..11` | `t_cid` / `t_xvac` | 4 B | 事务内命令号联合体 |
-| `12..17` | `t_ctid` | 6 B | 指向同链更新后的最新版本位置 |
+| `12..17` | `t_ctid` | 6 B | 指向自身或更新产生的下一版本；追踪多次更新可能要沿链前进 |
 | `18..19` / `20..21` | `t_infomask2` / `t_infomask` | 各 2 B | 列数、`HEAP_HASNULL`、`HEAP_HASVARWIDTH` 与提交提示位 |
 | `22` | `t_hoff` | 1 B | 用户数据起始偏移（含可选空值位图并对齐到 `MAXALIGN`） |
 
-若无任何 `NULL`，`t_bits` **空值位图**（null bitmap）省略，23 字节元组头对齐后 `t_hoff = 24`。一旦出现 `NULL`，`HEAP_HASNULL` 置位并追加 `ceil(natts / 8)` 字节位图：1–8 列仍凑成 24 字节，但第 9 列触发 `23 + 2 = 25 -> 32` 字节跳跃，凭空多出 7 字节填充[^layout]。
+若无任何 `NULL`，`t_bits` **空值位图**（null bitmap）省略，23 字节元组头对齐后 `t_hoff = 24`。一旦出现 `NULL`，`HEAP_HASNULL` 置位并追加 `ceil(natts / 8)` 字节位图：1–8 列仍凑成 24 字节，但第 9 列触发 `23 + 2 = 25 -> 32` 字节的跳跃，其中 7 字节用于对齐[^layout]。
 
 更隐蔽的损耗是 **CPU 结构体对齐填充**（struct alignment padding）。8 字节 `bigint`/`timestamptz` 须 8 字节对齐，4 字节 `integer` 须 4 字节对齐，2 字节 `smallint` 须 2 字节对齐。把固定宽列按对齐粒度降序声明，能消灭字段间的填充空洞：
 
@@ -128,11 +110,11 @@ flowchart LR
 [big:8B][amount:8B][small:2B][flag:1B][code:1B] = 20B → MAXALIGN → 24B
 ```
 
-仅仅重排表列顺序，一亿行就能省出 1.6 GB（约 1.49 GiB）磁盘、缓冲池与 WAL 流量[^layout]。短字符串 `'pending'`（7 字节）按短 `varlena` 格式只用 1 字节头（比常规 4 字节头省 3 字节；本例 `24 + 4 = 28` 本已 4 字节对齐，若接在 `smallint` 等窄列后还能免去前置对齐填充），因此实验里订单 907 共占 `24 + 4 (int4) + 8 ('pending') = 36` 字节，与实测 `lp_len = 36` 完全吻合[^layout]。
+在这个定宽、无空值的例子里，一亿行的对齐后元组空间相差 1.6 GB（约 1.49 GiB）。实表占用还包含槽、页头与空闲空间，WAL 字节数须单独测量[^layout]。短字符串 `'pending'`（7 字节）按短 `varlena` 格式只用 1 字节头（比常规 4 字节头省 3 字节；本例 `24 + 4 = 28` 本已 4 字节对齐，若接在 `smallint` 等窄列后还能免去前置对齐填充），因此实验里订单 907 共占 `24 + 4 (int4) + 8 ('pending') = 36` 字节，与实测 `lp_len = 36` 完全吻合[^layout]。
 
-正因底层布局直接绑定编译期固定的页长（`BLCKSZ`）、`MAXALIGN` 与平台字节序（endianness），`PGDATA` 物理目录不可跨不同字节序或对齐粒度的 CPU 架构直接拷贝使用，跨架构迁移须借助逻辑导出或逻辑复制[^pg-upgrade][^layout]。
+页长、对齐和字节序都是物理格式的一部分；迁移到不兼容的布局时可以使用逻辑导出或逻辑复制[^pg-upgrade][^layout]。
 
-对比 MySQL 8.4 InnoDB `DYNAMIC` 行格式：行首逆序存放变长列长度列表和空值位图，紧随 5 字节记录头与主键值（无显式主键时则插入 6 字节隐藏 `DB_ROW_ID`），随后才是隐藏的 `DB_TRX_ID`（6 B）、`DB_ROLL_PTR`（7 B）与其余非键列，旧行版本则剥离至 Undo 日志而非堆内追加[^innodb-row]。
+对比 MySQL 8.4 InnoDB `DYNAMIC` 行格式：行首逆序存放变长列长度列表和空值位图，紧随 5 字节记录头与主键值（无显式主键时先选各列均为非空的首个唯一索引，亦无此类索引时才生成 6 字节隐藏 `DB_ROW_ID`），随后才是隐藏的 `DB_TRX_ID`（6 B）、`DB_ROLL_PTR`（7 B）与其余非键列，旧行版本则剥离至 Undo 日志而非堆内追加[^innodb-row]。
 
 ## 堆文件组织、空闲空间与 TOAST
 
@@ -149,13 +131,13 @@ flowchart LR
 
 ### 三层 FSM 最大值树与 32 字节量化
 
-插入 100 字节订单不能顺序扫全表。PostgreSQL 的**空闲空间映射**（Free Space Map，FSM）用 1 字节代表每个 8 KiB 主数据页的可用空间，按 $8192 / 256 = 32$ 字节向下量化（确保不虚报容量），再组织成三层 FSM 页；单个 FSM 页内用约 4,000 个叶槽与相应内部节点组成的二叉树向上汇总子树最大值，顶层几跳就能缩小候选页范围[^fsm]。
+插入 100 字节订单不能顺序扫全表。PostgreSQL 的**空闲空间映射**（Free Space Map，FSM）用 1 字节代表每个 8 KiB 主数据页的可用空间，按 $8192 / 256 = 32$ 字节分档近似记录（末档还表示能放入最大合法元组），再组织成三层 FSM 页；单个 FSM 页内用约 4,000 个叶槽与相应内部节点组成的二叉树向上汇总子树最大值，顶层几跳就能缩小候选页范围[^fsm]。
 
 FSM 只提供并发提示，不作空间预留。不同写入者采用轮转指针分散落点；若两个后端同时被导往同一堆页且前者先填满页面，后者拿到页内容闩锁复查发现不足后，会把实际看到的可用字节数传给 FSM，按档位更新提示，再寻找另一页或扩展文件；该页仍可能装得下较小的元组。FSM 更改不严格记页级 WAL，崩溃偏差由后续写入纠正或 `VACUUM` 顺带修复[^fsm]。
 
 ### TOAST 阈值、四种策略与块外切片
 
-堆元组不能跨页。当行大小超过 `TOAST_TUPLE_THRESHOLD`（约 2 KiB）时，**超大属性存储技术**（TOAST）按列策略压缩或剥离到关联表 `pg_toast.pg_toast_<oid>` 中，每切片最大 `TOAST_MAX_CHUNK_SIZE`（约 1996 字节，刚好 4 片装满 1 个 8 KiB 页），主表只留 18 字节外部指针[^toast]：
+堆元组不能跨页。当行大小超过 `TOAST_TUPLE_THRESHOLD`（约 2 KiB）时，**超大属性存储技术**（TOAST）按列策略压缩或剥离到关联表 `pg_toast.pg_toast_<oid>` 中，每切片最大 `TOAST_MAX_CHUNK_SIZE`（约 1996 字节，按一张 8 KiB 页能放下 4 个分片元组设计），移出的字段在主表以 18 字节外部指针表示[^toast]：
 
 | TOAST 策略 | 页内压缩 | 移出主表 | 适用场景 |
 | --- | :---: | :---: | --- |
@@ -164,9 +146,9 @@ FSM 只提供并发提示，不作空间预留。不同写入者采用轮转指�
 | `EXTERNAL` | 否 | 是 | 已压缩二进制，或大文本频繁 `SUBSTRING` 随机切片免整体解压 |
 | `MAIN` | 是 | 兜底允许 | 极力内联，只有压缩并移出其余列后仍塞不下整页才移出 |
 
-单列 `varlena`（如 `text`、`bytea`、`jsonb`）经 TOAST 最高可存 1 GiB；但整行元组在压缩并剥离外存后仍受单页上限约束（8 KiB 页上 `MaxHeapTupleSize = 8192 - MAXALIGN(24 + 4) = 8160` 字节）。若表中包含过多无法外存的 `PLAIN` 宽列，或系统目录表（无 TOAST）因权限列表膨胀突破单页，写入会报错 `ERROR: row is too big: size ..., maximum size 8160`[^toast][^pg-limits]。
+单列 `varlena`（如 `text`、`bytea`、`jsonb`）经 TOAST 最高可存 1 GiB；但整行元组在压缩并剥离外存后仍受单页上限约束（8 KiB 页上 `MaxHeapTupleSize = 8192 - MAXALIGN(24 + 4) = 8160` 字节）。若表中包含过多无法外存的 `PLAIN` 宽列，或系统目录表中的不可外存字段突破单页，写入会报错 `ERROR: row is too big: size ..., maximum size 8160`[^toast][^pg-limits]。
 
-不读 `note` 列的查询完全不碰 TOAST 表；更新非 TOAST 状态列时新版本直接复用原有 18 字节指针，无需重写大字段[^toast]。而若频繁局部修改大字段（如[半结构化 JSONB 文档](/posts/database-internals/denormalization-query-oriented-modeling/#jsonb半结构化文档与物理写放大)），每次改动仍会重分配切片产生写放大。InnoDB `DYNAMIC` 行格式则在超过半页（约 8 KiB）时将超长列剥离到 16 KiB 溢出页并在主行保留 20 字节指针，但主行位于聚簇主键树而非无序堆槽[^innodb-row]。
+不读 `note` 列的查询完全不碰 TOAST 表；更新非 TOAST 状态列时新版本直接复用原有 18 字节指针，无需重写大字段[^toast]。而若频繁局部修改大字段（如[半结构化 JSONB 文档](/posts/database-internals/denormalization-query-oriented-modeling/#jsonb半结构化文档与物理写放大)），每次改动仍会重分配切片产生写放大。InnoDB `DYNAMIC` 行格式则在超过半页（约 8 KiB）时将超长列剥离到溢出页并在主行保留 20 字节指针，但主行位于聚簇主键树而非无序堆槽[^innodb-row]。
 
 ## 缓冲池管理、替换策略与写回边界
 
@@ -182,9 +164,9 @@ FSM 只提供并发提示，不作空间预留。不同写入者采用轮转指�
 flowchart TB
  map{"BufferTag 命中？"}
  map -->|是| pin["固定已有帧"]
- pin --> io{"BM_IO_IN_PROGRESS<br/>且未 BM_VALID？"}
- io -->|是| wait["在帧条件变量上等待<br/>至 I/O 结束并检验 BM_VALID"]
- io -->|否| lock["加内容闩锁 content_lock"]
+ pin --> io{"目标页已有效？"}
+ io -->|否| wait["等待进行中的读取<br/>或发起读取；失败则报错或重试"]
+ io -->|是| lock["加内容闩锁 content_lock"]
  wait -->|已就绪| lock
  map -->|否| frame["选取并固定替换帧"]
  frame --> dirty{"旧页为脏页？"}
@@ -206,23 +188,19 @@ flowchart TB
 | 页内容闩锁 `content_lock` | 单个 8 KiB 页；微秒级页内结构访问 | `Share` 并发读；`Exclusive` 互斥修改槽位与字节 | 单次页内操作完毕立即释放 |
 | 事务行/表锁 | 逻辑行版本或表；至事务结束 | 按隔离级别控制并发冲突读写 | 事务提交/回滚时（见[多粒度封锁](/posts/database-internals/transactions-isolation-anomalies/#锁管理器多粒度封锁与两阶段协议)） |
 
-生产环境中，`pin` 绝不是无害引用计数：一旦所有缓冲帧同时被 `pin` 住，新缺页请求会因找不到可淘汰帧而报错 `no unpinned buffers available`；即便只有一个热页被长游标或未关闭扫描持续 `pin` 住，`VACUUM` 在必须执行页内清理或冻结而调用 `LockBufferForCleanup`（要求独占 `content_lock` 闩锁且全池仅有自身 1 个 `pin`）时，也会被迫释放闩锁并阻塞等待该 `pin` 退出[^buffers]。
+生产环境中，`pin` 绝不是无害引用计数：一旦所有缓冲帧同时被 `pin` 住，新缺页请求会因找不到可淘汰帧而报错 `no unpinned buffers available`；即便只有一个热页被长游标或未关闭扫描持续 `pin` 住，`VACUUM` 在必须执行页内清理或冻结而调用 `LockBufferForCleanup`（要求独占 `content_lock` 闩锁且该帧仅由当前后端固定）时，也会被迫释放闩锁并阻塞等待该 `pin` 退出[^buffers]。
 
 ### Sequential Flooding、Clock-Sweep 与环形策略
 
-池满时淘汰什么？经典 LRU 全局链表不仅在每次命中时都会引发并发指针争抢，还会遭遇**顺序泛洪**（Sequential Flooding）——一次性大表扫描把只用一遍的冷页不停压进队首，迅速把热工作集全部踢出缓存[^lru-k][^buffers]。
+一次性顺序扫描会污染按最近访问时间淘汰的缓存：新扫入的页只用一次，却比下一次还要访问的热页更新。LRU-K 以最近 K 次访问估计复用间隔；InnoDB 的中点插入则先把新页放在较易淘汰的一段，满足时间条件后再次访问才晋升。[^lru-k][^innodb-bp]
 
-工程界提出两条抗扫描污染方案：
+PostgreSQL 的时钟指针遇到已固定的帧就跳过；遇到未固定、使用计数大于零的帧就将计数减一；未固定且计数为零才可选作受害帧。热页能撑过多少次冷读，取决于指针起点、各帧计数以及扫描期间的其他访问。[^buffers]
 
-1. LRU-K 与中点插入：**LRU-K**（如 LRU-2）记录最近 K 次访问时间，仅读一次的冷页在出现第二次命中前优先被淘汰[^lru-k]。InnoDB 采用**中点插入**（midpoint insertion）：新页先入老生代（默认占约 3/8）头部，熬过时间窗口 `innodb_old_blocks_time` 后再被访问才晋升新生代[^innodb-bp]。
-2. **PostgreSQL Clock-Sweep 与环形策略**：正常命中只原子递增 `usage_count`（上限 `5`），淘汰时时钟指针扫描帧数组，跳过 `pin > 0` 的帧并把 `usage_count > 0` 减一放行，找到 `pin == 0` 且 `usage_count == 0` 的牺牲者[^buffers]。设缓冲池容量为 $C$、热工作集占 $H$ 帧且访问计数为 $u_{\text{hot}}$，指针每扫过一轮大约只靠其余 $C - H$ 个非热帧吸收一轮冷读并把热帧计数减 1；因此冷扫描页数只要达到 $(C - H) \cdot u_{\text{hot}}$ 这一量级，即便扫描总页数仍小于 $C$，指针转够 $u_{\text{hot}}$ 轮后同样会清零热页计数并开始淘汰热页（这也正是 PostgreSQL 在顺序扫描超过 `shared_buffers / 4` 即 `NBuffers / 4` 时便切换策略、而非等到超过整池容量才切换的原因）[^buffers]。为此 PostgreSQL 对大批量流式操作启用**环形缓冲策略**（Buffer Access Strategies）[^buffers][^pg-vacuum-limit]：
-   - `BAS_BULKREAD`（顺序扫超过 `shared_buffers / 4`）：只申领 256 KiB（32 帧）小环循环覆写；在 `GetBufferFromRing` 复用环槽前还校验 `pin == 0` 且 `usage_count <= 1`，若途中其他查询再次命中该页使其升温（`usage_count > 1`），环形策略会跳过该热槽并退回 `Clock-Sweep` 另选帧；
-   - `BAS_BULKWRITE`（`COPY IN`、`CREATE TABLE AS`）：使用 16 MiB 环形缓冲；
-   - `BAS_VACUUM`：使用受 `vacuum_buffer_usage_limit` 限制的环形缓冲（PostgreSQL 18 默认 2 MB，且不超过 `shared_buffers` 的 1/8）。
+对满足条件的大表顺序扫描，引擎让扫描器在共享池的一小组帧里循环复用。环槽被固定或已被其他请求加热（使用计数大于 1）时，扫描器退回常规分配。PostgreSQL 18 的批量读环以 256 KiB 为基础，还会按并发 I/O 调整大小并受上限约束。环记录可复用的帧号，帧里的页仍可被其他查询命中。[^buffers][^ring]
 
 ### 脏页写回、STEAL/NO-FORCE 与 WAL 边界
 
-在缓冲策略矩阵上，现代数据库普遍采用 `STEAL / NO-FORCE` 组合[^aries]：允许内存吃紧时把未提交事务改脏的页提前写回磁盘（`STEAL`，要求多版本清理或 Undo 回滚能力），同时提交时不强迫将所有脏数据页刷盘（`NO-FORCE`，要求重做 WAL 保障持久）。在此模式下，引擎必须死守**日志先行规则**（WAL-Before-Data）：任何脏数据页写回操作系统前，必须确保其 `pd_lsn` 之前的 WAL 记录已 `fsync` 落盘[^wal][^wal-reliability][^buffers]。
+在缓冲策略矩阵上，现代数据库普遍采用 `STEAL / NO-FORCE` 组合[^aries]：允许内存吃紧时把未提交事务改脏的页提前写回磁盘（`STEAL`，要求多版本清理或 Undo 回滚能力），同时提交时不强迫将所有脏数据页刷盘（`NO-FORCE`，要求重做 WAL 保障持久）。在此模式下，引擎必须死守**日志先行规则**（WAL-Before-Data）：对由 WAL 保护的永久关系，将脏页写回前须保证日志至少持久化到该页的 `pd_lsn`[^wal][^wal-reliability][^buffers]。
 
 写回由三条路径承担：前台后端在找不到干净牺牲帧时被迫自己刷脏页（推高延迟）、`bgwriter` 后台写进程在时钟指针前方提前写回脏页、以及 `checkpointer` 在检查点窗口平滑刷盘。至于[模糊检查点与防页撕裂的整页镜像](/posts/database-internals/wal-aries-crash-recovery/#模糊检查点与页撕裂防护)，将在第八篇展开。此外要注意 `EXPLAIN (ANALYZE, BUFFERS)` 中 `shared hit` 命中用户态共享池，`shared read` 仅表示向内核发起读取——块仍可能来自操作系统页缓存，不能直接等同于物理 SSD 读取[^explain][^pg-memory]。
 
@@ -268,7 +246,7 @@ PostgreSQL 18.6（8 KiB 块、`shared_buffers=128MB`、无其他并发会话）�
 - 907 与 908 分别位于 `ctid=(0,1)` 和 `(0,2)`；`page_header` 返回 `lower=32, upper=8040, special=8192, pagesize=8192`，两条行指针与字节位置恰好对应前文页图。
 - 两次 `EXPLAIN` 均走 `Tid Scan`，且第一次点读就已经打印 `Buffers: shared hit=1`（插入时第 0 块已进入共享池）；最后 `pg_buffercache` 采到 `relblocknumber=0, isdirty=t`，结合 `usagecount` 与 `pinning_backends` 可观察该帧当前热度和固定数（若后台正好写回则 `isdirty` 读到 `f`，且 `pg_buffercache` 不是一致快照）。
 
-若想在独立测试表继续观察 TOAST 行外存储与 `LP_DEAD` 行指针生命周期，可在自动提交会话中运行下方探索 SQL（`VACUUM` 不能位于事务块内，用完后 `DROP TABLE` 清理）。建表后先加索引 `CREATE INDEX ON toast_orders (id);` 并插入 `generate_series(1, 200)` 拼接的 6,400 B 十六进制文本（确保在 `pglz` 与 `lz4` 下都超过 2 KiB 阈值从而稳定外存），删除 `id = 909` 后先执行 `VACUUM (INDEX_CLEANUP OFF)` 跳过索引清理，再执行常规 `VACUUM`：
+若想在独立测试表继续观察 TOAST 行外存储与 `LP_DEAD` 行指针生命周期，可在自动提交会话中运行下方探索 SQL（`VACUUM` 不能位于事务块内，用完后 `DROP TABLE` 清理）。建表后先加索引 `CREATE INDEX ON toast_orders (id);` 并插入 `generate_series(1, 200)` 拼接的 6,400 B 十六进制文本（确保在 `pglz` 与 `lz4` 下都超过 2 KiB 阈值从而稳定外存），删除 `id = 909` 后先执行 `VACUUM (INDEX_CLEANUP OFF)` 跳过索引清理，再显式要求清理索引：
 
 ```sql title="toast_and_dead_slot_explore.sql"
 CREATE EXTENSION IF NOT EXISTS pageinspect;
@@ -279,7 +257,7 @@ SELECT 909, string_agg(md5(i::text), '') FROM generate_series(1, 200) AS i;
 
 SELECT relname, pg_relation_size(oid) AS main_bytes, reltoastrelid::regclass AS toast_rel
 FROM pg_class WHERE relname = 'toast_orders';
--- Inspect the external TOAST pointer length in the main heap page:
+-- Measure the whole heap tuple, including the external pointer:
 SELECT lp, lp_len, t_hoff, t_infomask FROM heap_page_items(get_raw_page('toast_orders', 0));
 
 -- Keep a live tuple on block 0 so VACUUM cannot truncate the entire heap.
@@ -288,192 +266,59 @@ DELETE FROM toast_orders WHERE id = 909;
 -- Skip index cleanup first so pruning turns slot #1 into LP_DEAD (3):
 VACUUM (INDEX_CLEANUP OFF) toast_orders;
 SELECT lp, lp_flags, lp_off, lp_len FROM heap_page_items(get_raw_page('toast_orders', 0));
--- Run regular VACUUM to purge the dead index entry and reset slot #1 to LP_UNUSED (0):
-VACUUM toast_orders;
+-- Force index cleanup to purge the dead index entry and reset slot #1 to LP_UNUSED (0):
+VACUUM (INDEX_CLEANUP ON) toast_orders;
 SELECT lp, lp_flags, lp_off, lp_len FROM heap_page_items(get_raw_page('toast_orders', 0));
 DROP TABLE toast_orders;
 ```
 
-第一次 `VACUUM (INDEX_CLEANUP OFF)` 回收元组字节后，因为索引里仍有旧指针指向 `(0,1)`，槽 #1 会落到 `lp_flags = 3`（`LP_DEAD`）；直到随后常规 `VACUUM` 扫清索引条目，槽 #1 才复位为 `lp_flags = 0`（`LP_UNUSED`）。
+第一次 `VACUUM (INDEX_CLEANUP OFF)` 回收元组字节后，因为索引里仍有旧指针指向 `(0,1)`，槽 #1 会落到 `lp_flags = 3`（`LP_DEAD`）；在没有旧快照阻碍回收的测试库中，随后 `VACUUM (INDEX_CLEANUP ON)` 扫清索引条目，槽 #1 才复位为 `lp_flags = 0`（`LP_UNUSED`）。
 
-### 实验二：缓冲池替换策略与 Pin 生命周期模拟
+### 实验二：哪个缓冲帧可以被替换
 
-缓冲池并发安全的难点不在循环本身，而在 `pin` 生命周期与写回边界——手写成对的 `pin`/`unpin` 极易在提前返回或错误分支漏掉解固定。本实验改用单文件 Rust 演示：用 `Option<u32>` 明确区分空帧与已装页帧，用 `PoolError::AllFramesPinned` 在类型层面拒绝全固定时的淘汰请求，并用绑定缓冲池生命周期的 RAII 守卫 `PinGuard<'a>`（借由 `Drop` 自动递减 `pin`）确保离开作用域即释放固定；同时强制检查 `WAL-Before-Data`，保证脏页只在解固定且日志刷到 `lsn` 后才允许写回。
+下例从时钟指针所在位置开始挑一个帧。Rust 的可变切片表明一次只有一个选择者，`Option<usize>` 让调用端显式处理所有帧都已固定的情况。保存为 `clock.rs`，用 `rustc --test clock.rs -o clock_test` 编译，运行生成的测试程序。
 
-保存下方源码为 `buffer_pool_sim.rs`，用 `rustc --edition 2021 -O buffer_pool_sim.rs -o buffer_pool_sim && ./buffer_pool_sim` 编译运行：
-
-```rust title="buffer_pool_sim.rs"
-use std::cell::RefCell;
-
-#[derive(Debug, PartialEq, Eq)]
-enum PoolError {
-    AllFramesPinned,
-}
-
-#[derive(Clone, Copy, Default)]
+```rust title="clock.rs"
 struct Frame {
-    pid: Option<u32>,
-    pin: usize,
+    pinned: bool,
     uses: u8,
-    dirty_lsn: Option<u64>,
 }
 
-#[derive(Default)]
-struct Pool {
-    frames: Vec<Frame>,
-    hand: usize,
-    ring_cap: Option<usize>,
-    ring: Vec<usize>,
-    next_lsn: u64,
-    wal_lsn: u64,
-    hits: usize,
-    dirty: usize,
-}
-
-struct BufferPool(RefCell<Pool>);
-
-struct PinGuard<'a> {
-    pool: &'a BufferPool,
-    fid: usize,
-}
-
-impl Drop for PinGuard<'_> {
-    fn drop(&mut self) {
-        self.pool.0.borrow_mut().frames[self.fid].pin -= 1;
+fn victim(frames: &mut [Frame], hand: &mut usize) -> Option<usize> {
+    if frames.iter().all(|frame| frame.pinned) {
+        return None;
     }
-}
-
-impl Pool {
-    fn alloc_frame(&mut self) -> Result<usize, PoolError> {
-        for _ in 0..self.frames.len() * 7 {
-            let fid = self.hand;
-            self.hand = (fid + 1) % self.frames.len();
-            let f = &mut self.frames[fid];
-            if f.pin == 0 && f.uses == 0 {
-                return Ok(fid);
+    loop {
+        let index = *hand;
+        *hand = (index + 1) % frames.len();
+        let frame = &mut frames[index];
+        if !frame.pinned {
+            if frame.uses == 0 {
+                return Some(index);
             }
-            if f.pin == 0 {
-                f.uses -= 1;
-            }
+            frame.uses -= 1;
         }
-        Err(PoolError::AllFramesPinned)
-    }
-
-    fn choose_victim(&mut self, bulk: bool) -> Result<usize, PoolError> {
-        let (Some(cap), true) = (self.ring_cap, bulk) else {
-            return self.alloc_frame();
-        };
-        if self.ring.len() == cap {
-            let fid = self.ring.remove(0);
-            // Match PG GetBufferFromRing: skip pinned or heated (uses > 1) ring slots.
-            if self.frames[fid].pin == 0 && self.frames[fid].uses <= 1 {
-                self.ring.push(fid);
-                return Ok(fid);
-            }
-        }
-        let fid = self.alloc_frame()?;
-        if !self.ring.contains(&fid) {
-            self.ring.push(fid);
-        }
-        Ok(fid)
     }
 }
 
-impl BufferPool {
-    fn new(cap: usize, ring_cap: Option<usize>) -> Self {
-        Self(RefCell::new(Pool {
-            frames: vec![Frame::default(); cap],
-            ring_cap,
-            ..Default::default()
-        }))
+#[test]
+fn second_chance() {
+    let mut frames = [
+        Frame { pinned: true, uses: 0 },
+        Frame { pinned: false, uses: 1 },
+        Frame { pinned: false, uses: 0 },
+    ];
+    let mut hand = 0;
+    assert_eq!(victim(&mut frames, &mut hand), Some(2));
+    assert_eq!(victim(&mut frames, &mut hand), Some(1));
+    for frame in &mut frames {
+        frame.pinned = true;
     }
-
-    fn pin(&self, pid: u32, write: bool, bulk: bool) -> Result<PinGuard<'_>, PoolError> {
-        let mut s = self.0.borrow_mut();
-        let fid = if let Some(fid) = s.frames.iter().position(|f| f.pid == Some(pid)) {
-            s.hits += 1;
-            if !bulk {
-                s.frames[fid].uses = (s.frames[fid].uses + 1).min(5);
-            }
-            fid
-        } else {
-            let fid = s.choose_victim(bulk)?;
-            if let Some(lsn) = s.frames[fid].dirty_lsn {
-                // WAL-Before-Data: flush WAL through page LSN before writeback.
-                s.wal_lsn = s.wal_lsn.max(lsn);
-                assert!(s.wal_lsn >= lsn);
-                s.dirty += 1;
-            }
-            s.frames[fid] = Frame::default();
-            s.frames[fid].pid = Some(pid);
-            s.frames[fid].uses = 1;
-            fid
-        };
-        s.frames[fid].pin += 1;
-        if write {
-            s.next_lsn += 1;
-            s.frames[fid].dirty_lsn = Some(s.next_lsn);
-        }
-        Ok(PinGuard { pool: self, fid })
-    }
-}
-
-fn run_scan(name: &str, ring_cap: Option<usize>, scan: u32) -> (usize, usize) {
-    let p = BufferPool::new(64, ring_cap);
-    for id in (0..56).cycle().take(56 * 4) {
-        p.pin(id, id < 8, false).unwrap();
-    }
-    let pinned = p.pin(0, false, false).unwrap();
-    for id in 1000..1000 + scan {
-        p.pin(id, false, true).unwrap();
-    }
-    drop(pinned);
-    let before = p.0.borrow().hits;
-    for id in 0..56 {
-        p.pin(id, false, false).unwrap();
-    }
-    let s = p.0.borrow();
-    let (hot, d, w) = (s.hits - before, s.dirty, s.wal_lsn);
-    println!("{name} ({scan:<3}) | hot={hot:2}/56 | dirty={d} | wal={w}");
-    (hot, d)
-}
-
-fn main() {
-    let tiny = BufferPool::new(2, None);
-    let g1 = tiny.pin(10, true, false).unwrap();
-    let _g2 = tiny.pin(20, false, false).unwrap();
-    let err = tiny.pin(30, false, false).err();
-    assert_eq!(err, Some(PoolError::AllFramesPinned));
-    drop(g1);
-    assert_eq!(tiny.0.borrow().dirty, 0);
-    let _g3 = tiny.pin(30, false, false).unwrap();
-    assert_eq!((tiny.0.borrow().dirty, tiny.0.borrow().wal_lsn), (1, 1));
-    println!("case1: AllFramesPinned ok; dirty writeback only after unpin & WAL flush");
-
-    assert!(run_scan("clock_sweep", None, 50).0 < 56);
-    assert_eq!(run_scan("ring_read  ", Some(8), 50), (56, 0));
-    assert_eq!(run_scan("ring_read  ", Some(8), 200), (56, 0));
+    assert_eq!(victim(&mut frames, &mut hand), None);
 }
 ```
 
-实测输出如下：
-
-```text
-case1: AllFramesPinned ok; dirty writeback only after unpin & WAL flush
-clock_sweep (50 ) | hot= 1/56 | dirty=7 | wal=32
-ring_read   (50 ) | hot=56/56 | dirty=0 | wal=0
-ring_read   (200) | hot=56/56 | dirty=0 | wal=0
-```
-
-三组断言直接印证了前文边界：
-
-1. 全固定保护与写回时序：两帧均被 `PinGuard` 固定时返回 `AllFramesPinned`，拒绝淘汰；释放 `g1` 后遵循 `NO-FORCE` 仍未立即写盘，直到新缺页请求必须复用该帧才先将 `wal_lsn` 推进至 `1` 再写回脏页。
-2. `Clock-Sweep` 击穿阈值的真实条件：在 `cap = 64`、`hot = 56`、`u_hot = 4` 下，即便冷扫描 `scan = 50 < 64`，$(64 - 56) \times 4 = 32 < 50$ 也足以让时钟转空计数，最终仅剩持 `pin` 的页 0 幸存（`1/56`）并逼出 7 个热脏页写回。
-3. 环形缓冲免疫泛洪与热度校验：将冷扫隔离进 8 帧环（`ring_cap = Some(8)`）后，无论 `scan = 50` 还是 `scan = 200` 均保住全部 `56/56` 热页（`dirty = 0`）；同时 `choose_victim` 在复用环槽前仍检查 `pin == 0 && uses <= 1`，对应 PostgreSQL `GetBufferFromRing` 跳过已被其他查询升温环槽的保护逻辑。
-
-:::tip[模拟边界]
-`buffer_pool_sim.rs` 隔离验证替换、`pin` 生命周期与 WAL-Before-Data 不变量，未模拟并发 `BufMappingLock` 分区闩锁争用、磁盘传输耗时及后台 `bgwriter` 写回；实际调优仍须结合 `shared_buffers`、操作系统页缓存与[检查点写回预算](/posts/database-internals/wal-aries-crash-recovery/#模糊检查点与页撕裂防护)。
-:::
+测试通过时，第一圈跳过帧 0，让帧 1 的使用计数减一，选中帧 2；下一圈才选中帧 1。函数要求非空池的初始指针是有效下标，空池返回 `None`。生产引擎还要在复用受害帧前处理脏数据。固定帧会阻止**换页**；后台进程仍可在满足内容同步和 WAL 顺序的条件下把原页写回。[^buffers]
 
 ## 总结
 
@@ -505,7 +350,6 @@ ring_read   (200) | hot=56/56 | dirty=0 | wal=0
 [^innodb-page]: [MySQL 8.4, InnoDB Disk I/O and File Space Management](https://dev.mysql.com/doc/refman/8.4/en/innodb-disk-management.html)——定义 InnoDB 默认 16 KiB 页与表空间管理。
 [^sqlite-page]: [SQLite, Database File Format](https://www.sqlite.org/fileformat.html)——定义 SQLite 页头格式及自 3.12.0 起默认采用 4 KiB 页长。
 [^innodb-row]: [MySQL 8.4, InnoDB Row Formats](https://dev.mysql.com/doc/refman/8.4/en/innodb-row-format.html) 与 [Physical Record Structure](https://dev.mysql.com/doc/refman/8.4/en/innodb-physical-record.html)——对照 `DYNAMIC` 行格式、主键/隐藏 `DB_ROW_ID`、`DB_TRX_ID`/`DB_ROLL_PTR` 与溢出页策略。
-[^innodb-io]: [MySQL 8.4, Configuring InnoDB I/O](https://dev.mysql.com/doc/refman/8.4/en/innodb-parameters.html#sysvar_innodb_flush_method) 与 [Buffer Pool Configuration](https://dev.mysql.com/doc/refman/8.4/en/innodb-buffer-pool.html)——说明 `O_DIRECT` 规避双重缓冲及 InnoDB 内存比例配置习惯。
 [^innodb-bp]: [MySQL 8.4, Making the Buffer Pool Scan Resistant](https://dev.mysql.com/doc/refman/8.4/en/innodb-scan-resistance.html)——说明老生代中点插入与 `innodb_old_blocks_time` 防扫描污染。
 [^pg-storage]: [PostgreSQL 18, Database Physical Storage](https://www.postgresql.org/docs/18/storage-file-layout.html)——说明 1 GiB 分段文件与 Main/FSM/VM/Init 四个文件分支。
 [^fsm]: [PostgreSQL 18, Free Space Map](https://www.postgresql.org/docs/18/storage-fsm.html) 与 [FSM README](https://github.com/postgres/postgres/blob/REL_18_STABLE/src/backend/storage/freespace/README)——说明 32 字节向下量化、三层最大树页与非锁并发提示语义。
@@ -513,7 +357,7 @@ ring_read   (200) | hot=56/56 | dirty=0 | wal=0
 [^toast]: [PostgreSQL 18, TOAST](https://www.postgresql.org/docs/18/storage-toast.html) 与 [`ALTER TABLE`](https://www.postgresql.org/docs/18/sql-altertable.html)——定义约 2 KiB 触发阈值、约 2000 B 切片上限及四种存储策略。
 [^pg-limits]: [PostgreSQL 18, PostgreSQL Limits](https://www.postgresql.org/docs/18/limits.html)——界定单字段 1 GB（1 GiB）上限及单行不能跨页的物理约束。
 [^buffers]: [PostgreSQL 18, Buffer Manager README](https://github.com/postgres/postgres/blob/REL_18_STABLE/src/backend/storage/buffer/README)——详述分片哈希表、`pin` 与 `content_lock` 分工、条件变量 `WaitIO`、`LockBufferForCleanup`、`Clock-Sweep`、环形缓冲、WAL-Before-Data 与 `bgwriter`。
-[^pg-vacuum-limit]: [PostgreSQL 18, `vacuum_buffer_usage_limit`](https://www.postgresql.org/docs/18/runtime-config-resource.html#GUC-VACUUM-BUFFER-USAGE-LIMIT) 与 [`shared_buffers`](https://www.postgresql.org/docs/18/runtime-config-resource.html#RUNTIME-CONFIG-RESOURCE-MEMORY)——确认 `vacuum_buffer_usage_limit` 默认 2 MB（不超过 `shared_buffers` 1/8）与 25% 内存推荐起点。
+[^ring]: [PostgreSQL 18, freelist.c](https://github.com/postgres/postgres/blob/REL_18_STABLE/src/backend/storage/buffer/freelist.c)——批量读环的初始大小、并发读增量与复用判定。
 [^pg-memory]: [PostgreSQL 18, Resource Consumption](https://www.postgresql.org/docs/18/runtime-config-resource.html) 与 [Developer Options](https://www.postgresql.org/docs/18/runtime-config-developer.html)——阐明共享缓冲池、OS 页缓存与 PostgreSQL 18 `io_method`（AIO）及 `debug_io_direct` 配置边界。
 [^lru-k]: Elizabeth J. O'Neil et al., [The LRU-K Page Replacement Algorithm (SIGMOD 1993)](https://doi.org/10.1145/170035.170081)——以最近 K 次访问距离抵御一次性顺序扫描污染。
 [^aries]: C. Mohan et al., [ARIES (TODS 1992)](https://doi.org/10.1145/128765.128770)——确立 `STEAL / NO-FORCE` 缓冲策略与日志恢复的对应契约。

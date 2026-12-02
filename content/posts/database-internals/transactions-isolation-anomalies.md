@@ -2,7 +2,7 @@
 title: "数据库内核（六）：事务隔离、锁管理与死锁处理"
 description: "从两笔订单交错扣库存出发，用冲突图、锁和实验解释事务隔离、并发异常与死锁处理。"
 publishDate: "2027-01-11T12:00:00+08:00"
-tags: ["database", "concurrency", "rust"]
+tags: ["database", "concurrency", "python"]
 ---
 
 库存原本有 10 件。订单 `907` 和 `908` 各买一件。两笔事务都提交成功，最终库存却停在 9。表上的 `CHECK (qty >= 0)` 依然通过，因为它只检查库存有无跌破零。要找出丢失的那次扣减，得追问第二笔事务是用哪一次读取算出 9 的。
@@ -21,7 +21,7 @@ tags: ["database", "concurrency", "rust"]
 
 在保留各事务内部操作先后顺序的前提下，把多个并发事务的读写、提交 `c` 与中止 `a` 合并排成全序，得到一个**调度**（schedule）[^6]。$n$ 个事务有 $n!$ 种完全不交错的串行调度。在读写模型中，来自不同事务的两个操作若访问同一对象，且至少一个是写，就构成冲突。读写、写读和写写均会冲突，两个读操作可以交换[^6]。
 
-交换相邻非冲突操作不改变结果。若调度能经有限次相邻非冲突交换变为某个串行调度，就称为**冲突可串行化**（conflict serializable）[^6]。工程判定无需枚举 $n!$ 种排列，通常先只保留已提交事务的操作得到已提交投影 $C(S)$（前提是调度可恢复且已中止事务的写入不会污染已提交事务的读取或写后状态），再以 $C(S)$ 中的事务为顶点构造**优先图**（precedence graph）：若 $T_i$ 在数据项 $X$ 上的操作早于 $T_j$ 在 $X$ 上的冲突操作，就画有向边 $T_i \to T_j$[^6]。当且仅当优先图无环时调度冲突可串行化，任一拓扑序即给出等价串行顺序。
+对单版本读写历史，交换相邻且不冲突的操作会保留冲突操作的先后顺序。若一系列这样的交换能把调度变成串行调度，就称它**冲突可串行化**（conflict serializable）。以下两个例子只含最终提交的事务。以事务为顶点，若 $T_i$ 在数据项 $X$ 上的操作早于 $T_j$ 的冲突操作，就画边 $T_i \to T_j$，得到**优先图**（precedence graph）。每条边都是串行顺序必须满足的约束。图无环时，任一拓扑序都满足全部约束；有环时，每个可能顺序都至少违反一条边[^6]。
 
 以 `orders:907`（$X$）与 `orders:908`（$Y$）上的两段历史为例：
 
@@ -85,7 +85,7 @@ flowchart LR
 | **脏读**（Dirty Read / P1、A1） | $w_A(x=9) \to r_B(x=9) \to c_B \to a_A$ | `B` 读到了从未提交生效的中间值（广义 P1 不要求 `A` 必中止）。 |
 | **不可重复读**（Fuzzy Read / P2、A2） | $r_A(x=10) \to w_B(x=9), c_B \to r_A(x=9), c_A$ | 同事务内两次读同一数据项 `x`，结果发生改变。 |
 | **读偏差**（Read Skew / A5A） | $r_A(x=10) \to w_B(x=5, y=15), c_B \to r_A(y=15), c_A$ | 总额恒为 20，`A` 跨时间点拼出 25 的虚构快照。 |
-| **幻读**（Phantom / P3、A3） | $r_A(P) \to \text{ins}_B(y \in P), c_B \to r_A(P), c_A$ | 同一谓词 `P` 匹配的行集变化（广义 P3 仅要求并发插入满足 `P`）。 |
+| **幻读**（Phantom / P3、A3） | $r_A(P) \to \text{ins}_B(y \in P), c_B \to r_A(P), c_A$ | 同一谓词 `P` 匹配的行集变化（广义 P3 涵盖影响谓词匹配结果的并发插入、更新或删除）。 |
 | **丢失更新**（Lost Update / P4） | $r_A(x=10) \to r_B(x=10) \to w_A(x=9), c_A \to w_B(x=9), c_B$ | 检查后写入的[原子性违规](/posts/concurrency/deadlock-livelock-correctness/#原子性违规与顺序违规)，前一次扣减被覆盖。 |
 | **写偏差**（Write Skew / A5B） | $r_A(x,y) \to r_B(x,y) \to w_A(x=0) \to w_B(y=0), c_A, c_B$ | 两仓原各有 1 件，`A`、`B` 改写互不相交的行，总和却归零。 |
 
@@ -93,14 +93,14 @@ flowchart LR
 
 ### ANSI SQL 隔离定义与 Berenson 的批判
 
-1992 年 ANSI SQL 试图仅凭禁止 `P1`（脏读）、`P2`（不可重复读）和 `P3`（幻读）定义四个隔离级别[^4][^8]。Berenson 等人在 1995 年指出该标准遗漏了 `P0`（脏写）、`P4`（丢失更新）与 `A5A`/`A5B`（读写偏差），且语义在广义现象（`P1`/`P2`/`P3`，禁止一切可能破坏串行化的访问模式）与严式异常（`A1`/`A2`/`A3`，要求实际重读或中止才显现）之间含混不清[^8]。事实上，快照隔离（SI）消除 `P0`、`P4`、`A5A` 以及严式 `A1`/`A2`/`A3`（含广义 `P1`/`P2`），却仍允许广义 `P3`（并发读取同一谓词后各自插入新行引发谓词写偏差）与 `A5B` 写偏差[^8]：
+SQL-92 列出脏读、不可重复读、幻读三种现象，并对最高隔离级别另行要求执行结果等价于某个串行顺序。Berenson 等人指出，只看三种异常能否被读者实际观察到，会漏掉写偏差。比如两个值班员在各自的快照里反复计数，人数始终是 2，却都据此下线。论文还区分了广义冲突模式（P）与已经显现的异常（A）。下表将标准列出的现象与 PostgreSQL 18 的行为并列[^4][^8]。
 
-| 隔离级别 | ANSI SQL-92 禁止 | Berenson 批判要点 | PostgreSQL 18 实际保证 |
+| 隔离级别 | 标准禁止的读取现象 | Berenson 批判要点 | PostgreSQL 18 实际保证 |
 | --- | --- | --- | --- |
 | `READ UNCOMMITTED` | 无 | 仍须排除 `P0` 否则回滚不可解 | 提升为 `READ COMMITTED`（无脏读） |
-| `READ COMMITTED` | P1 | 短读锁或语句快照可满足；不防 P4 与 A5A | 语句快照 + `EPQ` 并发更新重算 |
-| `REPEATABLE READ` | P1、P2 | 混淆广义现象 `P` 与严式异常 `A` | 事务快照（SI）：防 P0/A1/A2/A3/P4/A5A；仍允许广义 P3 并发插入写偏差与 A5B |
-| `SERIALIZABLE` | P1、P2、P3 | SI 消除 A1/A2/A3 仍非可串行化 | SSI：追踪 `rw`-反依赖，危险结构报 `40001` |
+| `READ COMMITTED` | 脏读 | 短读锁或语句快照可满足；不防 P4 与 A5A | 语句快照 + `EPQ` 并发更新重算 |
+| `REPEATABLE READ` | 再加不可重复读 | 混淆广义现象 `P` 与严式异常 `A` | 事务快照（SI）：防 P0/A1/A2/A3/P4/A5A；仍允许广义 P3 并发插入写偏差与 A5B |
+| `SERIALIZABLE` | 再加幻读 | SI 消除 A1/A2/A3 仍非可串行化 | SSI：追踪 `rw`-反依赖，危险结构报 `40001` |
 
 ### PostgreSQL 的实际隔离保证与 EvalPlanQual 重算
 
@@ -114,27 +114,27 @@ PostgreSQL 18 的 `READ COMMITTED` 为每条语句起点截取新快照（并可
 
 ### 悲观封锁之外：乐观并发控制与时间戳排序
 
-在悲观封锁之外，另两类经典无锁等待协议有助于理解工程取舍：
+在悲观封锁之外，乐观验证和时间戳排序有助于理解工程取舍：
 
 | 协议路线 | 核心假设与机制 | 冲突处置与局限 |
 | --- | --- | --- |
-| 悲观封锁（2PL） | 冲突常见；访问前向锁表登记权限 | 不兼容请求阻塞排队，需处理死锁；高写争用下吞吐更稳 |
-| 乐观并发控制（OCC）[^11] | 冲突罕见；分读、验证、写三阶段 | 读阶段无锁写私有副本，提交验证重叠即回滚；热点更新浪费大量已做功 |
+| 悲观封锁（2PL） | 冲突常见；访问前向锁表登记权限 | 不兼容请求阻塞排队，需处理死锁；可省去冲突后重算的工作 |
+| 乐观并发控制（OCC）[^11] | 冲突罕见；分读、验证、写三阶段 | 读阶段无锁写私有副本，验证阶段检查读写集合与并发事务的关系，不能按验证顺序串行化时重试；热点更新浪费大量已做功 |
 | 基本时间戳排序（T/O）[^11] | 启动分配单调 $\text{TS}(T)$ 预定串行顺序 | 读写违背 `RTS`/`WTS` 立刻中止重启；无死锁但长事务与热点键易饥饿 |
 
-因为纯 OCC 与基本 T/O 在单点热点库存扣减下存在严重重启浪费，OLTP 关系数据库普遍以 2PL 或 MVCC 结合行写锁/SSI 为核心[^11]。
+在热点库存上，两种交易代价不同。先排队会延长持锁等待时间；先读后验证可能让多个请求重复计算，最后只有一个能提交。选择取决于冲突概率、事务长度以及等待或重试带来的延迟[^11]。
 
 ## 锁管理器、多粒度封锁与两阶段协议
 
 ### 锁管理器内部结构与锁模式升级队列
 
-数据库并非把 OS 互斥锁塞进每条元组，而是在共享内存维护按 `(resource_type, resource_id)` 分桶的全局锁哈希表，由**锁管理器**（Lock Manager）仲裁授权[^7][^12]。每个被活跃争用的锁头包含三要素：
+一种常见的**锁管理器**（lock manager）用资源标识查找锁表条目，再按模式兼容性决定授权。以分区哈希表实现时，需要区分三种状态[^7][^12]：
 
-1. 锁表闩锁（lock-table latch / 分区 `LWLock`）：微秒级短持锁，只保护哈希桶与等待队列的内存修改，线程进入等待睡眠前必须立即释放它[^7][^12]；
+1. 锁表闩锁（lock-table latch / 分区 `LWLock`）：短时保护哈希桶与等待队列的内存修改，线程进入等待睡眠前必须立即释放它[^7][^12]；
 2. 已授予集合（granted set）：登记所有当前持锁事务与模式及群组模式；
 3. FIFO 等待队列（waiting queue）：按到达顺序排队的不兼容请求及对应唤醒条件变量。
 
-本章模拟器用 FIFO 避免后到读者反复越过写者：若 `T1` 持 `S`、`T2` 等 `X` 排在队头，后到的 `T3` 申请 `S` 时不能只看 `T1` 兼容就插队进去，否则源源不断的读者会永远饿死 `T2`[^7]。此外，事务持 `S` 后再申请转为 `X` 称为**锁模式升级**（lock upgrade / conversion）：升级请求的排队位置依实现而异，但如果两个事务同时拿着同一行的 `S` 并发起升级 `X`，双方互相等待对方释放 `S`，会立刻在单资源上发生升级死锁[^7][^12]。
+采用 FIFO 的锁队列可以避免后到读者反复越过写者：若 `T1` 持 `S`、`T2` 等 `X` 排在队头，后到的 `T3` 申请 `S` 时不能只看 `T1` 兼容就插队进去，否则源源不断的读者会永远饿死 `T2`[^7]。此外，事务持 `S` 后再申请转为 `X` 称为**锁模式升级**（lock upgrade / conversion）：升级请求的排队位置依实现而异，但如果两个事务同时拿着同一行的 `S` 并发起升级 `X`，双方互相等待对方释放 `S`，会立刻在单资源上发生升级死锁[^7][^12]。
 
 ### 多粒度封锁与意向锁兼容矩阵
 
@@ -148,7 +148,7 @@ PostgreSQL 18 的 `READ COMMITTED` 为每条语句起点截取新快照（并可
 | `SIX` | 兼容 | 冲突 | 冲突 | 冲突 | 冲突 |
 | `X` | 冲突 | 冲突 | 冲突 | 冲突 | 冲突 |
 
-留意 `SIX` 仅与 `IS` 兼容，因为新请求必须同时兼容 `S` 和 `IX`[^7]。在把全部行锁存入内存锁表的引擎（如 SQL Server）中，行锁过多会触发**锁升级**（又称锁粗化，lock escalation），把大量行锁或页锁合并成表级或分区级锁以节省锁表内存，代价是大幅扩大阻塞范围[^13]；PostgreSQL 则把普通行锁记在堆元组头部[^14]，不会因行锁过多自动粗化为表锁，但表级锁以及行锁冲突时的 `transactionid` / `tuple` 等待锁项仍会进入全局锁表并可从 `pg_locks` 观测[^12][^15][^16]。
+留意 `SIX` 仅与 `IS` 兼容，因为新请求必须同时兼容 `S` 和 `IX`[^7]。在 SQL Server 的传统锁定模式下，行锁过多可能触发**锁升级**（又称锁粗化，lock escalation），把大量行锁或页锁合并成表级或分区级锁以节省锁表内存，代价是大幅扩大阻塞范围[^13]；PostgreSQL 则把普通行锁记在堆元组头部[^14]，不会因行锁过多自动粗化为表锁，但表级锁以及行锁冲突时的 `transactionid` / `tuple` 等待锁项仍会进入全局锁表并可从 `pg_locks` 观测[^12][^15][^16]。
 
 ### 两阶段封锁及其严格变体
 
@@ -174,11 +174,12 @@ flowchart LR
 
 #### 谓词锁、间隙锁与临键锁
 
-行级 Strict 2PL 只能锁住已存在的行。若 `A` 扫 `WHERE status = 'pending'` 锁住仅有行 `907`，`B` 随后 `INSERT` 订单 `908` 并提交，插入时 `908` 尚无物理实体，`A` 再次查询便多出幻读行 `908`[^4][^7]。引擎主要有三种拦截方案：
+行级 Strict 2PL 只能锁住已存在的行。若 `A` 扫 `WHERE status = 'pending'` 锁住仅有行 `907`，`B` 随后 `INSERT` 订单 `908` 并提交，插入时 `908` 尚无物理实体，`A` 再次查询便多出幻读行 `908`[^4][^7]。可以在逻辑谓词或扫描经过的索引范围上保护这次读取：
 
 1. **谓词锁**（Predicate Locking）：直接对逻辑条件 `status = 'pending'` 登记锁，写入时做谓词求交判断；逻辑完备但在线求交代价过高（PostgreSQL SSI 的 `SIReadLock` 仅作非阻塞依赖记录，见[第七篇](/posts/database-internals/mvcc-snapshot-isolation-ssi/#快照隔离的写偏差与-ssi-反依赖机制)）[^7]。
-2. 索引区间锁、间隙锁与临键锁：典型如 MySQL InnoDB，把锁挂到[B+ 树索引](/posts/database-internals/indexes-btree-lsm-concurrency/#b-树结构分裂合并与物理设计)叶子键及键间空隙上[^17]：**记录锁**（Record Lock）锁住已有索引键（唯一索引等值命中时可退化为记录锁，非唯一索引或未命中区间仍须加间隙锁）；**间隙锁**（Gap Lock）锁住两键开区间 $(k_i, k_{i+1})$ 或首前、最末键至 `supremum` 虚边界只拦插入且彼此兼容；**临键锁**（Next-Key Lock）则是两者的组合 $(k_{i-1}, k_i]$。`INSERT` 写入前会先对目标空隙申请**插入意向锁**（Insert Intention Lock）：不同位置并发插入的插入意向锁彼此兼容，但会被他人已持有的间隙锁阻塞——若两会话先对同一区间（如“先查不存在再插”或并发范围锁定读）各自获得兼容的间隙锁，随后各自插入请求插入意向锁，就会相互等待引发典型死锁[^17]。
-3. 无索引退化：过滤列没有索引时退化为扫描路径全记录加锁甚至表锁，并发急剧下降。
+2. 索引区间锁、间隙锁与临键锁：例如 MySQL 8.4 InnoDB 在默认的可重复读隔离级别下执行范围锁定读时，把锁挂到[B+ 树索引](/posts/database-internals/indexes-btree-lsm-concurrency/#b-树结构分裂合并与物理设计)叶子键及键间空隙上[^17]：**记录锁**（Record Lock）锁住已有索引键（唯一索引等值命中时可退化为记录锁，非唯一索引或未命中区间仍须加间隙锁）；**间隙锁**（Gap Lock）锁住两键开区间 $(k_i, k_{i+1})$ 或首前、最末键至 `supremum` 虚边界只拦插入且彼此兼容；**临键锁**（Next-Key Lock）则是两者的组合 $(k_{i-1}, k_i]$。`INSERT` 写入前会先对目标空隙申请**插入意向锁**（Insert Intention Lock）：不同位置并发插入的插入意向锁彼此兼容，但会被他人已持有的间隙锁阻塞——若两会话先对同一区间（如“先查不存在再插”或并发范围锁定读）各自获得兼容的间隙锁，随后各自插入请求插入意向锁，就会相互等待引发典型死锁[^17]。
+
+若缺少合适索引，InnoDB 的锁定扫描可能经过并锁住整张表的索引记录，阻塞范围因而扩大；它仍在索引上加锁[^17]。
 
 #### PostgreSQL 表级锁与行级显式锁
 
@@ -190,16 +191,16 @@ PostgreSQL 18 普通 `SELECT` 走快照读不锁行；显式协同由 8 种表�
 | `ROW SHARE` | `SELECT ... FOR UPDATE` / `FOR SHARE` | 与 `EXCLUSIVE`、`ACCESS EXCLUSIVE` 冲突 |
 | `ROW EXCLUSIVE` | `INSERT`、`UPDATE`、`DELETE` | 与 `SHARE` 及更强模式冲突；彼此兼容 |
 | `SHARE UPDATE EXCLUSIVE` | `VACUUM`、`ANALYZE`、`CREATE INDEX CONCURRENTLY` | 与自身及以上冲突，允许并发普通读写 |
-| `SHARE` | 非并发 `CREATE INDEX` | 容忍 `ACCESS SHARE`、`ROW SHARE` 与 `SHARE`；阻塞 `ROW EXCLUSIVE` 及以上 |
+| `SHARE` | 非并发 `CREATE INDEX` | 容忍 `ACCESS SHARE`、`ROW SHARE` 与 `SHARE`；与另外五种模式冲突 |
 | `SHARE ROW EXCLUSIVE` | `CREATE TRIGGER` 等 | 容忍 `ACCESS SHARE` 与 `ROW SHARE`；与 `ROW EXCLUSIVE` 及自身及以上冲突 |
-| `EXCLUSIVE` | 特定物化视图内部切换等 | 仅容忍 `ACCESS SHARE` |
+| `EXCLUSIVE` | `REFRESH MATERIALIZED VIEW CONCURRENTLY` | 仅容忍 `ACCESS SHARE` |
 | `ACCESS EXCLUSIVE` | `ALTER TABLE`、`DROP`、`TRUNCATE`、`VACUUM FULL` | 与所有模式（含普通 `SELECT`）均冲突 |
 
 :::important[线上 DDL 等待队列阻塞普通查询]
-锁管理器排队公平意味着一旦 `ALTER TABLE` 申请 `ACCESS EXCLUSIVE` 被慢查询（`ACCESS SHARE`）挡在队列里，后续到达的所有普通 `SELECT` 和 `INSERT` 都会堵在 `ALTER TABLE` 后面。线上 DDL 务必配合短 `lock_timeout` 与重试[^16][^18]。
+若 `ALTER TABLE` 申请 `ACCESS EXCLUSIVE` 被慢查询（`ACCESS SHARE`）挡在队列里，新的事务随后访问这张表也可能堵在 `ALTER TABLE` 后面。线上 DDL 务必配合短 `lock_timeout` 与重试[^16][^18]。
 :::
 
-行级四种显式模式按需取最小强度[^16]：`FOR UPDATE` 阻塞其他四种行锁及所有修改；常规 `UPDATE` 未修改任何可被外键引用的唯一索引或主键列时，自动获取 `FOR NO KEY UPDATE`，它与 `FOR KEY SHARE` 兼容；`FOR SHARE` 允许并发 `FOR SHARE`/`FOR KEY SHARE`；`FOR KEY SHARE` 由外键参照检查自动持有，只拦 `DELETE`、修改上述唯一键列的 `UPDATE` 与 `FOR UPDATE`。另外，事务锁持有到事务结束或保存点回滚，允许成环并由死锁检测器拆环；而[缓冲池页面内容闩锁](/posts/database-internals/storage-pages-tuples-heap-files/#缓冲池管理替换策略与写回边界)与 B-link 树[闩锁耦合](/posts/database-internals/indexes-btree-lsm-concurrency/#索引并发控制b-link-与闩锁耦合)只在内存访问微秒间持有，靠严格有序加锁杜绝成环[^16][^19]。
+行级四种显式模式按需取最小强度[^16]：`FOR UPDATE` 阻塞其他四种行锁及所有修改；常规 `UPDATE` 未修改任何可被外键引用的唯一索引或主键列时，自动获取 `FOR NO KEY UPDATE`，它与 `FOR KEY SHARE` 兼容；`FOR SHARE` 允许并发 `FOR SHARE`/`FOR KEY SHARE`；`FOR KEY SHARE` 由外键参照检查自动持有，只拦 `DELETE`、修改上述唯一键列的 `UPDATE` 与 `FOR UPDATE`。另外，事务锁持有到事务结束或保存点回滚，允许成环并由死锁检测器拆环；而[缓冲池页面内容闩锁](/posts/database-internals/storage-pages-tuples-heap-files/#缓冲池管理替换策略与写回边界)与 B-link 树[闩锁耦合](/posts/database-internals/indexes-btree-lsm-concurrency/#索引并发控制b-link-与闩锁耦合)通常只在访问内存结构期间短时持有，实现须约定获取顺序以避免成环[^16][^19]。
 
 ## 死锁检测、预防策略与实验验证
 
@@ -216,7 +217,7 @@ flowchart LR
 
 PostgreSQL 等待锁超过 `deadlock_timeout`（默认 `1s`）才启动环检测[^18]。需留意，`deadlock_timeout` 只是**等待后启动环检测的延时门槛**，并非等锁超时取消时间；单向等待检测无环后会继续等待，需限制等待上限应配置 `lock_timeout`[^18]。
 
-检出环后必须挑一名**牺牲者**（victim）回滚拆环，代价权衡包括年龄、持锁数及已写脏量（关系到[ARIES 撤销代价](/posts/database-internals/wal-aries-crash-recovery/#aries-恢复协议分析重做与撤销)）。为避免轻量事务反复牺牲导致饥饿，重试时常保留原启动时间戳；应用绝不应把“哪一方必定胜出”写进协议假设[^7][^16]。
+若环上的每条边都表示等待另一事务已持有的冲突锁，单靠调整排队顺序无法解环，需要中止事务以释放锁。PostgreSQL 的等待图还含由队列先后产生的软边；检测器会尝试重排队列，若能解除依赖便可保留所有事务[^queue-order]。应用收到死锁错误后应重试整个事务，不能假定某方必定胜出[^16]。
 
 ### 时间戳预防：Wait-Die、Wound-Wait 与加锁排序
 
@@ -227,7 +228,7 @@ PostgreSQL 等待锁超过 `deadlock_timeout`（默认 `1s`）才启动环检测
 | Wait-Die | 非抢占式 | Wait：$T_{\text{old}}$ 阻塞等 $T_{\text{young}}$ | Die：$T_{\text{young}}$ 立即自杀回滚 | 年轻请求撞墙即死，重试较多但不中断已持锁者 |
 | Wound-Wait | 抢占式 | Wound：$T_{\text{old}}$ 击伤并回滚 $T_{\text{young}}$ | Wait：$T_{\text{young}}$ 阻塞等 $T_{\text{old}}$ | 等待边只允许年轻等年老，通常比 Wait-Die 更少重启 |
 
-两种协议都迫使等待边在时间戳上严格单调，因此永不成环；同样要求重试保留原时间戳[^7]。业务层最简单的零改动预防仍是[固定加锁顺序](/posts/concurrency/deadlock-livelock-correctness/#固定加锁顺序)：跨订单更新按 `id` 升序加锁并做好同对象短路，且须把外键检查与触发器路径纳入全局偏序[^16]。
+两种协议都迫使等待边在时间戳上严格单调，因此永不成环；同样要求重试保留原时间戳[^7]。业务层最简单的预防方法仍是[固定加锁顺序](/posts/concurrency/deadlock-livelock-correctness/#固定加锁顺序)：跨订单更新按 `id` 升序加锁并做好同对象短路，且须把外键检查与触发器路径纳入全局偏序[^16]。
 
 ### 实验一：PostgreSQL 并发扣减丢失更新与死锁
 
@@ -249,9 +250,9 @@ INSERT INTO stock VALUES (1, 10), (2, 1);
 /* A */ SELECT qty FROM stock WHERE sku = 1;
 ```
 
-PostgreSQL 18.6 的这组步骤中，两次 `SELECT` 都得到 `10`。`B` 的 `UPDATE` 在 `A` 提交后才开始，语句快照已能读到 `9`。写入旧读数算出的常量使库存停在 `9`；重置库存、改用 `SET qty = qty - 1` 重跑，库存为 `8`。这个交错没有发生更新等待。要单独观察 `EPQ`，可在 `READ COMMITTED` 下对 `sku = 2`（初值 `qty = 1`）做并发扣减：先让 `A` 执行 `BEGIN ISOLATION LEVEL READ COMMITTED; UPDATE stock SET qty = qty - 1 WHERE sku = 2 AND qty > 0;` 并暂缓提交，此时 `B` 执行同样 `BEGIN ISOLATION LEVEL READ COMMITTED; UPDATE stock SET qty = qty - 1 WHERE sku = 2 AND qty > 0;` 并阻塞；`A` 执行 `COMMIT;` 后，`B` 沿版本链触发 `EPQ` 重检 `qty > 0`，发现不再满足条件，返回 `UPDATE 0`[^4][^9]。
+PostgreSQL 18.6 的这组步骤中，两次 `SELECT` 都得到 `10`。`B` 的 `UPDATE` 在 `A` 提交后才开始，语句快照已能读到 `9`。写入旧读数算出的常量使库存停在 `9`；重置库存、改用 `SET qty = qty - 1` 重跑，库存为 `8`。这个交错没有发生更新等待。要单独观察 `EPQ`，可在 `READ COMMITTED` 下对 `sku = 2`（初值 `qty = 1`）做并发扣减：先让 `A` 执行 `BEGIN ISOLATION LEVEL READ COMMITTED; UPDATE stock SET qty = qty - 1 WHERE sku = 2 AND qty > 0;` 并暂缓提交，此时 `B` 执行同样 `BEGIN ISOLATION LEVEL READ COMMITTED; UPDATE stock SET qty = qty - 1 WHERE sku = 2 AND qty > 0;` 并阻塞；`A` 执行 `COMMIT;` 后，`B` 沿版本链触发 `EPQ` 重检 `qty > 0`，发现不再满足条件，返回 `UPDATE 0`。随后在 `B` 执行 `COMMIT;` 结束事务，再开始下面的死锁实验[^4][^9]。
 
-第二组增开监控会话 `C`（自动提交），用 `lock_orders` 分别观察 `pg_locks` 等待锁项、`pg_blocking_pids()` 等待边、`40P01` 死锁与按序加锁[^15][^20]：
+第二组在有权设置 `deadlock_timeout` 的实验账号下增开监控会话 `C`（自动提交），用 `lock_orders` 分别观察 `pg_locks` 等待锁项、`pg_blocking_pids()` 等待边、`40P01` 死锁与按序加锁[^15][^20]：
 
 ```sql
 /* C */ CREATE TABLE lock_orders (id int PRIMARY KEY);
@@ -308,329 +309,37 @@ PostgreSQL 18.6 实测首次采样在 `wait_edges` 仅见 `lock_a → lock_b`；
 实验仅在本地一次性测试库执行，结束后退出会话并销毁测试库，勿将 `deadlock_timeout = '15s'` 带入生产。捕获 `40P01` 或 `40001` 时须先 `ROLLBACK`，再从 `BEGIN` 重读并重算整笔事务，不能重发先前算出的字面量[^10][^16]。
 :::
 
-### 实验二：Rust 锁管理器、WFG 环检测与 Wait-Die / Wound-Wait
+### 实验二：从等待关系找出环
 
-沿用[并发编程系列](/posts/concurrency/deadlock-livelock-correctness/)的做法，这里不采用会用 GIL 串行化线程字节码的 Python，也不使用易因字符串拼写或手动 `finally` 遗漏而掩盖并发缺陷的动态接口，而是采用零外部依赖的 Rust 程序 `lock_manager_sim.rs`。为便于分层阅读，源码按职责拆为前后两段（依次合并保存为 `lock_manager_sim.rs` 即可用 `rustc --edition 2021 -O lock_manager_sim.rs -o lock_manager_sim && ./lock_manager_sim` 编译运行）：
+监控查询返回的是「谁在等谁」。把每个等待者映射到阻塞它的事务集合，等待图就可以直接交给 Python 标准库的拓扑排序。以下程序重放刚才两次采样，保存为 `wait_graph.py`，用 Python 3.9 或更高版本运行 `python wait_graph.py`。
 
-第一段定义锁表、RAII 事务守卫与时间戳预防策略：
+```python title="wait_graph.py"
+from graphlib import CycleError, TopologicalSorter
 
-- `enum LockMode { Shared, Exclusive }` 在类型层面封闭锁模式，持有 `Exclusive` 后再次请求 `Shared` 时保留 `Exclusive`，从根源杜绝非法的 `X -> S` 隐式降级；
-- `Tx<'a>` 守卫在 `Drop` 时统一调用 `release_all()` 释放全部 `S`/`X` 锁，实现强严格两阶段封锁（Rigorous 2PL / SS2PL），并用单把 `Mutex` 配合 `Condvar` 模拟锁表分区原子采样与条件等待；
-- `blockers()` 同时计入已授予冲突集合与 FIFO 等待队列前缀，既防止后到读者越过排队写者，又为 `WaitDie`、`WoundWait`（以单调递增的 `u64` 事务编号兼作时间戳，数值越小越老）与等待图检测共享同一套冲突判定。
 
-```rust title="lock_manager_sim.rs (1/2)"
-use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
-use std::sync::{Condvar, Mutex};
+def has_cycle(wait_edges):
+    graph = TopologicalSorter()
+    for waiter, blocker in wait_edges:
+        graph.add(waiter, blocker)
+    try:
+        graph.prepare()
+    except CycleError:
+        return True
+    return False
 
-type Res = &'static str;
-type Outcome = Result<(), &'static str>;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-enum LockMode {
-    Shared,
-    Exclusive,
-}
-
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
-enum Policy {
-    #[default]
-    Detect,
-    WaitDie,
-    WoundWait,
-}
-
-#[derive(Default)]
-struct LockEntry {
-    granted: HashMap<u64, LockMode>,
-    waiters: VecDeque<(u64, LockMode)>,
-}
-
-#[derive(Default)]
-struct State {
-    locks: BTreeMap<Res, LockEntry>,
-    aborted: HashMap<u64, &'static str>,
-}
-
-#[derive(Default)]
-struct LockManager {
-    policy: Policy,
-    state: Mutex<State>,
-    cv: Condvar,
-}
-
-struct Tx<'a> {
-    lm: &'a LockManager,
-    id: u64,
-}
-
-impl Tx<'_> {
-    fn lock(&self, res: Res, mode: LockMode) -> Outcome {
-        self.lm.lock(self.id, res, mode)
-    }
-
-    fn commit(self) -> Outcome {
-        let state = self.lm.state.lock().unwrap();
-        state.aborted.get(&self.id).copied().map_or(Ok(()), Err)
-    }
-}
-
-impl Drop for Tx<'_> {
-    fn drop(&mut self) {
-        self.lm.release_all(self.id);
-    }
-}
-
-fn blockers(entry: &LockEntry, txn: u64, mode: LockMode, limit: usize) -> BTreeSet<u64> {
-    let ok = |held| (mode, held) == (LockMode::Shared, LockMode::Shared);
-    let granted = entry.granted.iter().map(|(&id, &m)| (id, m));
-    let queued = entry.waiters.iter().take(limit).copied();
-    granted
-        .chain(queued)
-        .filter(|&(id, m)| id != txn && !ok(m))
-        .map(|(id, _)| id)
-        .collect()
-}
-
-impl LockManager {
-    fn new(policy: Policy) -> Self {
-        Self {
-            policy,
-            ..Self::default()
-        }
-    }
-
-    fn begin(&self, id: u64) -> Tx<'_> {
-        self.state.lock().unwrap().aborted.remove(&id);
-        Tx { lm: self, id }
-    }
-
-    fn lock(&self, txn: u64, res: Res, mode: LockMode) -> Outcome {
-        let mut state = self.state.lock().unwrap();
-        if let Some(&reason) = state.aborted.get(&txn) {
-            return Err(reason);
-        }
-        let entry = state.locks.entry(res).or_default();
-        // Retain Exclusive on Shared re-acquire; forbid implicit X -> S downgrade.
-        if entry.granted.get(&txn).is_some_and(|&held| held >= mode) {
-            return Ok(());
-        }
-        let blk = blockers(entry, txn, mode, entry.waiters.len());
-        if self.policy == Policy::WaitDie && blk.iter().any(|&b| txn > b) {
-            state.aborted.insert(txn, "wait-die");
-            return Err("wait-die");
-        }
-        if self.policy == Policy::WoundWait {
-            for b in blk.into_iter().filter(|&b| txn < b) {
-                state.aborted.entry(b).or_insert("wounded");
-            }
-        }
-        let entry = state.locks.get_mut(res).unwrap();
-        entry.waiters.push_back((txn, mode));
-        self.cv.notify_all();
-        loop {
-            let entry = &state.locks[res];
-            let pos = entry.waiters.iter().position(|&(t, _)| t == txn).unwrap();
-            let err = state.aborted.get(&txn).copied();
-            if err.is_some() || blockers(entry, txn, mode, pos).is_empty() {
-                let entry = state.locks.get_mut(res).unwrap();
-                entry.waiters.remove(pos);
-                if err.is_none() {
-                    entry.granted.insert(txn, mode);
-                }
-                self.cv.notify_all();
-                return err.map_or(Ok(()), Err);
-            }
-            state = self.cv.wait(state).unwrap();
-        }
-    }
-
-    fn release_all(&self, txn: u64) {
-        let mut state = self.state.lock().unwrap();
-        for entry in state.locks.values_mut() {
-            entry.granted.remove(&txn);
-        }
-        self.cv.notify_all();
-    }
-
-    fn wait_queued(&self, txn: u64, res: Res) {
-        let mut state = self.state.lock().unwrap();
-        while !state.aborted.contains_key(&txn) {
-            let waiters = state.locks.get(res).map(|e| &e.waiters);
-            if waiters.is_some_and(|q| q.iter().any(|&(w, _)| w == txn)) {
-                break;
-            }
-            state = self.cv.wait(state).unwrap();
-        }
-    }
-}
+first = [("A", "B")]
+second = [*first, ("B", "A")]
+print(has_cycle(first), has_cycle(second))
 ```
 
-第二段补充等待图三色 DFS 环检测 `detect_deadlock()`（挑选环上最大编号即最年轻事务作为牺牲者），并用 `std::thread::scope` 驱动真实 OS 线程覆盖四组交错场景（至于应用层“按主键值升序加锁并短路 `from == to`”的零改动预防示例，见[固定加锁顺序](/posts/concurrency/deadlock-livelock-correctness/#固定加锁顺序)）：
-
-```rust title="lock_manager_sim.rs (2/2)"
-use std::sync::Barrier;
-use std::thread;
-
-impl LockManager {
-    fn detect_deadlock(&self) -> Option<(Vec<u64>, u64)> {
-        type Graph = BTreeMap<u64, BTreeSet<u64>>;
-        type Seen = HashMap<u64, u8>;
-        fn dfs(u: u64, g: &Graph, vis: &mut Seen, path: &mut Vec<u64>) -> Option<Vec<u64>> {
-            vis.insert(u, 1);
-            path.push(u);
-            for &v in g.get(&u).into_iter().flatten() {
-                if vis.get(&v) == Some(&1) {
-                    return Some(path[path.iter().position(|&x| x == v)?..].to_vec());
-                }
-                if !vis.contains_key(&v) {
-                    if let Some(cycle) = dfs(v, g, vis, path) {
-                        return Some(cycle);
-                    }
-                }
-            }
-            path.pop();
-            vis.insert(u, 2);
-            None
-        }
-        let mut state = self.state.lock().unwrap();
-        let mut graph = Graph::new();
-        for entry in state.locks.values() {
-            for (pos, &(waiter, mode)) in entry.waiters.iter().enumerate() {
-                let blk = blockers(entry, waiter, mode, pos);
-                graph.entry(waiter).or_default().extend(blk);
-            }
-        }
-        let (mut vis, mut path) = (Seen::new(), Vec::new());
-        let cycle = graph.keys().find_map(|&n| {
-            (!vis.contains_key(&n))
-                .then(|| dfs(n, &graph, &mut vis, &mut path))
-                .flatten()
-        })?;
-        let victim = *cycle.iter().max().unwrap();
-        state.aborted.insert(victim, "deadlock");
-        self.cv.notify_all();
-        Some((cycle, victim))
-    }
-}
-
-type Req = (Res, LockMode);
-
-fn two_step(lm: &LockManager, id: u64, a: Req, b: Req, gate: &Barrier) -> Outcome {
-    let tx = lm.begin(id);
-    tx.lock(a.0, a.1)?;
-    gate.wait();
-    tx.lock(b.0, b.1)?;
-    tx.commit()
-}
-
-fn main() {
-    use LockMode::{Exclusive as X, Shared as S};
-    let (r1, r2) = ("orders:907", "orders:908");
-    let gate = Barrier::new(2);
-    let lm = LockManager::new(Policy::Detect);
-
-    // 1a. 3-txn FIFO WFG cycle: T1 -> T3 (queued behind T2) -> T2 -> T1.
-    thread::scope(|scope| {
-        let t1 = scope.spawn(|| two_step(&lm, 1, (r1, S), (r2, X), &gate));
-        let t2 = scope.spawn(|| {
-            lm.wait_queued(1, r2);
-            let tx = lm.begin(2);
-            tx.lock(r1, X)?;
-            tx.lock(r1, S)?;
-            assert_eq!(lm.state.lock().unwrap().locks[r1].granted[&2], X);
-            tx.commit()
-        });
-        let t3 = scope.spawn(|| {
-            let tx = lm.begin(3);
-            tx.lock(r2, X)?;
-            gate.wait();
-            lm.wait_queued(2, r1);
-            tx.lock(r1, S)?;
-            tx.commit()
-        });
-        lm.wait_queued(3, r1);
-        let (cyc, vic) = lm.detect_deadlock().unwrap();
-        assert_eq!((cyc.as_slice(), vic), (&[1, 3, 2][..], 3));
-        assert!(t1.join().unwrap().is_ok() && t2.join().unwrap().is_ok());
-        assert_eq!(t3.join().unwrap(), Err("deadlock"));
-        println!("[1a] FIFO WFG: victim=T{vic}, cycle={cyc:?}, kept_X=true");
-    });
-
-    // 1b. S -> X upgrade deadlock on one resource.
-    thread::scope(|scope| {
-        let t1 = scope.spawn(|| two_step(&lm, 1, (r1, S), (r1, X), &gate));
-        let t2 = scope.spawn(|| two_step(&lm, 2, (r1, S), (r1, X), &gate));
-        lm.wait_queued(1, r1);
-        lm.wait_queued(2, r1);
-        let (cyc, vic) = lm.detect_deadlock().unwrap();
-        assert_eq!((cyc.as_slice(), vic), (&[1, 2][..], 2));
-        assert!(t1.join().unwrap().is_ok() && t2.join().unwrap() == Err("deadlock"));
-        println!("[1b] Upgrade: victim=T{vic}, cycle={cyc:?}");
-    });
-
-    // 2. Wait-Die: older waits; younger dies vs granted holder and FIFO waiter.
-    let wd = LockManager::new(Policy::WaitDie);
-    let mid_done = Barrier::new(2);
-    thread::scope(|scope| {
-        let old = scope.spawn(|| two_step(&wd, 1, (r1, X), (r2, X), &gate));
-        let young = scope.spawn(|| {
-            let tx = wd.begin(3);
-            tx.lock(r2, S)?;
-            gate.wait();
-            mid_done.wait();
-            tx.lock(r1, X)?;
-            tx.commit()
-        });
-        wd.wait_queued(1, r2);
-        assert_eq!(wd.begin(2).lock(r2, S), Err("wait-die"));
-        mid_done.wait();
-        assert!(old.join().unwrap().is_ok() && young.join().unwrap() == Err("wait-die"));
-        println!("[2] Wait-Die: T1=Ok, T2=wait-die, T3=wait-die");
-    });
-
-    // 3. Wound-Wait: wounded txn aborts at commit() even without new locks.
-    let ww = LockManager::new(Policy::WoundWait);
-    thread::scope(|scope| {
-        let old = scope.spawn(|| {
-            let tx = ww.begin(1);
-            gate.wait();
-            tx.lock(r2, X)?;
-            tx.commit()
-        });
-        let young = scope.spawn(|| {
-            let tx = ww.begin(2);
-            tx.lock(r2, X)?;
-            gate.wait();
-            ww.wait_queued(1, r2);
-            tx.commit()
-        });
-        assert!(old.join().unwrap().is_ok());
-        assert_eq!(young.join().unwrap(), Err("wounded"));
-        println!("[3] Wound-Wait: T1=Ok, T2=wounded");
-    });
-}
-```
-
-下面是本机 `rustc 1.99.0` 编译运行合并后的 `lock_manager_sim.rs` 的实际输出，所有环检测、防降级与抢占中止断言均已核对：
-
-```text
-[1a] FIFO WFG: victim=T3, cycle=[1, 3, 2], kept_X=true
-[1b] Upgrade: victim=T2, cycle=[1, 2]
-[2] Wait-Die: T1=Ok, T2=wait-die, T3=wait-die
-[3] Wound-Wait: T1=Ok, T2=wounded
-```
-
-四组结果把四项协议约束落到了代码上：`[1a]` 验证了队列前方的 FIFO 阻塞者同样会进入 WFG 边（`1 -> 3 -> 2 -> 1`），并确认已持 `Exclusive` 后重请 `Shared` 不会降级（`kept_X=true`）；`[1b]` 复现了单资源 `S -> X` 锁模式升级死锁；`[2]` 的 `Wait-Die` 让老事务 `T1` 等待，并使年轻事务在撞上队列前方老等待者（`T2` 等 `T1`）或已持锁者（`T3` 等 `T1`）时立即自杀；`[3]` 的 `Wound-Wait` 在被击伤事务 `T2` 停止申请新锁后仍由 `commit()` 拦截中止。
+输出 `False True`。第一张图中 B 放锁后 A 就能继续；第二张图中两条等待边都来自对方已持有的排他行锁，单靠等待无法解开。拿掉任一事务，环就消失。更一般的锁队列还可能产生「前面有人在排队」的软等待边，PostgreSQL 的检测器会尝试调整队列顺序以解除这类环，再决定是否中止事务[^12]。
 
 ## 总结
 
-- 冲突可串行化靠优先图无环保障结果等价于某种串行顺序，严格调度则杜绝读取与覆盖未提交数据、简化回滚并避免级联中止；二者分别约束顺序等价性与恢复安全性，互不替代。
-- ANSI SQL 四级标准混淆广义现象 `P` 与严式异常 `A`，且遗漏了 `P0`、`P4` 与读写偏差；PostgreSQL 的 `READ COMMITTED` 提供语句快照加 `EPQ` 重算，`REPEATABLE READ`（SI）防住 `P0`/`A1`/`A2`/`A3`/`P4`/`A5A` 却仍允许广义 `P3` 并发插入写偏差与 `A5B`，`SERIALIZABLE`（SSI）则在检测到危险 `rw` 结构时抛出 `40001`。
-- 锁管理器可以用短持闩锁保护元数据并用 FIFO 队列阻止后续读者饿死写者；多粒度 `IS`/`IX`/`S`/`SIX`/`X` 与 Strict / Rigorous 2PL 保证严格调度，但仍不排除死锁，且不同引擎在锁粗化策略与元组锁存放位置上取舍各异。
-- 幻读需借助索引记录/间隙/临键锁（留意间隙锁与插入意向锁冲突引发的死锁）或非阻塞谓词追踪来防护；事务级逻辑锁与页面内存内容闩锁在持有周期、存储位置与死锁规则上截然不同。
-- 死锁可通过 WFG 检环挑低代价牺牲者，或通过 Wait-Die、Wound-Wait 及一致加锁顺序从结构上预防成环。
+开头的库存停在 9，是因为两个事务都把第一次读到的 10 当作自己的计算起点。对单行扣减，在更新语句里写 `qty = qty - 1` 并检查受影响行数，就能让数据库按锁定后的行值计算。若条件涉及多行，例如至少一人值班，则要重新检查约束在并发交错下是否仍成立。
 
-悲观锁的代价在于读写阻塞与锁表争用。如果希望普通读者永不阻塞写者，同时又能防住互不相交写入导致的写偏差，下一篇[《数据库内核（七）：MVCC 可见性、快照隔离与 SSI》](/posts/database-internals/mvcc-snapshot-isolation-ssi/)将进入多版本并发控制的世界。
+等待图回答另一个问题。两笔交易即使各自写对了数据，也可能因拿锁顺序相反而相互等待。统一资源获取顺序可以预防这里的死锁；若数据库已中止一方，应用需要从事务开头重读重算。下一篇用[快照与读写反依赖](/posts/database-internals/mvcc-snapshot-isolation-ssi/#快照隔离的写偏差与-ssi-反依赖机制)分析行写锁互不冲突时的写偏差。
 
 ## 延伸阅读
 
@@ -648,7 +357,7 @@ fn main() {
 
 [^5]: [PostgreSQL 18, Asynchronous Commit](https://www.postgresql.org/docs/18/wal-async-commit.html)——界定本地同步提交、WAL 刷盘与异步提交在崩溃模型下的持久性差异。
 
-[^6]: Avi Silberschatz 等，[Database System Concepts, Ch. 17 Slides](https://db-book.com/slides-dir/PDF-dir/ch17.pdf)与 [CMU 15-445/645, Concurrency Control Theory](https://15445.courses.cs.cmu.edu/fall2025/notes/17-concurrencycontrol.pdf)——定义调度、事务内序保留、冲突等价、已提交投影 $C(S)$ 优先图判环、视图可串行化 NP-completeness 及可恢复/无级联/严格调度与可串行化的正交性。
+[^6]: Avi Silberschatz 等，[Database System Concepts, Ch. 17 Slides](https://db-book.com/slides-dir/PDF-dir/ch17.pdf)与 [CMU 15-445/645, Concurrency Control Theory](https://15445.courses.cs.cmu.edu/fall2025/notes/17-concurrencycontrol.pdf)——定义调度、事务内序保留、冲突等价、优先图判环、视图可串行化 NP-completeness 及可恢复/无级联/严格调度与可串行化的正交性。
 
 [^7]: [CMU 15-445/645, Two-Phase Locking](https://15445.courses.cs.cmu.edu/fall2025/notes/18-twophaselocking.pdf)——给出锁管理器队列、2PL/Strict 2PL/Rigorous 2PL 对严格调度的保证、多粒度 `IS`/`IX`/`S`/`SIX`/`X` 矩阵与祖先加锁条件、Wait-Die 与 Wound-Wait 规则。
 
@@ -668,6 +377,7 @@ fn main() {
 
 [^15]: [PostgreSQL 18, `pg_locks`](https://www.postgresql.org/docs/18/view-pg-locks.html)——定义全局锁表视图中的锁目标、`mode`、`granted` 及行锁争用时仍会产生 `transactionid` 与 `tuple` 等待锁项的机制。
 
+[^queue-order]: [PostgreSQL 18 锁管理器设计说明](https://github.com/postgres/postgres/blob/REL_18_STABLE/src/backend/storage/lmgr/README) 说明等待图的硬边、软边和队列重排。
 [^16]: [PostgreSQL 18, Explicit Locking](https://www.postgresql.org/docs/18/explicit-locking.html)——列出表级 8 种与行级 4 种显式锁冲突矩阵、`FOR NO KEY UPDATE` 对可被外键引用的唯一索引列的判定规则、保存点释放语义、牺牲者不可预设原则与加锁顺序建议。
 
 [^17]: [MySQL 8.4 Reference Manual, InnoDB Locking](https://dev.mysql.com/doc/refman/8.4/en/innodb-locking.html)——定义 InnoDB 记录锁、间隙锁（含唯一/非唯一索引与 `supremum`）、临键锁与插入意向锁，以及兼容间隙锁叠加插入意向锁导致的死锁。

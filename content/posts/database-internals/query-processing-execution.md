@@ -5,133 +5,57 @@ publishDate: "2027-01-10T12:00:00+08:00"
 tags: ["database", "rust"]
 ---
 
-一张表有 10 万笔订单，其中租户 7 有 1,000 笔，恰好全是待支付状态。查询这些订单及其明细时，PostgreSQL 估计订单扫描节点只会返回 10 行。相差的这 100 倍，足以让优化器偏向反复探查索引的计划，实际执行却可能做了许多原本能用一次扫描完成的工作。
+一张表有 10 万笔订单，其中租户 7 有 1,000 笔，恰好是全表仅有的待支付订单。查询这些订单及其明细时，PostgreSQL 估计订单扫描节点只会返回 10 行。这 100 倍的误差，会怎样改变它对明细表的访问方式？
 
 [堆页与缓冲池](/posts/database-internals/storage-pages-tuples-heap-files/)决定扫描的页在哪里，[索引结构](/posts/database-internals/indexes-btree-lsm-concurrency/)决定能否直接找到匹配行。接下来沿这条查询看算子如何交付数据、什么时候需要把中间结果写入临时文件，以及统计偏差怎样改变连接计划。
 
 ## 查询执行模型：从 Volcano 到向量化
 
-SQL 描述结果集合（[关系代数算子](/posts/database-internals/relational-architecture-query-lifecycle/#关系代数算子与代数查询树)），执行引擎把逻辑树编排成物理算子流水线，协调数据流向与 CPU 缓存[^db-architecture]。主流设计在单次交付粒度、控制流方向与**流水线断点**（pipeline breaker，必须攒齐子算子输入后才能吐出首行的阻塞算子，如排序、哈希构建侧与全量哈希聚合）上分出四条路线[^execution-models]：
+同样是取排序后的前三行，沿有序索引读到第三条匹配记录就能停；若输入无序，即使只维护前三名，也得看完所有候选记录。一次交付一行还是一批、由谁驱动下一步、是否需要等齐输入，是三个独立的问题[^db-architecture][^execution-models]。
 
 ### Volcano 迭代器模型与物化模型
 
-1. **火山模型**（或**迭代器模型**，Volcano / iterator model）：PostgreSQL、SQLite 等行存引擎的经典骨架[^volcano][^executor]。每个算子实现统一的 `Open()`、`Next()`、`Close()` 拉取接口：根节点每要一行就自顶向下递归调用直到扫描叶节点，取出单行后原路返回。它内存占用极低（流式处理），天然支持 `LIMIT` 提前停步；代价是每处理一行都触发多层虚函数调用与分支跳转，破坏 CPU 指令缓存局部性[^execution-models]。
-2. **物化模型**（materialization model）：算子一次性跑完整个输入，把完整结果写入内存或临时中间表再交付父节点。它消除了逐行调用开销，适合中间表极小的内存查询；缺点是一旦遭遇大表易爆内存，且彻底丧失遇到 `LIMIT` 提前截断的能力[^execution-models]。
+在**迭代器模型**（iterator model）中，父节点向子节点请求下一行。以 PostgreSQL 为例，扫描节点找到下一条匹配记录就能向上交付；若上层的 `LIMIT` 已满足，可以停止拉取。如果两者之间有一个需要全量输入的排序节点，即使只取第一名，也得先看完所有候选行[^volcano][^executor]。
+
+**物化**（materialization）把中间结果保存下来，供后续节点读取或重复扫描。它可以省掉昂贵的重算，但要付出存储和再读的成本。需要缓存多少行、多久能交出第一行，要看算子和上游需求[^execution-models]。
 
 ### 向量化批处理、字节码 VM 与即时编译
 
-为了同时保留流水线低内存与压低 CPU 分发损耗，分析与现代混合引擎引入了批处理与代码生成：
+**向量化执行**（vectorized execution）一次交付一批列值。过滤器可以只写出命中位置，聚合器再按这些位置取金额。这样能摊薄算子调用的开销；数据布局、批大小和谓词决定了缓存局部性与 SIMD 的实际收益。批次既可以由上层拉取，也可以由下层推送[^vectorized][^duckdb-push]。
 
-- **向量化批处理模型**（vectorized execution）：早期由 MonetDB/X100 开创，沿用 `Next()` 拉取接口但单次交付约 1,024 行的**列式向量批次**（vector batch）[^execution-models][^vectorized]。现代向量化引擎则更进一步区分控制流与批大小：DuckDB 已由拉取演进为**推式**（push-based）微批任务块（morsel-driven）并行流水线，向量宽度固定为 2,048 行[^duckdb-push]；ClickHouse 按列块流转，单块受 `max_block_size` 控制（默认 65,409 行而非千行拉取）以摊薄大扫描的调度成本[^clickhouse-block]；同类现代实现还有面向通用计算卸载的 C++ 执行库 Meta Velox[^velox] 与基于 Apache Arrow 列存内存格式构建的 Rust 引擎 Apache DataFusion[^datafusion]。过滤算子常搭配**选择向量**（selection vector，仅记录批次内命中行下标的紧凑整数数组）避免逐行拷贝列数据；批数据驻留 CPU L1/L2 缓存，虚函数调度分摊上千倍，内部紧循环利于编译器自动向量化生成 SIMD 指令，并与[第三篇讨论的 PAX 微页和延迟物化](/posts/database-internals/storage-pages-tuples-heap-files/#为什么按页访问存储介质与行列布局)契合。
-- 字节码虚拟机与即时编译：SQLite 将计划编译成线性字节码交给虚拟机 VDBE 执行，每产出一行在 `ResultRow` 交权给 `sqlite3_step()`[^vdbe]；HyPer 所代表的**数据中心代码生成**（data-centric codegen）将控制流反转为推式流水线，在运行前用 LLVM 把连续算子融合成单个寄存器常驻的机器码紧循环直到下一个流水线断点，消除算子间内存搬运[^codegen]。相比之下，PostgreSQL 内置的可选 LLVM JIT 仍工作在 Volcano 拉取树**内部**，按节点编译表达式求值、元组拆包（tuple deforming）与函数内联，并不会跨算子融合为推式寄存器循环[^codegen]。
+下面用 Rust 切片表示一批订单中的两列。选择向量由过滤阶段生成，求和阶段只访问其中列出的位置。保存为 `batch.rs`，用 `rustc --edition 2021 batch.rs` 编译后运行。
 
-| 执行模型 | 交付单元与控制流 | 内存压力 | `LIMIT` 提前停 | 核心取舍 |
-| --- | --- | --- | :---: | --- |
-| Volcano 迭代器 | 拉取，每次 1 行 | 极低（流式） | 支持 | 接口正交；大表扫描逐行虚函数分发开销大 |
-| 物化模型 | 算子全量产出整块 | 高（易溢写） | 不支持 | 适于极小中间结果；无法流式早停 |
-| 向量化执行 | 拉取或推式，按千至数万行批列 | 低（批驻缓存） | 支持 | 摊薄调度并适配 SIMD；对极窄点查收益有限 |
-| 数据中心 JIT | 推式多算子融合入寄存器循环 | 极低 | 可跳出 | 消除虚函数与物化搬运；短查询编译耗时反不划算 |
-
-用 Python 对比 Volcano 逐行拉取与 2,048 行向量批处理时，哪怕“向量化”循环也躲不开 `PyObject*` 指针解引用与解释器字节码分发，反而掩盖了虚函数调度与连续切片局部性的本质差异。下面这段零外部依赖的单文件 Rust 程序 `exec_models.rs` 分别用 `Box<dyn RowIter>` 动态分发和 2,048 行连续列切片（`Batch` + `SelectionVector`）过滤聚合同一组 10 万行订单（租户 7 的待支付订单共 1,000 笔）：
-
-```rust title="exec_models.rs"
-use std::cell::Cell;
-
-#[derive(Clone, Copy)]
-struct Row {
-    tenant: u32,
-    pending: bool,
-    amount: i64,
-}
-
-trait RowIter {
-    fn next(&mut self) -> Option<Row>;
-}
-
-struct ScanIter<'a> {
-    rows: std::slice::Iter<'a, Row>,
-    calls: &'a Cell<u64>,
-}
-impl RowIter for ScanIter<'_> {
-    fn next(&mut self) -> Option<Row> {
-        self.calls.set(self.calls.get() + 1);
-        self.rows.next().copied()
-    }
-}
-
-struct FilterIter<'a> {
-    child: Box<dyn RowIter + 'a>,
-    calls: &'a Cell<u64>,
-}
-impl RowIter for FilterIter<'_> {
-    fn next(&mut self) -> Option<Row> {
-        self.calls.set(self.calls.get() + 1);
-        std::iter::from_fn(|| self.child.next()).find(|r| r.tenant == 7 && r.pending)
-    }
-}
-
-struct Batch<'a> {
-    t: &'a [u32],
-    p: &'a [bool],
-    a: &'a [i64],
-}
-struct SelectionVector {
-    idx: [usize; 2048],
-    len: usize,
-}
-
+```rust title="batch.rs"
 fn main() {
-    let n = 100_000_usize;
-    let t: Vec<u32> = (1..=n).map(|i| 1 + (i as u32 % 100)).collect();
-    let p: Vec<bool> = (1..=n).map(|i| i % 100 == 6).collect();
-    let a: Vec<i64> = (1..=n).map(|i| 100 + (i as i64 % 50)).collect();
-    let rows: Vec<Row> =
-        (0..n).map(|i| Row { tenant: t[i], pending: p[i], amount: a[i] }).collect();
-    let calls = Cell::new(0_u64);
-    let scan = Box::new(ScanIter { rows: rows.iter(), calls: &calls });
-    let mut root: Box<dyn RowIter> = Box::new(FilterIter { child: scan, calls: &calls });
-    let (mut v_cnt, mut v_sum) = (0_u64, 0_i64);
-    while let Some(r) = root.next() {
-        v_cnt += 1;
-        v_sum += r.amount;
-    }
+    let pending = [true, false, true, true, false];
+    let amounts = [10, 20, 30, 40, 50];
+    let mut selected = Vec::new();
+    let mut total = 0;
 
-    let (mut loops, mut vec_cnt, mut vec_sum) = (0_u64, 0_u64, 0_i64);
-    let mut sel = SelectionVector { idx: [0; 2048], len: 0 };
-    for s in (0..n).step_by(2048) {
-        loops += 1;
-        let e = (s + 2048).min(n);
-        let b = Batch { t: &t[s..e], p: &p[s..e], a: &a[s..e] };
-        sel.len = 0;
-        for i in 0..b.t.len() {
-            if b.t[i] == 7 && b.p[i] {
-                sel.idx[sel.len] = i;
-                sel.len += 1;
+    for (flags, values) in pending.chunks(3).zip(amounts.chunks(3)) {
+        selected.clear();
+        for (index, &keep) in flags.iter().enumerate() {
+            if keep {
+                selected.push(index);
             }
         }
-        vec_cnt += sel.len as u64;
-        vec_sum += sel.idx[..sel.len].iter().map(|&i| b.a[i]).sum::<i64>();
+        total += selected.iter().map(|&index| values[index]).sum::<i32>();
     }
-    println!("Volcano:    cnt={v_cnt}, sum={v_sum}, next_calls={}", calls.get());
-    println!("Vectorized: cnt={vec_cnt}, sum={vec_sum}, batch_loops={loops}");
+    assert_eq!(total, 80);
+    println!("{total}");
 }
 ```
 
-以 `rustc --edition 2021 -O exec_models.rs -o exec_models && ./exec_models`（本机 `rustc 1.99.0`）编译运行的实测输出：
+第一批命中位置 0、2，第二批只有两行，命中位置重新从 0 算起。批宽从 3 改为 1 后，总额仍是 80。这个实验检验跨批求和和尾批处理。
 
-```text
-Volcano:    cnt=1000, sum=106000, next_calls=101002
-Vectorized: cnt=1000, sum=106000, batch_loops=49
-```
-
-两条路径产出完全一致的汇总结果（`cnt=1000`、`sum=106000`）：两层 Volcano 算子合计触发 `101,002` 次动态分发的 `next()`（`ScanIter` 100,001 次加 `FilterIter` 1,001 次），而 2,048 行向量批配合 `SelectionVector` 仅用 `49` 次批次循环就完成扫描过滤。
+执行粒度与代码生成也可以分开选择。SQLite 把 SQL 编译为字节码，遇到 `ResultRow` 向调用者交付一行。HyPer 的做法是把流水线中的多个算子编译成机器码；PostgreSQL 的可选 JIT 则可以加速既有执行树中的表达式计算和元组拆包[^vdbe][^codegen]。
 
 ### 单表访问路径对照：从 SQLite 到 PostgreSQL
 
 不论上层采用哪种执行模型，底端扫描必须先决定如何从表和索引取回候选行[^sqlite-eqp][^sqlite-order][^explain]：
 
 - SQLite `SCAN` vs `SEARCH`：在带 `id INTEGER PRIMARY KEY`（`rowid` 别名）的 `orders` 表上查询 `WHERE customer_id = 7 AND status = 'pending' ORDER BY id DESC LIMIT 3`：建索引前的 `SCAN orders` 直接从最大 `rowid` 倒序扫表，凑够 3 行即停，免去排序；建二级索引后转为 `SEARCH orders USING INDEX orders_customer (customer_id=?)`——同一 `customer_id` 的索引项天然按 `rowid` 排列，反向扫描依然免 `SORT`，只按 `rowid` 回表验证 `status` 即可[^sqlite-order]。
-- PostgreSQL 三种读法：`Seq Scan` 顺序扫堆块并按[环形策略](/posts/database-internals/storage-pages-tuples-heap-files/#缓冲池管理替换策略与写回边界)保护热池；`Index Scan` / `Index Only Scan` 沿 B+ 树按序定位（其中 `Index Only Scan` 仍须借助[第四篇关于可见性映射与覆盖索引的说明](/posts/database-internals/indexes-btree-lsm-concurrency/#物理布局优化后缀截断去重与复合索引)才能在 `all-visible` 页跳过回表，PostgreSQL 18 起还支持省略低基数前导列的 B+ 树**跳跃扫描** Skip Scan）；`Bitmap Index Scan` + `Bitmap Heap Scan` 先用索引把大量散落 `ctid` 汇总成堆页位图，再按堆块号顺序一次扫表（合并重复页读，但丢失了索引顺序，需要排序时上层须再接 `Sort`）[^planner][^explain]。PostgreSQL 18 还引入了**异步 I/O**（AIO，通过 `io_method` 选择 `worker` 或 `io_uring`），允许 `Seq Scan` 与 `Bitmap Heap Scan` 并发预取多个堆页[^pg18-release]。
+- PostgreSQL 三种读法：`Seq Scan` 顺序扫堆块，大表扫描可按[环形策略](/posts/database-internals/storage-pages-tuples-heap-files/#缓冲池管理替换策略与写回边界)保护热池；`Index Scan` / `Index Only Scan` 沿 B+ 树按序定位（其中 `Index Only Scan` 仍须借助[第四篇关于可见性映射与覆盖索引的说明](/posts/database-internals/indexes-btree-lsm-concurrency/#物理布局优化后缀截断去重与复合索引)才能在 `all-visible` 页跳过回表，PostgreSQL 18 起还支持省略低基数前导列的 B+ 树**跳跃扫描** Skip Scan）；`Bitmap Index Scan` + `Bitmap Heap Scan` 先用索引把大量散落 `ctid` 汇总成堆页位图，再按堆块号顺序一次扫表（合并重复页读，但丢失了索引顺序，需要排序时上层须再接 `Sort`）[^planner][^explain]。PostgreSQL 18 还引入了**异步 I/O**（AIO，通过 `io_method` 选择 `worker` 或 `io_uring`），允许 `Seq Scan` 与 `Bitmap Heap Scan` 并发预取多个堆页[^pg18-release]。
 
 ## 外部排序、聚合与三大连接算子
 
@@ -160,7 +84,7 @@ $$
 
 分组聚合 `GROUP BY tenant_id` 有两条路[^processing][^explain]：**排序聚合**（GroupAggregate）吃进有序流，当前组结束后即可输出并释放状态。`COUNT` 等定长状态的空间不随组内行数增长；`array_agg` 和 `string_agg` 的单组状态可以持续增长。上游若需排序，还要单独计算其内存和临时磁盘开销。
 
-**哈希聚合**（HashAggregate）直接用哈希表原地累加，无需前置排序且极快；一旦分组键过多撑破 `work_mem * hash_mem_multiplier`（PostgreSQL 13 起支持哈希聚合溢写磁盘，PostgreSQL 15 起 `hash_mem_multiplier` 默认为 `2.0`），PostgreSQL 会直接取已有 32 位哈希值的**高位比特**（通过位掩码与移位，而非重新计算第二个哈希函数）将尚未入表的新分组元组分桶写入 `LogicalTapeSet` 临时文件，再逐桶读回做二级哈希聚合，必要时继续向下取更多高位比特递归拆分[^pg13-hashagg][^pg-resource]。在 `EXPLAIN` 输出中，需要注意区分 `Hash`（`Hash Join` 的构建子节点，打印 `Buckets:`、`Batches:` 与 `Memory Usage:`）与 `HashAggregate`（打印 `Planned Partitions:`、`Batches:`、`Memory Usage:` 与 `Disk Usage:`）——只要任意一者出现 `Batches > 1` 或 `Disk Usage`，且 `BUFFERS` 出现 `temp read`/`temp written`，就说明发生了临时磁盘溢写[^explain]。
+**哈希聚合**（HashAggregate）为每个分组维护一个状态，无需先排序。PostgreSQL 18 的哈希操作以 `work_mem * hash_mem_multiplier` 作为内存预算。当新组无法继续入表时，执行器把相应输入分区写入临时文件，稍后逐区读回聚合，必要时再次分区。已有组仍可更新，所以少数持续增长的大状态也值得单独检查[^pg13-hashagg][^pg-resource]。可在 `EXPLAIN ANALYZE` 中核对实际批数与临时磁盘用量[^explain]。
 
 ### 三大连接算子与代价对比
 
@@ -168,97 +92,20 @@ $$
 
 **嵌套循环连接**（nested loop join）逐行探查内侧。每读一行外侧就扫一遍内侧时，代价为 $b_R + n_R b_S$。**分块嵌套循环连接**（Block Nested Loop Join, BNLJ）每次把 $B - 2$ 页外侧装进内存，再扫一遍内侧。若连接条件能够转换为内侧索引支持的查找条件，**索引嵌套循环连接**（Index Nested Loop Join, INLJ）可以逐行做索引探查；用 $c_{\text{probe}}$ 表示单次探查的平均页数，包含索引遍历与可能的回表访问。
 
-**哈希连接**（hash join）用等值连接键建立哈希表。构建侧装得进内存时，两边各扫一遍即可（$b_R + b_S$）。装不下时，**Grace 哈希连接**（Grace Hash Join）先用哈希函数 $h_1$ 留 1 页输入、其余 $B - 1$ 页写缓冲，把两边划分到 $B - 1$ 个磁盘分区；再逐桶读回构建与探查。单轮分区即可使各桶装入内存（即达到 $3(b_R + b_S)$ 总 I/O）的前提是构建侧满足 $b_R \lesssim (B - 1)B / f$（$f > 1$ 为哈希表指针与负载因子膨胀系数）。若某个分区仍超出 $B$，执行器需要更换独立哈希函数 $h_2$ 做**递归分区**（recursive partitioning）；而若大量相同连接键造成**极端键倾斜**（key skew），任何哈希函数都会把相同键送入同一桶，此时须对该倾斜分区**回退为 BNLJ**（分布式场景也可将热点键广播或打散）。**混合哈希连接**（Hybrid Hash Join）保留一个构建分区常驻内存，省去该分区的临时文件读写[^processing]。例如构建侧 1,000 页、探查侧 5,000 页、内存 100 页时，分成 99 个分区后构建侧平均每桶约 10 页，是否能在第二趟一次装入取决于最大倾斜桶与 $f$[^processing]。
+**哈希连接**（hash join）按等值连接键在一侧建表，用另一侧探查。构建侧装入内存时，两边各扫一遍。**Grace 哈希连接**先将两侧按同一哈希规则写入对应分区，再逐对读回。若最大构建分区连同哈希表开销能放进可用内存，一轮分区的 I/O 为 $3(b_R+b_S)$，分别来自读输入、写分区、再读分区。平均分区大小只能帮助选择分区数。超大分区可以继续细分；混合哈希连接则让部分分区驻留内存，省掉这些分区的临时读写[^processing]。
 
-**排序归并连接**（Sort-Merge Join）针对**可归并的等值连接条件**（merge-joinable equi-join，键具备全序且由 `=` 连接），按连接键同步推进两侧游标；若重复键在两边各有多行，执行器用 `mark/restore` 回访匹配组[^processing]。下表用 $\text{Sort}(R)$ 和 $\text{Sort}(S)$ 表示两边额外排序的页 I/O（流式直连归并时单边约 $b_R(2p_R - 1)$；若 B+ 树索引已提供所需顺序，该侧排序成本为零）。此外需要注意 **`NULL` 语义差异**：标准等值连接中 `NULL = NULL` 求值为 `UNKNOWN`，因此 `Hash Join` 与 `Sort-Merge Join` 都不会将两侧 `NULL` 配对（哈希构建侧可直接丢弃 `NULL` 键）；而 `GROUP BY`、`DISTINCT`、`UNION` 以及 `IS NOT DISTINCT FROM` 认为多个 `NULL` 彼此等价，必须将 `NULL` 归入同一哈希桶或排序位置[^pg-select]。
+**排序归并连接**（sort-merge join）对按同一键序排列的两侧输入同步推进游标。遇到重复键，要为两组中的每一对匹配行产生结果，可能需要缓冲或回读一组。已有索引序可省掉排序；外部排序若在末趟直接向连接交付数据，也应避免把同一批页读计算两次[^processing]。
+
+在普通等值连接中，`NULL = NULL` 得到 `UNKNOWN`。内连接可以跳过空键；外连接若须输出这一侧的未匹配行，仍要保留它们。分组和去重则把对应键位上的空值归为同类[^pg-select]。
 
 | 连接算子 | 适用条件 | 典型 I/O 代价（页数） | 适用与失效边界 |
 | --- | --- | --- | --- |
 | 分块嵌套循环（BNLJ） | 一般连接条件 | $b_R + \lceil b_R / (B - 2) \rceil b_S$ | 外侧多装入内存页即可成倍减少内侧扫描 |
 | 索引嵌套循环（INLJ） | 内侧有可用索引 | $b_R + n_R c_{\text{probe}}$ | 外侧行数低估时，易触发大量随机回表读 |
-| 哈希连接（Hash / Grace） | 可哈希的等值条件 | 内存足够 $b_R+b_S$；单轮 Grace 为 $3(b_R+b_S)$ | 须防递归分区溢出，极端键倾斜须回退 BNLJ |
-| 排序归并连接 | 可归并的等值条件 | $\text{Sort}(R) + \text{Sort}(S) + b_R+b_S$ | 输入已有序时可跳过排序；大量重键需回访 |
+| 哈希连接（Hash / Grace） | 可哈希的等值条件 | 内存足够 $b_R+b_S$；单轮 Grace 为 $3(b_R+b_S)$ | 须防递归分区溢出，同键热点需单独处理，例如分块连接 |
+| 排序归并连接 | 可归并的等值条件 | 已有序且无需回读时为 $b_R+b_S$；额外排序与重复组回读另计 | 输入已有序时可跳过排序；大量重键需回访 |
 
-为了验证极端倾斜下的分区保护与代价翻转，下面这段 `grace_join_cost.rs` 用两部分把连接机制串在一起：前半部分在构建侧桶上限 `CAP = 48`、递归深度上限 `3` 下执行 Grace Hash 递归拆分，遇到 90 条重复热点键 `999` 时回退分块 BNLJ；后半部分沿用开头的订单场景（`orders` 1,000 页 / 10 万行、`order_items` 5,000 页 / 80 万行），采用后文“PostgreSQL 代价模型与交叉点直觉”一节的默认权重（顺序读 `1.0`、随机读 `4.0`、单行 CPU `0.0125`、`cpu_tuple_cost = 0.01`）对比 `est=10` 与 `est=1000` 下的 `INLJ` 与 `HashJoin` 选型，并用 256 页 LRU 缓冲池复现真实随机回表代价：
-
-```rust title="grace_join_cost.rs"
-use std::collections::{HashMap, VecDeque};
-
-fn hash_key(k: u32, seed: u32) -> usize {
-    let mut x = (k ^ seed.wrapping_mul(0x9e37_79b9)).wrapping_mul(0x85eb_ca6b);
-    x = (x ^ (x >> 13)).wrapping_mul(0xc2b2_ae35);
-    (x ^ (x >> 16)) as usize
-}
-
-fn grace_join(b: &[u32], p: &[u32], d: u32, splits: &mut u32, sk: &mut u32) -> usize {
-    const CAP: usize = 48;
-    if b.len() <= CAP {
-        let mut map = HashMap::new();
-        b.iter().for_each(|&k| *map.entry(k).or_insert(0_usize) += 1);
-        return p.iter().filter_map(|k| map.get(k)).sum();
-    }
-    if d >= 3 {
-        *sk += 1;
-        return b.chunks(CAP)
-            .map(|c| c.iter().map(|x| p.iter().filter(|&y| y == x).count()).sum::<usize>())
-            .sum();
-    }
-    *splits += u32::from(d > 0);
-    let (mut bp, mut pp) = (vec![Vec::new(); 4], vec![Vec::new(); 4]);
-    b.iter().for_each(|&k| bp[hash_key(k, d + 1) % 4].push(k));
-    p.iter().for_each(|&k| pp[hash_key(k, d + 1) % 4].push(k));
-    (0..4).map(|i| grace_join(&bp[i], &pp[i], d + 1, splits, sk)).sum()
-}
-
-fn main() {
-    let build: Vec<u32> = (1..=240).chain([999; 90]).collect();
-    let probe: Vec<u32> = (1..=240).chain([999, 999]).collect();
-    let (mut splits, mut fallbacks) = (0, 0);
-    let matches = grace_join(&build, &probe, 0, &mut splits, &mut fallbacks);
-    println!("Grace: matches={matches}, recursive_splits={splits}, skew_fallbacks={fallbacks}");
-
-    let (o_io, o_cpu, i_p, i_r) = (1000.0_f64, 100_000.0 * 0.0125, 5000.0, 800_000.0);
-    for (label, est) in [("Naive est=10", 10.0_f64), ("MCV est=1000", 1000.0)] {
-        let inlj = o_io + est * 9.0 * 4.0 + o_cpu + est * 9.0 * 0.0125;
-        let hj = o_io + i_p + o_cpu + i_r * 0.0125 + est * 9.0 * 0.01;
-        let pick = if inlj < hj { "INLJ" } else { "HashJoin" };
-        println!("{label:12} | INLJ={inlj:7.1} | HJ={hj:7.1} | pick={pick}");
-    }
-
-    let mut lru = VecDeque::with_capacity(256);
-    let (mut hits, mut rand) = (0_usize, 0_usize);
-    let mut touch = |pg| {
-        if let Some(pos) = lru.iter().position(|&x| x == pg) {
-            hits += 1;
-            lru.remove(pos);
-        } else {
-            rand += 1;
-            if lru.len() == 256 {
-                lru.pop_front();
-            }
-        }
-        lru.push_back(pg);
-    };
-    for oid in 0..1000_u32 {
-        touch((1_u8, oid as usize / 100));
-        (0..8_u32).for_each(|k| touch((2_u8, hash_key(oid, k) % 5000)));
-    }
-    let io = o_io + rand as f64 * 4.0;
-    let tot = io + o_cpu + 1000.0 * 9.0 * 0.0125;
-    println!("Sim INLJ     | hits={hits} | phys={} | io={io:.1} | tot={tot:.1}", 1000 + rand);
-}
-```
-
-以 `rustc --edition 2021 -O grace_join_cost.rs -o grace_join_cost && ./grace_join_cost`（`rustc 1.99.0`）编译运行的实测输出：
-
-```text
-Grace: matches=420, recursive_splits=5, skew_fallbacks=1
-Naive est=10 | INLJ= 2611.1 | HJ=17250.9 | pick=INLJ
-MCV est=1000 | INLJ=38362.5 | HJ=17340.0 | pick=HashJoin
-Sim INLJ     | hits=1390 | phys=8610 | io=31440.0 | tot=32802.5
-```
-
-结果拆开来看：240 个普通键与 90 条倾斜键 `999` 经 5 次递归拆分收口后，仅对唯一无法打散的倾斜桶触发 1 次分块 BNLJ 回退并精确得到 `420` 条匹配；代价模型中，`est=10` 让 `INLJ` 看起来只需 `2,611.1`（远低于 `HJ=17,250.9`），`MCV est=1000` 才翻转为 `HashJoin`（`17,340.0` vs `38,362.5`）。即便 256 页 LRU 缓冲在真实 1,000 笔分散订单上挡住了 `1,390` 次重复页读，`Sim INLJ` 仍读出 `8,610` 块物理页（`io=31,440.0`，`tot=32,802.5`），总代价依然接近 `HashJoin` 顺序扫描两表（6,000 物理页、`io=6,000.0`、`tot=17,340.0`）的两倍。
+用一个反例检查 Grace 连接的分区假设。构建侧有 240 个互不相同的普通键，另有 90 行的键都是 999；探查侧各有一行普通键和两行 999。若一个构建分区最多容纳 48 行，换用另一哈希函数后，90 行相同的键仍会进同一个桶。对这个桶改用分块扫描可以结束计算。输出应有 $240 + 90 \times 2 = 420$ 行，两侧重复键的配对都要保留[^processing]。
 
 ## 逻辑查询重写与等价变换
 
@@ -298,7 +145,7 @@ flowchart TB
 ```
 
 :::warning[外连接是选择下推的常见禁区]
-上面选择下推只在内连接无条件成立。面对 `customers LEFT JOIN orders ON orders.customer_id = customers.id`：只有当 `WHERE` 中针对右表的条件是**拒绝空值的**（null-rejecting，即右列全为 `NULL` 时必不求值为 `TRUE`，如 `WHERE orders.status = 'pending'`），补空行才会被滤掉，外连接得以退化为内连接并下推；若 `WHERE` 写的是 `orders.id IS NULL`（反连接查无订单客户），补空行反而求值为 `TRUE` 被保留，绝不能退化。另一方面，写在 `ON` 中的右表条件（`ON ... AND orders.status = 'pending'`，参见[第一篇三值逻辑与 NULL 陷阱](/posts/database-internals/relational-architecture-query-lifecycle/#三值逻辑与-null-陷阱)）只允许在连接前压向右表过滤，绝不可挪到左连接之后；而写在 `ON` 中的左表保留侧条件（如 `ON ... AND customers.region = 'apac'`）也不能在连接前预过滤 `customers`，因为不满足该条件的左行在 `LEFT JOIN` 下仍要补空输出，同时外连接也不可随意跨表套用结合律重排顺序[^optimization][^pg-query]。
+上面选择下推要求内连接上的谓词可安全移动，例如只引用单侧列的确定性比较。面对 `customers LEFT JOIN orders ON orders.customer_id = customers.id`：只有当 `WHERE` 中针对右表的条件是**拒绝空值的**（null-rejecting，即右列全为 `NULL` 时必不求值为 `TRUE`，如 `WHERE orders.status = 'pending'`），补空行才会被滤掉，外连接得以退化为内连接并下推；若 `WHERE` 写的是 `orders.id IS NULL`（反连接查无订单客户），补空行反而求值为 `TRUE` 被保留，绝不能退化。另一方面，写在 `ON` 中的右表条件（`ON ... AND orders.status = 'pending'`，参见[第一篇三值逻辑与 NULL 陷阱](/posts/database-internals/relational-architecture-query-lifecycle/#三值逻辑与-null-陷阱)）只允许在连接前压向右表过滤，绝不可挪到左连接之后；而写在 `ON` 中的左表保留侧条件（如 `ON ... AND customers.region = 'apac'`）也不能在连接前预过滤 `customers`，因为不满足该条件的左行在 `LEFT JOIN` 下仍要补空输出，同时外连接也不可随意跨表套用结合律重排顺序[^optimization][^pg-query]。
 :::
 
 ### 子查询去相关与半连接变换
@@ -319,16 +166,16 @@ System R 为每个表子集自底向上保存带特定物理序的候选计划�
 
 ### PostgreSQL 代价模型与交叉点直觉
 
-PostgreSQL 用无量纲代价常量把页读与 CPU 累加进同一标尺[^planner][^pg-cost]：`seq_page_cost = 1.0`、`random_page_cost = 4.0`（NVMe SSD 环境常下调至 `1.1–1.5`）、`cpu_tuple_cost = 0.01`、`cpu_operator_cost = 0.0025`（单行扫描加单次条件求值合计 `0.0125`）。
+PostgreSQL 用无量纲代价常量把页读与 CPU 累加进同一标尺[^planner][^pg-cost]：`seq_page_cost = 1.0`、`random_page_cost = 4.0`、`cpu_tuple_cost = 0.01`、`cpu_operator_cost = 0.0025`（单行扫描加单次条件求值合计 `0.0125`）。
 
 算一笔简化的路径切换边界：设表有 $10{,}000$ 页、$100{,}000$ 行，查询返回比例 $s$。`Seq Scan` 花费约 $10{,}000 \times 1.0 + 100{,}000 \times 0.0125 = 11{,}250$。若堆表相对索引近乎乱序（`pg_stats.correlation ≈ 0`），且忽略 B+ 树中间层遍历与缓冲池命中，每次索引命中近似一次随机读（`4.0`），只要 $s \cdot 100{,}000 \times 4.0 > 11{,}250$——即选择率超过约 **2.8%**，`Index Scan` 就会在代价上输给 `Seq Scan`（中间区间常交由 `Bitmap Heap Scan` 按块号整合随机读）。注意真实规划器（`costsize.c`）还会用 **Mackert-Lohman** 有限 LRU 缓冲近似模型（依据 `effective_cache_size` 折算重复页命中上限）扣减重复堆页读取，而当数据近乎按索引序排布（`correlation ≈ 1.0`）时，回表代价还会向顺序读插值，即便选择率高得多仍可能偏向索引[^planner][^mackert-lohman][^statistics]。
 
-### 直方图、MCV、独立性假设与参数嗅探
+### 直方图、MCV、独立性假设与参数化计划
 
 所有代价算式都依赖先猜出**基数**（cardinality，节点预计输出行数）。PostgreSQL 的 `ANALYZE` 采样为每列保存三项核心统计[^statistics][^row-estimates]：
 
 - **高频值列表**（Most Common Values，MCV）：用 `ANALYZE` 样本估计高频值在全表中的比例，例如估计 `tenant_id=7` 占 0.01。校验统计是否过期时，可把样本比例与同一快照下该条件命中行数占总行数的真实比例对照。
-- **等深直方图**（Equi-Depth Histogram，`histogram_bounds`）：剔除 MCV 后把剩余值划分成行数大体相等的区间桶，在倾斜分布密集处自动细化边界，精准估计范围查询[^statistics]。
+- **等深直方图**（Equi-Depth Histogram，`histogram_bounds`）：剔除 MCV 后把剩余值划分成行数大体相等的区间桶，在倾斜分布密集处自动细化边界，用于估计范围谓词的选择率[^statistics]。
 - `n_distinct` 与包含假设：估算不同值总数 $V(R,k)$；在等值连接、近似均匀分布、较小值域包含于较大值域且暂忽略 `NULL` 等假设下，教材的简化连接基数估算为 $\hat c = \frac{n_R n_S}{\max(V(R,k), V(S,k))}$，其中 $n_R, n_S$ 分别是两个输入的行数，与前文 I/O 公式中的页数 $b_R, b_S$ 分开计量[^optimization]。
 
 考虑开头的订单查询。令 $A$ 表示订单属于租户 7，$D$ 表示订单待支付。单列统计分别估计两者占全表的 1%。若假定谓词独立，联合选择率为两者之积。对 10 万行订单，估计行数 $\hat{c}$ 只有 10[^row-estimates]：
@@ -340,9 +187,9 @@ $$
 \end{gathered}
 $$
 
-实际数据中，租户 7 的 1,000 笔订单都待支付。行数低估会压低优化器对索引嵌套循环的探查次数估计，误差还可能随多表连接继续放大[^error-prop]。PostgreSQL 可用 `CREATE STATISTICS` 收集列组合的统计信息：`mcv` 记录联合高频值（12 起支持），`dependencies` 与 `ndistinct`（10 起支持）分别记录列间函数依赖与组合去重数，从而修正本例的单表估计；但需注意 PostgreSQL 18 仍不使用扩展统计直接估算跨表连接选择率[^create-statistics][^pg12-mcv]。
+实际数据中，租户 7 的 1,000 笔订单都待支付。行数低估会压低优化器对索引嵌套循环的探查次数估计，误差还可能随多表连接继续放大[^error-prop]。PostgreSQL 可用 `CREATE STATISTICS` 收集列组合的统计信息：`mcv` 记录联合高频值（12 起支持），`dependencies` 与 `ndistinct`（10 起支持）分别记录列间函数依赖与组合去重数。本例用联合 MCV 估计两个等值条件同时命中的行数，`ndistinct` 主要帮助估计组合分组数；但需注意 PostgreSQL 18 仍不使用扩展统计直接估算跨表连接选择率[^create-statistics][^pg12-mcv]。
 
-此外，即便统计信息完全准确，预编译参数化查询（`PREPARE`）还会遇到**参数嗅探**（parameter sniffing）导致的计划固化问题：例如 `WHERE tenant_id = $1` 面对只占 10 行的小租户适合 `Index Scan + Nested Loop`，面对占 50,000 行的大租户却适合 `Seq Scan + Hash Join`。PostgreSQL 默认 `plan_cache_mode = auto` 在前 5 次执行中结合具体参数生成**定制计划**（custom plan），第 6 次起生成不绑定参数值的**通用计划**（generic plan，按列平均选择率估算），仅当通用计划估计代价不高于前 5 次定制计划均值时才切换复用；若多租户倾斜严重导致通用计划退化，可显式切为 `force_custom_plan`[^pg-prepare]。
+同一份 SQL 绑定不同租户时，最合算的路径可能不同。PostgreSQL 18 在 `plan_cache_mode = auto` 下通常先为带参数的查询生成五次专用计划，再把通用计划的估计代价与专用计划的平均估计代价比较。若采用通用计划，之后的执行可节省规划开销，但无法按某个租户的实际参数单独选路。可用 `EXPLAIN EXECUTE` 对照大小租户的计划[^pg-prepare]。
 
 ## 解读 EXPLAIN 与连接基数实验
 
@@ -362,11 +209,13 @@ flowchart TB
   class compare result
 ```
 
-读数紧守四点[^explain]：父节点 `cost` 已包含子节点；`Nested Loop` 内侧 `actual rows` 是**单次循环均值**（总产出乘 `loops`）；有 `LIMIT` 时子节点提前停步不算估错；`BUFFERS` 中 `shared hit` 命中共享缓冲，`shared read` 仍可能来自内核页缓存，`local`/`temp` 分别计临时表与溢写临时文件[^explain-command]。遇到排序与哈希算子时，还要核对内存溢写提示：`Sort Method: quicksort  Memory: ...kB` 说明全在 `work_mem` 内完成；变为 `Sort Method: external merge  Disk: ...kB`，或 `Hash`（`Hash Join` 子节点）出现 `Batches > 1`，或 `HashAggregate` 出现 `Planned Partitions:`、`Batches > 1` 与 `Disk Usage:`，均表示算子已触发外部归并或分区溢写[^explain]。
+先比较同一节点的估计与实际行数。父节点的 `cost` 包含子节点；内侧反复执行时，`actual rows` 是每轮平均值，乘 `loops` 才是总产出。有 `LIMIT` 时子节点可能提前停步。`BUFFERS` 里的 `shared read` 表示从共享缓冲区外读入，数据仍可能来自文件缓存。`local` 计临时表缓冲区，`temp` 计排序或哈希等操作的临时文件[^explain][^explain-command]。
+
+再检查是否真的溢写。排序节点报告 `external merge` 和磁盘用量，哈希节点报告实际的 `Batches`。哈希聚合的 `Planned Partitions` 是规划值，判断本次执行要看实际批数和 `Disk Usage`[^explain]。
 
 ### PostgreSQL 18 扩展统计基数修正与连接练习
 
-在 PostgreSQL 18 的测试会话中创建一张有 10 万行、两列高度相关的临时表。因为临时表位于当前会话私有的 `pg_temp` 模式，而 `CREATE STATISTICS` 语法没有 `TEMP` 关键字，在临时表上建扩展统计必须显式加上 `pg_temp.` 前缀，使其随会话结束一并清理[^create-statistics]。保持表数据与索引不变，只补充多列 MCV，观察基数估计如何变化：
+在 PostgreSQL 18 的测试会话中建一张临时表，装入 10 万笔订单，再收集联合高频值（MCV）。显式把统计对象放进 `pg_temp`，可使实验对象与临时表处于同一模式。保持数据与索引不变，对比两次扫描的行数估计[^create-statistics]。
 
 ```sql title="cardinality.sql"
 BEGIN;
@@ -416,7 +265,7 @@ Seq Scan on orders  (cost=0.00..2041.00 rows=1000 width=4) (actual rows=1000.00 
 
 扩展统计把估计从 `rows=10` 精准修成 `rows=1000`，而扫描动作（`local hit=541`、丢弃 99,000 行）不变——**统计修正的是优化器对数据规模的认知，并未凭空制造索引路径**。
 
-接着在 PostgreSQL 18 测试库引入第二张表 `order_items`（10 万笔订单、每单 8 条明细共 80 万行），观察约 100 倍基数误差怎样触发 `Nested Loop` 到 `Hash Join` 的计划翻转。注意此处刻意将 `tenant_id` 按模 100 均匀散布到全部 10 万行 `orders`，并用互素步长 `7919` 打散 `order_items.order_id`（`::bigint` 避免 32 位整型乘法溢出）：若沿用单表实验里 `n <= 1000` 的集中写法，这 8,000 条匹配明细会全部紧挨着落入 `order_items` 最前几十页（`correlation = 1.0`），致使优化器即使修准 `rows=1000` 也认为顺序回表代价很低而不愿切换 `Hash Join`。打散后可在执行前查 `pg_stats` 确认 `order_items.order_id` 的 `correlation` 接近 `0`，并在 PostgreSQL 18 `EXPLAIN ANALYZE` 中直接对比 `Nested Loop` 下的 `Index Searches` 与翻转为 `Hash Join` 后的顺序扫描开销：
+在第二个实验中，每笔订单有八条明细，租户 7 的订单分散在整张表。步长 7,919 与 100,000 互素，所以每轮插入都遍历全部订单号，却打乱了明细与订单的物理对应顺序。检查两个计划中订单节点的 `rows`、明细索引的 `Index Searches` 及根节点实际输出。正确结果都是 8,000 行；估计更接近实值可能改变连接算法，是否切换还取决于页代价、缓存假设与其他候选计划。
 
 ```sql title="join_cardinality_exercise.sql"
 BEGIN;
@@ -467,7 +316,7 @@ WHERE o.tenant_id = 7 AND o.status = 'pending';
 ROLLBACK;
 ```
 
-若统计已经精准而高频报表依然全表扫聚合，才应转向[物化视图与读模型](/posts/database-internals/denormalization-query-oriented-modeling/#物化视图增量维护与写热点分桶)。
+在 PostgreSQL 18.6 上，第一次计划是 `Nested Loop`，明细索引实际探查 1,000 次；加入联合统计后改成 `Hash Join`，扫描明细表并探查由 1,000 笔订单建成的哈希表。两次都返回 8,000 行。计划切换和估计改善均可直接观察；比较耗时还要控制缓存状态、重复运行并报告波动。若重复聚合本身才是主要成本，可继续读[物化视图与读模型](/posts/database-internals/denormalization-query-oriented-modeling/#物化视图增量维护与写热点分桶)。
 
 :::tip[诊断慢计划的控制变量原则]
 发现性能退化时先查底层是否缺少 `ANALYZE` 或联合统计，再核查参数缓存模式（`plan_cache_mode`）、谓词类型转换与代价权重参数，每次只改一个变量重跑 `EXPLAIN (ANALYZE, BUFFERS, TIMING OFF)`，避免混杂变量掩盖根因[^statistics][^pg-prepare]。
@@ -475,28 +324,21 @@ ROLLBACK;
 
 ## 总结
 
-- 执行模型围绕缓存局部性、控制流与流水线断点权衡：Volcano 迭代器以单行拉取换取极低内存与 `LIMIT` 早停；向量化通过批列（如 DuckDB 推式 2,048 行、ClickHouse 默认 `max_block_size = 65,409` 行）与 `SelectionVector` 摊薄分发并利于 SIMD；SQLite VDBE 用字节码解释，HyPer 融进推式寄存器循环，PostgreSQL LLVM JIT 则按节点优化表达式与拆包。
-- 物理算子受制于工作内存 $B$：外部归并排序按是否流式交付上层占用 $N(2p - 1)$ 或 $2Np$ 页 I/O；`HashAggregate` 溢写复用已有哈希值的高位比特拆入 `LogicalTapeSet`；Grace 哈希连接在 $b_R \lesssim (B - 1)B / f$ 失守时需递归分区并对极端键倾斜回退 BNLJ。
-- 逻辑重写以等价律把内连接选择与投影下推至扫描层，并用半连接/反半连接消除相关子查询；必须严守 `LEFT JOIN` 拒绝空值与保留侧 `ON` 的边界，以及 `NOT IN` 与等值连接中的 `NULL` 陷阱。
-- PostgreSQL 标准动态规划可搜索丛生树（$O(3^n)$ 转移）并保留感兴趣序，表数达到 `geqo_threshold = 12` 时回退 GEQO；独立性假定、Mackert-Lohman 缓冲前提与参数嗅探都会直接左右最终选型。
-- 阅读 PostgreSQL 18 `EXPLAIN` 须从最早基数失真的底端节点自底向上排查，结合两位小数 `actual rows * loops`、`Index Searches`、`BUFFERS` 与 `Batches` / `Disk Usage` 识别真实负载。
+读开头那条订单查询的计划时，沿着订单扫描、连接、根节点分别记录估计和实际输出。若订单扫描已经把 1,000 行估成 10 行，先检查同表两列的相关性。若估计正确而连接依旧昂贵，转看内侧探查次数、重复键和临时读写。若上层只取三行，还要确认下层能否提前交付。
 
-至此，整套单机存储与查询执行路径都在无并发干扰下跑通。下一篇[《数据库内核（六）：事务隔离、锁管理与死锁处理》](/posts/database-internals/transactions-isolation-anomalies/)引入多会话并发冲突：怎样用调度理论、锁管理器与两阶段封锁守住数据一致性。
+下一篇[《数据库内核（六）：事务隔离、锁管理与死锁处理》](/posts/database-internals/transactions-isolation-anomalies/)把第二个会话引入这条查询，讨论它允许看到哪些已提交的结果。
 
 ## 延伸阅读
 
 - [CMU 15-445: Query Execution & Query Optimization (Fall 2025 Schedule)](https://15445.courses.cs.cmu.edu/fall2025/schedule.html)——系统对照向量化执行、LLVM Codegen、Grace Hash Join 与优化器框架的课程讲义与实验安排
-- [DuckDB Internals Overview](https://duckdb.org/docs/dev/internals/overview.html)——对照现代嵌入式分析引擎的推式执行流水线、向量块与优化器模块组织
+- [DuckDB Internals Overview](https://duckdb.org/docs/internals/overview)——对照现代嵌入式分析引擎的推式执行流水线、向量块与优化器模块组织
 
-[^db-architecture]: [Hellerstein, Stonebraker and Hamilton, Architecture of a Database System (FnTDB 2007)](https://dsf.berkeley.edu/papers/fntdb07-architecture.pdf)——梳理查询解析、重写、优化器与执行器的架构分工。
+[^db-architecture]: [Hellerstein, Stonebraker and Hamilton, Architecture of a Database System (FnTDB 2007)](https://web.stanford.edu/class/cs345d-01/rl/db-arch.pdf)——梳理查询解析、重写、优化器与执行器的架构分工。
 [^execution-models]: [CMU 15-445, Query Execution I (Fall 2025)](https://15445.courses.cs.cmu.edu/fall2025/notes/13-queryexecution1.pdf)——对比 Volcano 迭代器、物化模型、向量化批处理及流水线断点的缓存与调用差异。
 [^volcano]: Goetz Graefe, [Volcano (IEEE TKDE 1994)](https://doi.org/10.1109/69.273032)——形式化定义 `Open/Next/Close` 迭代器模型。
 [^executor]: [PostgreSQL 18, Executor](https://www.postgresql.org/docs/18/executor.html)——描述基于按需拉取（demand-pull）的递归计划节点取行、条件过滤与投影求值流程。
 [^vectorized]: Peter Boncz et al., [MonetDB/X100 (CIDR 2005)](https://www.cidrdb.org/cidr2005/papers/P19.pdf)——阐述缓存驻留列式向量批次及紧循环利于编译器向量化与 SIMD 吞吐的机理。
-[^duckdb-push]: Mark Raasveldt, [Push-Based Execution in DuckDB](https://duckdb.org/library/talks/push_based_execution.html)——说明 DuckDB 从拉取转入推式微批任务块（morsel-driven）执行模型并保持 2,048 行向量的演进原因。
-[^clickhouse-block]: [ClickHouse, `max_block_size`](https://clickhouse.com/docs/en/operations/settings/settings#max_block_size)——定义 ClickHouse 按列块处理且默认每块至多 65,409 行的参数语义。
-[^velox]: Pedro Pedreira et al., [Velox: Meta's Unified Execution Engine (PVLDB 2022)](https://doi.org/10.14778/3554821.3554829)——介绍 Meta 基于 C++ 的统一向量化执行引擎库。
-[^datafusion]: Andrew Lamb et al., [Apache Arrow DataFusion (SIGMOD 2024)](https://doi.org/10.1145/3626246.3653368)——介绍基于 Rust 与 Apache Arrow 内存布局的可扩展向量化查询引擎。
+[^duckdb-push]: Mark Raasveldt, [Push-Based Execution in DuckDB](https://duckdb.org/library/push-based-execution-in-duckdb/) 解释 DuckDB 向量化执行从拉取转为推送的原因与取舍。
 [^vdbe]: [SQLite, The Bytecode Engine](https://sqlite.org/opcode.html)——解释 VDBE 字节码编译与 `ResultRow` 交权恢复执行的机制。
 [^codegen]: Thomas Neumann, [Efficiently Compiling Efficient Query Plans (VLDB 2011)](https://www.vldb.org/pvldb/vol4/p539-neumann.pdf)——提出跨算子融进寄存器循环的数据中心推式 JIT 编译（另见 [PostgreSQL JIT](https://www.postgresql.org/docs/18/jit.html)，其仅在节点内编译表达式求值、元组拆包与函数内联）。
 [^sqlite-eqp]: [SQLite, EXPLAIN QUERY PLAN](https://sqlite.org/eqp.html)——定义 `SCAN` 与 `SEARCH` 计划输出规则。
@@ -511,14 +353,14 @@ ROLLBACK;
 [^pg-query]: [PostgreSQL 18, The Path of a Query](https://www.postgresql.org/docs/18/query-path.html)——说明解析、重写、规划与执行的职责边界。
 [^pg-subquery]: [PostgreSQL 18, Subquery Expressions](https://www.postgresql.org/docs/18/functions-subquery.html)——界定 `EXISTS` / `NOT EXISTS` 与 `IN` / `NOT IN` 在右端含 `NULL` 时的三值求值行为。
 [^system-r]: Patricia G. Selinger et al., [Access Path Selection (SIGMOD 1979)](https://doi.org/10.1145/582095.582099)——奠定左深树动态规划与保留感兴趣序的优化器框架。
-[^cascades]: Goetz Graefe, [The Cascades Framework for Query Optimization (IEEE Data Eng. Bull. 1995)](https://15721.courses.cs.cmu.edu/spring2020/papers/20-optimizer1/graefe-ieee1995.pdf)——提出基于 Memo 等价类与分支定界剪枝的自顶向下可扩展优化器框架。
+[^cascades]: Goetz Graefe, [The Cascades Framework for Query Optimization (IEEE Data Eng. Bull. 1995)](https://15721.courses.cs.cmu.edu/spring2020/papers/19-optimizer1/graefe-ieee1995.pdf)——提出基于 Memo 等价类与分支定界剪枝的自顶向下可扩展优化器框架。
 [^planner]: [PostgreSQL 18, Planner/Optimizer](https://www.postgresql.org/docs/18/planner-optimizer.html) 与 [GEQO](https://www.postgresql.org/docs/18/geqo.html)——说明搜索丛生连接树、`geqo_threshold = 12` 遗传回退与 `correlation` 权重效应。
 [^pg-cost]: [PostgreSQL 18, Planner Cost Constants](https://www.postgresql.org/docs/18/runtime-config-query.html#RUNTIME-CONFIG-QUERY-CONSTANTS)——列出 `seq_page_cost`、`random_page_cost` 与 CPU 权重默认值。
 [^mackert-lohman]: Lothar F. Mackert and Guy M. Lohman, [Index Scans Using a Finite LRU Buffer (ACM TODS 1989)](https://doi.org/10.1145/68012.68016)——推导有限 LRU 缓冲下的索引扫描堆页读取近似模型，PostgreSQL `index_pages_fetched` 据此结合 `effective_cache_size` 折算命中率。
 [^statistics]: [PostgreSQL 18, Statistics Used by the Planner](https://www.postgresql.org/docs/18/planner-stats.html)——解释 MCV、等深直方图、`n_distinct` 与多列扩展统计。
 [^row-estimates]: [PostgreSQL 18, Row Estimation Examples](https://www.postgresql.org/docs/18/row-estimation-examples.html)——以示例展示独立性假设对复合谓词选择率的乘积扭曲。
 [^error-prop]: Yannis E. Ioannidis, Stavros Christodoulakis, [Error Propagation in Join Results (SIGMOD 1991)](https://doi.org/10.1145/115790.115835)——分析基数误差在多表连接链上的指数级放大效应。
-[^create-statistics]: [PostgreSQL 18, CREATE STATISTICS](https://www.postgresql.org/docs/18/sql-createstatistics.html)——定义联合 MCV/依赖/去重统计的创建方式、临时表 `pg_temp.` 模式要求及不跨表作用域限制。
+[^create-statistics]: [PostgreSQL 18, CREATE STATISTICS](https://www.postgresql.org/docs/18/sql-createstatistics.html) 说明统计对象的命名和模式、支持的统计类型，以及对连接选择率估计的限制。
 [^pg-prepare]: [PostgreSQL 18, PREPARE](https://www.postgresql.org/docs/18/sql-prepare.html)——定义预处理语句前 5 次定制计划与第 6 次起比较通用计划的缓存启发式，以及 `plan_cache_mode` 覆写开关。
 [^explain]: [PostgreSQL 18, Using EXPLAIN](https://www.postgresql.org/docs/18/using-explain.html)——说明父节点累计代价、`actual rows * loops` 读法、`LIMIT` 早停与排序/哈希溢写指标。
 [^explain-command]: [PostgreSQL 18, EXPLAIN](https://www.postgresql.org/docs/18/sql-explain.html)——定义 `ANALYZE`、`BUFFERS`、`TIMING OFF` 与各层缓冲区计数口径。

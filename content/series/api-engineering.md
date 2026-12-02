@@ -18,27 +18,27 @@ order:
       - post/api-engineering/reliability-idempotency-rate-limiting
 ---
 
-下单请求超时后，客户端能原样重发吗？先看[资源与状态语义](/posts/api-engineering/boundaries-design-principles/)中服务端何时承诺操作完成，再读[超时与幂等重试](/posts/api-engineering/reliability-idempotency-rate-limiting/)中服务如何识别上一次写入。各篇用同一套订单接口，公开编号用 `ord_1001` 这样的字符串，金额用 `total_cents` 记录整数分。
+收银台发出下单请求，等了两秒就超时了。订单服务可能还没收到请求，也可能正在处理，甚至已经提交了订单。如果丢失的只是成功响应，客户端手里连订单号都没有，怎样找回已经创建的那一单？
 
-```mermaid mobile-direction="TB" title="API 工程系列的知识依赖" description="箭头从先介绍的机制指向会使用它的篇章。第二篇的条件写是版本演进和写入重试的基础。第三篇的游标绑定要和第四篇的每次访问授权一起使用。第五篇的截止时间也用于第七篇的超时预算。"
-flowchart LR
-  resources["① 资源与状态"] --> contracts["② 契约与条件写"]
-  resources --> pagination["③ 分页与批处理"]
-  pagination --> auth["④ 身份与权限"]
-  auth --> rpc["⑤ gRPC 契约"]
-  contracts --> versioning["⑥ 兼容与下线"]
-  rpc --> versioning
-  contracts --> retry["⑦ 重试与限流"]
-  rpc --> retry
-  class resources,contracts,pagination resource
-  class auth,rpc state
-  class versioning,retry result
-```
+收银台在第一次发送前选定幂等键。服务端若把订单和这个键的处理结果一起提交，下次就能按调用方和键找回原来的订单号。从下单到修改备注，客户端会用到三个标识。
 
-列表翻页时遇到重复或漏项，可从[游标分页](/posts/api-engineering/pagination-filtering-batch-queries/)追踪排序与边界，再查[数据库执行计划](/posts/database-internals/query-processing-execution/)实际读了多少数据。需要判断旧客户端能否读取新响应时，用[收银台回归实验](/posts/api-engineering/versioning-backward-compatibility/#多版本客户端回归实验)核对最终金额。续页也要[重查订单权限](/posts/api-engineering/authentication-authorization-sessions/#对象级访问控制)，流式调用则要等[最终状态](/posts/api-engineering/rpc-grpc-protobuf-http2-contracts/#调用生命周期流与截止时间)才能确认成功。
+| 标识 | 什么时候取得 | 下一次请求怎样用 |
+| --- | --- | --- |
+| 幂等键 | 收银台准备下单时 | 结果未知且仍在保留期内，用同一键重试同一次下单。 |
+| 订单号 | 服务端创建订单后 | 客服用它查询订单，服务端按当前权限决定是否返回。 |
+| 备注的强 `ETag` | 客服读取备注时 | 保存时用 `If-Match` 带回读到的标签，防止覆盖别人的修改。 |
+
+[第七篇的事务时序图](/posts/api-engineering/reliability-idempotency-rate-limiting/#一次提交还是先登记在途请求)画出了回执丢失发生在哪一步。如果订单还要调用外部支付服务，本地事务只能说明订单库已经提交，扣款结果需要单独确认。
+
+## 按问题选读
+
+- 两名客服先后保存备注，为什么第二次会失败？先读[资源建模与 HTTP 状态](/posts/api-engineering/boundaries-design-principles/)，再看[条件写](/posts/api-engineering/contracts-schema-openapi/#条件写把版本号带到原子更新点)如何在数据库更新时核对版本。两份请求都可以符合 Schema。
+- 翻到下一页时，列表和权限都变了怎么办？[键集分页](/posts/api-engineering/pagination-filtering-batch-queries/)解释下一页从哪条记录继续，[对象级访问控制](/posts/api-engineering/authentication-authorization-sessions/#对象级访问控制)解释这一刻调用方还能看哪些订单。
+- 流里已经收到一条订单，整次调用成功了吗？[gRPC 调用生命周期](/posts/api-engineering/rpc-grpc-protobuf-http2-contracts/)区分单条消息和最终状态。[超时与幂等重试](/posts/api-engineering/reliability-idempotency-rate-limiting/)继续讨论客户端停止等待后，怎样处理结果未知的写入。
+- 旧客户端能解码新响应，为什么小票金额仍然有错？用[多版本客户端回归实验](/posts/api-engineering/versioning-backward-compatibility/#多版本客户端回归实验)核对旧收银台实际读到的单位和金额。
 
 ## 本地实验
 
-第一篇用 Go 1.22 或更新版本的 `net/http` 和 `httptest`。第二篇用 Node.js 的 `node:assert/strict` 验证条件写。其余各篇的基础实验使用 Python 3.9 或更新版本的标准库。第五篇还有一个可选的 [gRPC 回环实验](/posts/api-engineering/rpc-grpc-protobuf-http2-contracts/#实验二本地-grpc-一元流式not_found-与截止时间取消)，需要安装 `grpcio` 和 `grpcio-tools`，版本都固定为 1.76.0。
+要观察数据库里的行为，可以从第二、三篇开始。第二篇用 Python 标准库调用 SQLite，检查条件更新实际命中几行。第三篇直接执行 SQL，在两次翻页之间插入或移动一张订单，对照返回的编号。两篇都可以在空数据库中运行。
 
-想沿调用继续追踪底层传输或写入的并发顺序，可以读[一次 HTTPS 访问](/posts/networking/http-evolution-tls-handshake-https/)和[并发正确性](/posts/concurrency/deadlock-livelock-correctness/)。
+第一篇的 Go 示例观察补丁失败后读到的备注。第四、六、七篇的 Python 示例分别检查撤权后的读取、旧收银台打印的金额，以及重试后生成的订单数。第五篇另有可选的 [gRPC 回环实验](/posts/api-engineering/rpc-grpc-protobuf-http2-contracts/#实验二本地-grpc-一元流式not_found-与截止时间取消)，需要安装文中指定版本的运行库和代码生成工具。

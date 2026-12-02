@@ -1,10 +1,22 @@
+import { scene as apiConditionalWrite } from "./api-conditional-write.ts";
+import { scene as apiGrpcStreamStatus } from "./api-grpc-stream-status.ts";
+import { scene as apiIdempotentRetry } from "./api-idempotent-retry.ts";
+import { scene as apiPaginationBoundary } from "./api-pagination-boundary.ts";
+import { scene as ariesClrRestart } from "./aries-clr-restart.ts";
 import { scene as binarySearchCut } from "./binary-search-cut.ts";
+import { scene as blinkRightLink } from "./blink-right-link.ts";
+import { scene as cacheCoordinatedOmission } from "./cache-coordinated-omission.ts";
+import { scene as cacheSlotMigration } from "./cache-slot-migration.ts";
+import { scene as cacheStaleRefill } from "./cache-stale-refill.ts";
+import { scene as cacheTierInterference } from "./cache-tier-interference.ts";
 import { scene as containerShortWall } from "./container-short-wall.ts";
 import { scene as cumulativeAckGap } from "./cumulative-ack-gap.ts";
 import { scene as dualHeapMedian } from "./dual-heap-median.ts";
 import { scene as duplicateIndexCycle } from "./duplicate-index-cycle.ts";
+import { scene as heapSlotCompaction } from "./heap-slot-compaction.ts";
 import { scene as monotonicStackWindow } from "./monotonic-stack-window.ts";
 import { scene as multiSourceBfs } from "./multi-source-bfs.ts";
+import { scene as mvccOrderSnapshot } from "./mvcc-order-snapshot.ts";
 import { scene as packetJourney } from "./packet-journey.ts";
 import { scene as recursionStack } from "./recursion-stack.ts";
 import { scene as saddleSearch } from "./saddle-search.ts";
@@ -18,13 +30,25 @@ import { scene as windowDominance } from "./window-dominance.ts";
 import { scene as workerPool } from "./worker-pool.ts";
 
 const scenes = {
+	"api-conditional-write": apiConditionalWrite,
+	"api-grpc-stream-status": apiGrpcStreamStatus,
+	"api-idempotent-retry": apiIdempotentRetry,
+	"api-pagination-boundary": apiPaginationBoundary,
+	"aries-clr-restart": ariesClrRestart,
 	"binary-search-cut": binarySearchCut,
+	"blink-right-link": blinkRightLink,
+	"cache-coordinated-omission": cacheCoordinatedOmission,
+	"cache-slot-migration": cacheSlotMigration,
+	"cache-stale-refill": cacheStaleRefill,
+	"cache-tier-interference": cacheTierInterference,
 	"container-short-wall": containerShortWall,
 	"cumulative-ack-gap": cumulativeAckGap,
 	"dual-heap-median": dualHeapMedian,
 	"duplicate-index-cycle": duplicateIndexCycle,
+	"heap-slot-compaction": heapSlotCompaction,
 	"monotonic-stack-window": monotonicStackWindow,
 	"multi-source-bfs": multiSourceBfs,
+	"mvcc-order-snapshot": mvccOrderSnapshot,
 	"packet-journey": packetJourney,
 	"recursion-stack": recursionStack,
 	"saddle-search": saddleSearch,

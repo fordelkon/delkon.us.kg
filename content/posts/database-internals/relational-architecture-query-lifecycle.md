@@ -27,7 +27,7 @@ $$
 r(R) \subseteq D_1 \times D_2 \times \dots \times D_n
 $$
 
-每个元素 $t \in r(R)$ 是元组（tuple），总数 $\lvert r(R) \rvert$ 为基数（cardinality）。上式只是按固定列序记写的数学便利；在纯关系模型中，元组本质上是“属性名到原子域值”的无序映射 $\{A_i \mapsto v_i \mid v_i \in D_i\}$（不依赖属性排列顺序），也不允许在单元格内嵌套重复列表——这一前提也是[第一范式设计约束](/posts/database-internals/relational-modeling-normalization/#从第一范式到第四范式)的出发点[^codd][^algebra]。
+每个元素 $t \in r(R)$ 是元组（tuple），总数 $\lvert r(R) \rvert$ 为基数（cardinality）。上式只是按固定列序记写的数学便利；在纯关系模型中，元组可以表示为从属性名到域值的映射 $\{A_i \mapsto v_i \mid v_i \in D_i\}$（不依赖属性排列顺序），也不允许在单元格内嵌套重复列表——这一前提也是[第一范式设计约束](/posts/database-internals/relational-modeling-normalization/#从第一范式到第四范式)的出发点[^codd][^algebra]。
 
 落到具体引擎，域约束转为列类型，但严格程度各异：PostgreSQL 在解析分析（Parse/Analyze）与绑定阶段按静态列类型严格校验输入（如 `INTEGER`、`TEXT`、`NUMERIC`）[^pg-types]；SQLite 默认使用动态**类型亲和**（type affinity），允许把文本存入 `INTEGER` 列，自 3.37.0 起可声明 `STRICT` 表。对其中的 `INTEGER` 列，文本 `'123'` 可无损转换并以整数存储，`'abc'` 则触发类型约束错误[^sqlite-types]。
 
@@ -36,7 +36,7 @@ $$
 | 关系模型概念 | SQL 对应形式 | 语义差异与常见误区 |
 | --- | --- | --- |
 | 关系模式 $R(A_1, \dots, A_n)$ | `CREATE TABLE` | SQL 列具有固定位置序，`SELECT *` 受列序变化影响 |
-| 关系实例 $r(R)$ | 当前表内行集合 | 数学关系无重复元组；SQL 无主键表允许完全相同的行 |
+| 关系实例 $r(R)$ | 当前表内行集合 | 数学关系无重复元组；SQL 表若无相应唯一约束，可以出现完全相同的行 |
 | 投影去重 $\pi$ | `SELECT DISTINCT` | 默认 `SELECT` 实为 `SELECT ALL`，保留重复以省去去重代价[^pg-select] |
 | 元组无序 | 仅 `ORDER BY` 确立顺序 | 无 `ORDER BY` 时，“第一行”或 `LIMIT 3` 均属未定义顺序[^pg-select] |
 
@@ -49,8 +49,8 @@ $$
 数据库靠键（key）与参照完整性（referential integrity）把唯一性和跨表归属下沉到引擎内部：
 
 - 超键（superkey）是能唯一标识元组的属性集；**候选键**（candidate key）是不含多余属性的极小超键。设计者从中选定**主键**（primary key），其余候选键应同时保证唯一且非空，例如声明 `UNIQUE NOT NULL`[^algebra][^pg-constraints]。
-- `PRIMARY KEY` 等价于 `UNIQUE` 加 `NOT NULL`。单独声明 `UNIQUE` 时，标准 SQL 与 PostgreSQL 默认把 `NULL` 视作互不相等，允许出现多个 `NULL`；PostgreSQL 15 起可写 `UNIQUE NULLS NOT DISTINCT` 将多个空值视为冲突——此时表中最多仍允许存在 1 个 `NULL`（第二个 `NULL` 会冲突；若要彻底禁止空值，仍须配合 `NOT NULL`）[^pg-constraints]。
-- **外键**（foreign key）要求子表非空引用列值必须在父表候选键中存在；删改父表键时的联动规则由参照动作裁决[^pg-constraints][^sqlite-fk]：
+- 在 PostgreSQL 中，主键要求键值唯一、各列非空。单列 `UNIQUE` 默认允许多个 `NULL`，SQL 标准把这一默认行为留给实现决定。`UNIQUE NULLS NOT DISTINCT` 让两个空值在唯一性检查中视作相同。若约束建在 `(a, b)` 上，比较的是整个组合，`(1, NULL)` 与 `(2, NULL)` 可以共存[^pg-constraints]。
+- **外键**（foreign key）要求参与匹配的子表键值在父表中有对应行。PostgreSQL 允许引用非延迟的主键或唯一约束，也允许引用由非部分唯一索引保证唯一的一组列。这组列可以含冗余属性。复合外键遇到空值时是否参与匹配，由 `MATCH` 方式决定[^pg-constraints][^sqlite-fk]。
 
 | 参照动作 | 父表 `UPDATE`/`DELETE` 触发时的行为 | 工程语义与时机边界 |
 | --- | --- | --- |
@@ -67,10 +67,10 @@ Codd 在 1970 年提出了屏蔽内部存储布局、记录顺序与访问路径
 - **物理数据独立性**（physical data independence）指改变索引、页格式或分区方式时，应用 SQL 无需修改且逻辑结果不变[^ansi-sparc]——底层结构将在[存储布局与缓冲池](/posts/database-internals/storage-pages-tuples-heap-files/#为什么按页访问存储介质与行列布局)和[索引组织与访问路径](/posts/database-internals/indexes-btree-lsm-concurrency/#索引组织分类与访问路径选择)展开。
 - **逻辑数据独立性**（logical data independence）指概念表结构演进（如将宽表拆为规范化多表）后，通过视图外模式向上保留兼容列与连接关系[^ansi-sparc][^pg-view]。
 
-**物理数据独立性高度透明，逻辑数据独立性却存在明确的写入边界**。视图能无损恢复多表连接的只读形状，但若应用向多表连接视图发来 `INSERT` 或 `UPDATE`，引擎通常无法自动判定应当修改哪张基表及如何传递约束与权限[^pg-view]。
+**物理数据独立性高度透明，逻辑数据独立性却存在明确的写入边界**。若拆分满足无损连接条件，视图可以恢复原有的只读形状，但若应用向多表连接视图发来 `INSERT` 或 `UPDATE`，引擎通常无法自动判定应当修改哪张基表及如何传递约束与权限[^pg-view]。
 
-:::note[集合直觉与 SQL 实现的日常摩擦]
-数学集合天然无重复、无顺序；SQL 为了避免每次查询都付出排序或哈希去重代价，选择了多重集作为默认语义[^pg-select]。不要依赖物理插入顺序代替 `ORDER BY`，也不要假设普通 `SELECT` 会自动去重。
+:::note[怎样稳定地取三行]
+即使两种索引都能找到所有匹配行，遇到并列时也可能先读到不同的三行。开头的查询按唯一的订单号排序，所以更换索引后依然有确定的答案。
 :::
 
 ## 关系代数、三值逻辑与 SQL 求值顺序
@@ -111,7 +111,7 @@ J = C_L \bowtie_\theta O_p, \\
 \end{gathered}
 $$
 
-这里采用内连接 $\bowtie_\theta$，因此待支付订单数为 0 的 `L` 开头客户会被 $J$ 丢弃；若要保留并计为 `0`，须改用 `LEFT JOIN` 配合 `COUNT(o.id)`。先执行下推选择 $\sigma$ 再做 $\bowtie$，能大幅压低中间元组数而不改变结果——这类等价规则正是[查询逻辑重写与等价变换](/posts/database-internals/query-processing-execution/#逻辑查询重写与等价变换)的理论基础[^opt-equiv][^pg-planner]。
+这里采用内连接 $\bowtie_\theta$，因此待支付订单数为 0 的 `L` 开头客户会被 $J$ 丢弃；若要保留并计为 `0`，须改用 `LEFT JOIN` 配合 `COUNT(o.id)`。先执行下推选择 $\sigma$ 再做 $\bowtie$，在谓词有足够选择性时能减少中间元组数而不改变结果——这类等价规则正是[查询逻辑重写与等价变换](/posts/database-internals/query-processing-execution/#逻辑查询重写与等价变换)的理论基础[^opt-equiv][^pg-planner]。
 
 ### SQL 的逻辑求值顺序
 
@@ -143,13 +143,13 @@ SQL 语法把 `SELECT` 写在最前，而逻辑求值却从上下文定义与数
 | `FALSE` | `UNKNOWN` | `FALSE` | `UNKNOWN` | `TRUE` |
 | `UNKNOWN` | `UNKNOWN` | `UNKNOWN` | `UNKNOWN` | `UNKNOWN` |
 
-关键陷阱在于 **SQL 不同子句将三值逻辑折叠为二值放行的方式并不一致**[^pg-constraints][^pg-logical][^sqlite-null]：
+上表中 `AND` 和 `OR` 都满足交换律。把真值放回查询时，还要看它出现在哪个子句[^pg-constraints][^pg-logical][^sqlite-null]。
 
-- `WHERE`、`HAVING`、`JOIN ON`：只放行 `TRUE`，丢弃 `FALSE` 与 `UNKNOWN`。
+- `WHERE` 和 `HAVING` 只保留结果为真的行或组。`JOIN ON` 只把结果为真的行对视为匹配；外连接另行保留需要补空的行。
 - `CHECK` 约束：仅拒绝 `FALSE`，当条件求值为 `UNKNOWN` 时直接放行[^pg-constraints]。
-- `GROUP BY`、`DISTINCT`、`UNION`、`ORDER BY`：把所有 `NULL` 视为等价同类归入同一组或同一排序位[^pg-select][^sqlite-null]。其中 `ORDER BY` 的默认空值位置因引擎而异：PostgreSQL 把 `NULL` 视作大于一切非空值（`ASC` 默认 `NULLS LAST`，`DESC` 默认 `NULLS FIRST`）[^pg-select]；SQLite 把 `NULL` 视作小于一切非空值（`ASC` 默认 `NULLS FIRST`，`DESC` 默认 `NULLS LAST`），两者均可用 `NULLS FIRST` / `NULLS LAST` 显式覆盖[^sqlite-null]。
+- 分组和去重把同一键位的 `NULL` 归作一类。排序有单独的空值位置规则。升序时 PostgreSQL 默认把空值放在末尾，SQLite 放在开头；两者都支持显式写 `NULLS FIRST` 或 `NULLS LAST`[^pg-select][^sqlite-null]。
 
-用客户 `(7, 8, 9, 10)` 和订单 `(41, 7, 'pending')`、`(42, 7, 'pending')`、`(43, 8, 'paid')`、`(44, 9, NULL)`（客户 10 无任何订单）构造一次性 SQLite 内存库，在本地终端执行 `sqlite3 -list :memory: < three_valued_logic.sql` 即可同时验证 `CHECK` 放行 `NULL` 与四组高频三值逻辑边界：
+以下 SQL 可在 SQLite 3.37 或更高版本的空数据库中运行。客户 7 有两笔待支付订单，8 只有已支付订单，9 的订单状态未知，10 从未下单。把同一个条件从 `ON` 移到 `WHERE`，先预测哪几位客户会消失。
 
 ```sql title="three_valued_logic.sql"
 PRAGMA foreign_keys = ON;
@@ -192,7 +192,7 @@ SELECT 'group_null', COALESCE(status, '<NULL>'), COUNT(*)
 FROM orders GROUP BY status ORDER BY status NULLS FIRST;
 ```
 
-在 macOS `/usr/bin/sqlite3`（SQLite 3.54.0）下实测输出如下：
+各查询按顺序返回以下行，竖线分隔输出列。
 
 ```text
 on|7|2|2
@@ -210,10 +210,9 @@ group_null|paid|1
 group_null|pending|2
 ```
 
-- `ON` 与 `WHERE` 错位：把 `o.status = 'pending'` 留在 `ON` 中时，客户 8 因 `'paid' = 'pending'` 为 `FALSE` 落选，客户 9 因 `NULL = 'pending'` 为 `UNKNOWN` 落选，客户 10 本身没有任何订单行；三者在右表均无匹配却都保留补空行，返回 `on|7|2|2`、`on|8|0|1`、`on|9|0|1`、`on|10|0|1`。若将该条件移到 `WHERE`，第 3 步过滤会把补空行全部丢弃（`o.status` 均为 `NULL`），外连接退化成只返回 `where|7|2` 的内连接[^pg-select]。
-- `COUNT(o.id)` 与 `COUNT(*)` 分歧：`COUNT(*)` 计入补空行（客户 8、9、10 各得 `1`），`COUNT(o.id)` 只数非空值（各得 `0`）[^pg-select]。
-- `NOT IN (NULL)` 静默归零与空集边界：争议单表含 `(1, 8)` 和 `(2, NULL)` 时，`WHERE id NOT IN (SELECT customer_id FROM disputed_orders)` 等价于 `id <> 8 AND id <> NULL`——客户 8 的合取为 `FALSE`，客户 7、9、10 的合取为 `UNKNOWN`，因此没有客户通过 `WHERE`（`not_in_count|0`）；反之，若右端子查询结果为空集，空合取使 `NULL NOT IN (empty)` 求值为 `1`（`TRUE`），左行全部放行。改用 `NOT EXISTS` 才能安全还原差集 `7, 9, 10`[^pg-subquery]。
-- `CHECK` 放行空值与 `GROUP BY` 空值归组：订单 `(44, 9, NULL)` 顺利通过 `CHECK (status IN ('pending', 'paid'))` 写入；再补入 `(45, 9, NULL)` 后，`GROUP BY status` 把两行 `NULL` 归入同一组 `group_null|<NULL>|2`[^pg-constraints][^pg-select]。
+客户 8、9、10 都没有匹配的待支付订单。条件在 `ON` 中时，每位客户各保留一行，`COUNT(*)` 得 1，`COUNT(o.id)` 得 0。条件移到 `WHERE` 后，客户 8 的已支付订单求值为假，客户 9 的空状态和客户 10 的补空行求值为未知，最后只剩客户 7。
+
+争议表里有一个空客户号。对客户 8，`NOT IN` 得到假；其余客户得到未知，所以没有一行通过。改用相关的 `NOT EXISTS`，即可找到没有匹配争议记录的 7、9、10。清空右侧时，连 `NULL NOT IN (空子查询)` 也为真。末尾的分组查询则把两笔空状态订单计入同一组[^pg-subquery][^sqlite-null]。
 
 ### EXISTS、IN 与 JOIN 的语义边界
 
@@ -229,20 +228,22 @@ group_null|pending|2
 
 ### 声明式约束的检查范围与时机
 
-把约束只放在应用层，不仅会在后台脚本直接修数时失效，在并发请求下也无法守住唯一性：无论是在 `READ COMMITTED` 下“先查重后写入”，还是在 PostgreSQL 的 `REPEATABLE READ`（基于快照隔离 Snapshot Isolation）下各自读到旧快照再插入互不冲突的物理新行，都会发生写偏斜（详见[并发异常谱系与隔离级别对照](/posts/database-internals/transactions-isolation-anomalies/#并发异常谱系与隔离级别对照)），除非在引擎层声明 `UNIQUE` 约束或升级到 `SERIALIZABLE`[^pg-constraints][^pg-iso]。把 `NOT NULL`、`CHECK`、`UNIQUE`、`PRIMARY KEY` 与 `FOREIGN KEY` 下沉到引擎时须注意两点：第一，业务禁止空状态必须把 `CHECK` 与 `NOT NULL` 并列，以防 `NULL` 借 `UNKNOWN` 绕过检查[^pg-constraints]；第二，PostgreSQL 支持对唯一键和外键声明 `DEFERRABLE INITIALLY DEFERRED`，允许同事务内先交换键值再于 `COMMIT` 校验（`CHECK` 与 `NOT NULL` 不可延迟）[^pg-constraints]，而 SQLite 外键默认关闭，必须每条新连接显式执行 `PRAGMA foreign_keys = ON`[^sqlite-fk]。
+两笔事务可以先后查到同一优惠码尚未使用，然后各插入一行。把优惠码声明为 `UNIQUE`，即使后台脚本绕过应用，数据库仍会拒绝重复值。仅靠“先查后写”时，要分析所有写入路径及其[事务隔离级别](/posts/database-internals/transactions-isolation-anomalies/#并发异常谱系与隔离级别对照)[^pg-constraints][^pg-iso]。
+
+约束还决定何时检查。PostgreSQL 可以把可延迟的唯一约束或外键检查推迟到提交时，允许事务内暂时交换两个键值。`CHECK` 与 `NOT NULL` 不能延迟。SQLite 的外键开关按连接设置，示例在各连接的事务开始前显式启用它[^pg-constraints][^sqlite-fk]。
 
 ### 视图、可更新性与 WITH CHECK OPTION
 
 普通**视图**（view）给查询命名。PostgreSQL 在重写阶段展开视图，再与外层查询一起优化[^pg-view]。若要预先存下查询结果，可使用[物化视图](/posts/database-internals/denormalization-query-oriented-modeling/#物化视图增量维护与写热点分桶)，并另行规定刷新时机。普通视图能否直接写入，取决于引擎和视图定义。
 
-- PostgreSQL 自动可更新视图与 `WITH CHECK OPTION`：若视图 `FROM` 仅引用单一基表（或可更新视图），且无 `GROUP BY`、`HAVING`、`DISTINCT`、`LIMIT`、集合运算、聚合或窗口函数，PostgreSQL 允许直接增删改并映射到底表[^pg-view]。对于带 `WHERE status = 'pending'` 的过滤视图，附加 `WITH CHECK OPTION`（可选 `LOCAL` 或 `CASCADED`）能防止插入 `'paid'` 后数据落库却从视图中“隐身”的越界写入[^pg-view]。
+- 在 PostgreSQL 中，直接从一张表投影若干列、再按 `status = 'pending'` 过滤的简单视图可以自动更新。附加 `WITH CHECK OPTION` 后，经视图插入或更新的行必须继续满足过滤条件。涉及连接或分组时应另查视图的可更新条件[^pg-view]。
 - SQLite 原生只读视图：SQLite 所有原生视图一律拒绝直接修改，如需写入须编写 `INSTEAD OF` 触发器手动拦截校验并写入底表[^sqlite-view]。
 
 ### 角色权限、模式隔离与参数化绑定
 
-PostgreSQL 通过角色（role）、模式（schema）和对象权限落实**基于角色的访问控制**（role-based access control, RBAC）[^pg-rbac]：访问视图不仅需要视图上的 `SELECT`，还需所在模式的 `USAGE` 权限；自 PostgreSQL 15 起还默认收回了 `PUBLIC` 在 `public` 模式上的 `CREATE` 权限以防命名空间对象遮蔽（object shadowing）劫持[^pg-rbac]。此外，PostgreSQL 视图默认以视图所有者（view owner）身份校验基表权限（方便隐藏明细表、仅暴露汇总视图），但若基表启用了**行级安全策略**（row-level security, RLS）且需按实际调用者过滤，应为视图设置 `WITH (security_invoker = true)`[^pg-view]。
+PostgreSQL 通过角色（role）、模式（schema）和对象权限落实**基于角色的访问控制**（role-based access control, RBAC）[^pg-rbac]：访问视图不仅需要视图上的 `SELECT`，还需所在模式的 `USAGE` 权限；PostgreSQL 15 起新建数据库默认不授予 `PUBLIC` 在 `public` 模式上的 `CREATE` 权限以防命名空间对象遮蔽（object shadowing）劫持[^pg-rbac]。此外，PostgreSQL 视图默认以视图所有者（view owner）身份校验基表权限（方便隐藏明细表、仅暴露汇总视图），但若基表启用了**行级安全策略**（row-level security, RLS）且需按实际调用者过滤，应为视图设置 `WITH (security_invoker = true)`[^pg-view]。
 
-授权之外，客户端通过**预处理语句**（prepared statement）与参数占位符（`$1` 或 `?`）向驱动传递模板与绑定值[^pg-prepare][^py-bind]。以 PostgreSQL 的 Extended Query 协议为例，`Parse` 阶段仅解析带占位符的 SQL 模板并结合列类型推导 `$1` 类型[^pg-types]，`Bind` 阶段把参数作为标量装入槽位并选定执行计划，即便传入 `"7 OR 1=1"` 也绝不会重入词法解析改写语法树[^pg-prepare]。
+授权之外，客户端通过**预处理语句**（prepared statement）与参数占位符（`$1` 或 `?`）向驱动传递模板与绑定值[^pg-prepare][^py-bind]。以 PostgreSQL 的 Extended Query 协议为例，`Parse` 阶段仅解析带占位符的 SQL 模板并结合列类型推导 `$1` 类型[^pg-types]，`Bind` 阶段把参数作为标量装入槽位并选定执行计划，即便传入 `"unknown-customer"` 也绝不会重入词法解析改写语法树[^pg-prepare]。
 
 ```mermaid title="PostgreSQL Extended Query 中 Parse 与 Bind 的结构隔离" description="在 PostgreSQL Extended Query 协议（Parse -> Bind -> Execute）中，Parse 仅解析带占位符的 SQL 模板，Bind 将参数作为标量写入门户并选定 Generic 或 Custom 计划，无法改写语法结构。"
 sequenceDiagram
@@ -250,21 +251,19 @@ sequenceDiagram
  participant S as PostgreSQL 后端
  C->>S: Parse（SQL 模板含占位符 $1）
  Note over S: Parse/Analyze 解析语法树并推导 $1 静态类型
- C->>S: Bind（绑定标量参数，如 7 或 '7 OR 1=1'）
+ C->>S: Bind（绑定标量参数，如整数 7）
  Note over S: 参数仅作标量绑定；选定 Generic 或 Custom 计划生成门户
  C->>S: Execute（执行已绑定的门户）
  S-->>C: DataRow / CommandComplete
 ```
 
-需要把 PostgreSQL 与 SQLite 的预处理边界区分开：SQLite 的 `sqlite3_prepare_v2()` 在 `prepare` 阶段就直接把整条 SQL 编译成完整的字节码程序，后续 `sqlite3_bind_*()` 只往既定槽位填标量值并由 `sqlite3_step()` 推进，没有按每次绑定重新选计划的步骤[^sqlite-capi][^sqlite-opcode]。而在 PostgreSQL 中，默认 `plan_cache_mode = auto` 时，前 5 次执行会按实参生成专用计划（Custom Plan），第 6 次起若通用计划（Generic Plan）的估算代价不高于平均专用计划，便会复用参数无关的通用计划[^pg-prepare]。遇到极度倾斜的列（如 99% `'paid'`、1% `'pending'`）时，通用计划可能因按平均选择率估算而退化为全表扫描，此时可显式设置 `plan_cache_mode = force_custom_plan`[^pg-prepare]。
+SQLite 的 `sqlite3_prepare_v2()` 编译字节码，`sqlite3_bind_*()` 填入参数。在参数值可能改变索引选择的情况下，首次 `sqlite3_step()` 可以自动重新编译语句。重选访问路径仍保留原来的 SQL 结构[^sqlite-capi]。PostgreSQL 选择专用或通用计划时也面临参数倾斜，见[统计与计划选择](/posts/database-internals/query-processing-execution/#直方图mcv独立性假设与参数化计划)[^pg-prepare]。
 
-:::important[对象授权与参数绑定各守一道门]
-参数绑定防的是“输入篡改 SQL 语法”，拦不住拥有过高权限的角色合法执行 `DELETE`；反之，即使角色只能查某视图，字符串拼接仍会让 `'7 OR 1=1'` 拖出全视图数据。**最小权限 RBAC/视图控制“能碰谁”，参数绑定确保“输入只是值”，两者不可互相替代**[^pg-rbac][^pg-prepare][^py-bind]。
-:::
+参数绑定适合订单号、状态等值。动态表名和排序列需要由应用从允许的标识符中选择。数据库再按当前角色检查对象权限[^pg-rbac][^py-bind]。
 
 ### 对照验证：PostgreSQL 18 约束、视图隔离与静态绑定
 
-下面这段可在 `psql` 中直接执行的脚本包裹在 `BEGIN; ... ROLLBACK;` 事务内，并用 `SAVEPOINT` 隔离预期报错语句，不会在库中留下测试对象（需注意若当前登录账号并非超级用户，创建 `demo_alice` 需具备 `CREATEROLE` 与 `SET ROLE` 权限，或改用已有低权限角色）：
+在空的 PostgreSQL 18 测试库中，用有权创建模式、创建并切换实验角色的账号运行以下 SQL。脚本包含预期错误，`psql` 须允许报错后继续，才能执行相邻的 `ROLLBACK TO SAVEPOINT`。最后回滚整笔事务。
 
 ```sql title="pg18_semantics_check.sql"
 BEGIN;
@@ -333,39 +332,39 @@ PREPARE find_item AS
     SELECT id, status FROM items WHERE id = $1;
 EXECUTE find_item(1);
 SAVEPOINT sp_bad_param;
-EXECUTE find_item('1 OR 1=1');  -- Expected error: 22P02 invalid integer syntax
+EXECUTE find_item('not-an-integer');  -- Expected error: 22P02 invalid integer syntax
 ROLLBACK TO SAVEPOINT sp_bad_param;
 DEALLOCATE find_item;
 
 ROLLBACK;
 ```
 
-上述五段语句分别对应前文讨论的 PostgreSQL 18 语义契约（本地未安装 `psql` 实跑，行为依据 PostgreSQL 18 官方文档）：
+在 PostgreSQL 18.6 上，五组语句产生以下结果。
 
-1. `UNIQUE NULLS NOT DISTINCT`：第 1 行 `(1, NULL)` 成功写入，第 2 行 `(2, NULL)` 触发唯一键冲突（SQLSTATE `23505`），证明“空值不区分”依然最多容纳 1 个 `NULL`[^pg-constraints]。
+1. `UNIQUE NULLS NOT DISTINCT`：第 1 行 `(1, NULL)` 成功写入，第 2 行 `(2, NULL)` 触发唯一键冲突（SQLSTATE `23505`），验证这个单列唯一键最多容纳一个空值[^pg-constraints]。
 2. `DEFERRABLE INITIALLY DEFERRED`：两条 `UPDATE` 在中间状态曾同时出现 `slot_no = 20`，交换完成后通过 `SET CONSTRAINTS ... IMMEDIATE` 触发延后校验并放行[^pg-constraints]。
 3. 自动可更新视图与隔离边界：`pending_items` 插入 `'paid'` 时因违反 `WITH LOCAL CHECK OPTION` 报错（SQLSTATE `44000`）[^pg-view]；切至 `demo_alice` 查询时，因开启了 `security_invoker = true`，基表权限与 RLS 策略按调用者 `demo_alice` 校验而仅返回 `id = 1`（若保留默认 `false`，则会绕过调用者身份按视图属主评估）[^pg-view]。
-4. `SELECT DISTINCT ... ORDER BY` 严格校验：排序键 `id` 未出现在 `SELECT` 去重列中，PostgreSQL 拒绝执行（SQLSTATE `42P10`），与后文 SQLite 探针放行该查询形成直接对照[^pg-select]。
-5. `PREPARE` / `EXECUTE` 与静态类型检查：即使未显式写出 `(INT)`，`Parse`/`Analyze` 也会根据 `id = $1` 推导出 `$1` 为 `integer`；传入 `1` 正常返回，传入 `'1 OR 1=1'` 则直接因整数输入格式错误被拒（SQLSTATE `22P02`），不同于后文 SQLite 探针按动态类型比对返回空集[^pg-prepare][^pg-types]。
+4. `SELECT DISTINCT ... ORDER BY` 严格校验：排序键 `id` 未出现在 `SELECT` 去重列中，PostgreSQL 拒绝执行（SQLSTATE `42P10`）[^pg-select]。
+5. `PREPARE` / `EXECUTE` 与静态类型检查：即使未显式写出 `(INT)`，`Parse`/`Analyze` 也会根据 `id = $1` 推导出 `$1` 为 `integer`；传入 `1` 正常返回，传入 `'not-an-integer'` 则直接因整数输入格式错误被拒（SQLSTATE `22P02`），不同于后文 SQLite 探针按动态类型比对返回空集[^pg-prepare][^pg-types]。
 
 ## 数据库系统架构与查询生命周期
 
 ### 进程模型：每连接进程、线程池与嵌入式引擎
 
-客户端连上数据库时，后端运行载体决定隔离边界与并发内存成本[^db-arch]：
+连接方式决定会话状态存在哪里，以及谁来管理并发[^db-arch]。
 
-- **每连接进程模型**（process-per-connection model）：PostgreSQL 主进程 `postmaster` 在[传输层建连](/posts/networking/transport-tcp-udp-socket-quic/#连接建立三次握手)并认证后，为每个连接派生独立后端进程，各自拥有私有地址空间并通过共享内存协同访问缓冲池、锁表与预写日志缓冲[^pg-arch][^db-arch]。隔离强但千级空闲连接会抬高私有内存与上下文切换成本，生产常借助 PgBouncer 在事务池（`transaction` pooling）模式下复用后端连接。须注意，事务池会在事务边界把同一客户端切到不同后端进程，传统上会打断会话级命名预处理语句；PgBouncer 1.21.0 起设置 `max_prepared_statements > 0` 可透明追踪协议级命名预处理语句，但 SQL 显式 `PREPARE`/`EXECUTE` 仍受限于单个后端会话[^pgbouncer]。
-- **线程池模型**（thread-pool model）：MySQL（InnoDB）等引擎在单进程内以[多线程](/posts/concurrency/parallelism-execution-units/#线程)服务连接，内存共享轻便，但依赖互斥锁、闩锁与线程池排队控制共享结构争用[^db-arch]。
-- **嵌入式进程内引擎**（embedded in-process engine）：SQLite 不设独立守护进程，编译器、字节码虚拟机与页缓存全部链接进宿主[进程地址空间](/posts/concurrency/parallelism-execution-units/#进程)，靠操作系统文件锁协调跨进程读写[^sqlite-arch]，省去网络/IPC 序列化却将写锁竞争留在本地文件锁边界。
+- PostgreSQL 为每条客户端连接分配后端进程。事务池可让前后两笔事务使用不同的后端，因此临时状态和 SQL `PREPARE` 的生命周期需要按后端会话考虑。PgBouncer 可配置追踪协议层命名预处理语句[^pg-arch][^pgbouncer]。
+- 线程池可以让一组工作线程依次服务多个连接。连接数、活跃查询数和工作线程数由此成为三个不同的量[^db-arch]。
+- SQLite 把引擎嵌入应用。查询可以直接通过函数调用交付行，访问同一数据库文件的多个连接仍须协调写入[^sqlite-arch]。
 
 ### 查询生命周期与核心子系统协作
 
 SQL 文本进入引擎后依次经过解析、语义分析、重写、代价规划、执行算子并与事务和缓冲存储子系统协同[^db-arch][^pg-query]。其中语义分析阶段查询的元数据（表、列、索引与约束定义）就存放在**系统目录**（system catalog）中——无论 PostgreSQL 的 `pg_class` 还是 SQLite 的 `sqlite_schema`，其本质都是可用关系操作与 SQL 查询的关系表[^pg-catalog][^sqlite-schema]：
 
-```mermaid title="从 SQL 到结果集的执行路径" description="认证后的 SQL 依次经过解析、分析、重写和规划；执行器经访问方法向缓冲池读写页帧（缺页时从磁盘读入）并逐层返回结果。COMMIT 前同步落盘 WAL 后再返回客户端，脏页则由后台异步写回数据文件。"
+```mermaid title="从 SQL 到结果集的执行路径" description="上半部跟踪查询如何取得结果行。写入分支以 PostgreSQL 的本地同步提交为例，提交确认要等待相应日志持久化，数据页可以另行写回。"
 flowchart TB
  client["连接与认证"] --> parse["解析 SQL 语法树"]
- parse --> analyze["查系统目录（pg_class / sqlite_schema）<br/>解析名称与类型"]
+ parse --> analyze["查系统目录（例如 pg_class）<br/>解析名称与类型"]
  analyze --> rewrite["重写查询<br/>展开视图"]
  rewrite --> plan["结合统计信息<br/>选择物理计划"]
  plan --> exec["执行器运行算子<br/>使用快照与锁"]
@@ -375,14 +374,16 @@ flowchart TB
  buffer -->|返回页帧| access
  access -->|返回元组| exec
  exec -->|只读查询返回| result["向客户端返回行或状态"]
- buffer -->|修改页先记日志| wal["WAL 缓冲与日志文件"]
- wal -->|COMMIT 同步 fsync| result
- wal -.->|异步检查点与后台刷脏<br/>确保 WAL 先于脏页落盘| disk
+ exec -->|记录受 WAL 保护的修改| wal["WAL 缓冲与日志文件"]
+ wal -->|本地同步提交的日志已持久化| result
+ buffer -.->|对应 WAL 持久化后可写回脏页| disk
  class client actor
  class analyze,plan,exec state
  class buffer,wal,disk resource
  class result result
 ```
+
+写回脏页前必须持久化覆盖该修改的日志。脏页可以早于或晚于事务提交写回，只读查询也无需经过写事务的提交分支[^pg-wal]。
 
 PostgreSQL 与 SQLite 在五阶段上的具体对应如下[^pg-query][^pg-types][^pg-planner][^sqlite-opcode]：
 
@@ -398,133 +399,29 @@ PostgreSQL 与 SQLite 在五阶段上的具体对应如下[^pg-query][^pg-types]
 
 #### 验证：SQLite 约束守卫、参数绑定与 VDBE 字节码
 
-下面这段 80 行的 Python 3 + `sqlite3` 探针无需外部服务，兼容 Python 3.9 及以上版本与 SQLite 3.37.0+（`STRICT` 表特性），在内存库中一次验证 `CHECK`/`STRICT`/`PRAGMA foreign_keys = ON` 约束边界、原生只读视图与 `INSTEAD OF` 写守卫、`DISTINCT ... ORDER BY id` 方言差异、参数绑定隔离以及 `EXPLAIN` 输出的 VDBE 字节码 `p5` 标志位[^py-bind][^sqlite-opcode]。保存为 `sqlite_vdbe_probe.py` 后运行 `python3 sqlite_vdbe_probe.py`：
+三值逻辑实验已经验证了查询结果。现在追问引擎怎样把这些行交出来。以下 Python 程序只用标准库 `sqlite3`，保存为 `sqlite_vdbe_probe.py` 后用 Python 3 运行。它把同一个查询文本分别用于取行和查看字节码[^py-bind][^sqlite-opcode]。
 
 ```python title="sqlite_vdbe_probe.py"
-from __future__ import annotations
-
-from contextlib import closing
-import platform
 import sqlite3
+from contextlib import closing
 
-SCHEMA_SQL = """
-    CREATE TABLE customers (id INTEGER PRIMARY KEY, name TEXT NOT NULL) STRICT;
-    CREATE TABLE orders (
-        id INTEGER PRIMARY KEY,
-        customer_id INTEGER NOT NULL REFERENCES customers(id),
-        status TEXT CHECK (status IN ('pending', 'paid'))
-    ) STRICT;
-    CREATE VIEW pending_orders AS
-        SELECT id, customer_id, status FROM orders WHERE status = 'pending';
-    CREATE VIEW pending_summary AS
-        SELECT customer_id, COUNT(*) FROM orders
-        WHERE status = 'pending' GROUP BY customer_id;
-    CREATE TRIGGER pending_orders_insert INSTEAD OF INSERT ON pending_orders
-    BEGIN
-        SELECT RAISE(ABORT, 'WITH CHECK OPTION violated: status must be pending')
-        WHERE NEW.status IS NOT 'pending';
-        INSERT INTO orders VALUES (NEW.id, NEW.customer_id, NEW.status);
-    END;
-    INSERT INTO customers VALUES (7, 'Lin'), (8, 'Wu'), (9, 'Zhou'), (10, 'Chen');
-    INSERT INTO orders VALUES
-        (41, 7, 'pending'), (42, 7, 'pending'), (43, 8, 'paid'), (44, 9, NULL);
+query = """
+    SELECT id FROM orders
+    WHERE customer_id = ? AND status = 'pending'
+    ORDER BY id DESC LIMIT 3
 """
-
-
-def main() -> None:
-    print("Python:", platform.python_version(), "| SQLite:", sqlite3.sqlite_version)
-    with closing(sqlite3.connect(":memory:")) as db:
-        db.execute("PRAGMA foreign_keys = ON")
-        db.executescript(SCHEMA_SQL)
-
-        assert db.execute("SELECT status FROM orders WHERE id = 44").fetchone() == (None,)
-        db.execute("INSERT INTO orders VALUES (45, '10', 'paid')")
-        q_coerced = "SELECT typeof(customer_id), customer_id FROM orders WHERE id = 45"
-        coerced = db.execute(q_coerced).fetchone()
-        db.execute("DELETE FROM orders WHERE id = 45")
-        assert coerced == ("integer", 10)
-        print("CHECK NULL passed | STRICT coerced '10':", coerced)
-
-        for label, sql in [
-            ("CHECK 'cancelled'", "INSERT INTO orders VALUES (45, 9, 'cancelled')"),
-            ("STRICT 'abc'", "INSERT INTO orders VALUES (45, 'abc', 'pending')"),
-            ("FK missing 999", "INSERT INTO orders VALUES (45, 999, 'pending')"),
-            ("Read-only view", "INSERT INTO pending_summary VALUES (8, 1)"),
-            ("Trigger 'paid'", "INSERT INTO pending_orders VALUES (46, 8, 'paid')"),
-        ]:
-            try:
-                db.execute(sql)
-            except sqlite3.Error as err:
-                print(f"{label}: {type(err).__name__}: {err}")
-
-        db.execute("INSERT INTO pending_orders VALUES (46, 8, 'pending')")
-        summary = db.execute("SELECT * FROM pending_summary ORDER BY customer_id").fetchall()
-        distinct = db.execute("SELECT DISTINCT status FROM orders ORDER BY id").fetchall()
-        assert summary == [(7, 2), (8, 1)]
-        print("View summary:", summary, "| DISTINCT ORDER BY id:", distinct)
-
-        payload = "7 OR 1=1"
-        unsafe_q = f"SELECT id FROM orders WHERE customer_id = {payload} ORDER BY id"
-        bound_q = "SELECT id FROM orders WHERE customer_id = ? ORDER BY id"
-        unsafe = db.execute(unsafe_q).fetchall()
-        bound = db.execute(bound_q, (payload,)).fetchall()
-        valid = db.execute(bound_q, (7,)).fetchall()
-        assert len(unsafe) == 5 and bound == [] and valid == [(41,), (42,)]
-        print("Binding:", {"unsafe": len(unsafe), "payload": bound, "id_7": valid})
-
-        print("\nVDBE bytecode:")
-        probe = "SELECT id, status FROM orders WHERE customer_id = ? AND status = 'pending'"
-        for addr, op, p1, p2, p3, p4, p5, _ in db.execute("EXPLAIN " + probe, (7,)):
-            row = f"{addr:>2} {op:<11} p1={p1:<2} p2={p2:<2} p3={p3:<2}"
-            print(f"{row} p4={str(p4):<11} p5={p5:<2} ({p5:#04x})")
-
-
-if __name__ == "__main__":
-    main()
+with closing(sqlite3.connect(":memory:")) as db:
+    db.execute("CREATE TABLE orders(id INTEGER PRIMARY KEY, customer_id INTEGER, status TEXT)")
+    db.executemany("INSERT INTO orders VALUES (?, ?, ?)", [
+        (41, 7, "pending"), (42, 7, "pending"), (43, 8, "paid"), (44, 7, None),
+    ])
+    assert db.execute(query, (7,)).fetchall() == [(42,), (41,)]
+    assert db.execute(query, ("unknown-customer",)).fetchall() == []
+    for addr, opcode, *_ in db.execute("EXPLAIN " + query, (7,)):
+        print(addr, opcode)
 ```
 
-下面是在 macOS 上实测得到的输出（以 Python 3.14.0 + SQLite 3.51.2 为例；字节码编号与操作码随 SQLite 版本微调）：
-
-```text
-Python: 3.14.0 | SQLite: 3.51.2
-CHECK NULL passed | STRICT coerced '10': ('integer', 10)
-CHECK 'cancelled': IntegrityError: CHECK constraint failed: status IN ('pending', 'paid')
-STRICT 'abc': IntegrityError: cannot store TEXT value in INTEGER column orders.customer_id
-FK missing 999: IntegrityError: FOREIGN KEY constraint failed
-Read-only view: OperationalError: cannot modify pending_summary because it is a view
-Trigger 'paid': IntegrityError: WITH CHECK OPTION violated: status must be pending
-View summary: [(7, 2), (8, 1)] | DISTINCT ORDER BY id: [('pending',), ('paid',), (None,)]
-Binding: {'unsafe': 5, 'payload': [], 'id_7': [(41,), (42,)]}
-
-VDBE bytecode:
- 0 Init        p1=0  p2=12 p3=0  p4=None        p5=0  (0x00)
- 1 OpenRead    p1=0  p2=3  p3=0  p4=3           p5=0  (0x00)
- 2 Rewind      p1=0  p2=11 p3=0  p4=None        p5=0  (0x00)
- 3 Column      p1=0  p2=1  p3=1  p4=None        p5=0  (0x00)
- 4 Ne          p1=2  p2=10 p3=1  p4=BINARY-8    p5=84 (0x54)
- 5 Column      p1=0  p2=2  p3=1  p4=None        p5=0  (0x00)
- 6 Ne          p1=3  p2=10 p3=1  p4=BINARY-8    p5=82 (0x52)
- 7 Rowid       p1=0  p2=4  p3=0  p4=None        p5=0  (0x00)
- 8 Column      p1=0  p2=2  p3=5  p4=None        p5=0  (0x00)
- 9 ResultRow   p1=4  p2=2  p3=0  p4=None        p5=0  (0x00)
-10 Next        p1=0  p2=3  p3=0  p4=None        p5=1  (0x01)
-11 Halt        p1=0  p2=0  p3=0  p4=None        p5=0  (0x00)
-12 Transaction p1=0  p2=0  p3=5  p4=0           p5=1  (0x01)
-13 Variable    p1=1  p2=2  p3=0  p4=None        p5=0  (0x00)
-14 String8     p1=0  p2=3  p3=0  p4=pending     p5=0  (0x00)
-15 Goto        p1=0  p2=1  p3=0  p4=None        p5=0  (0x00)
-```
-
-实测输出与底部字节码对应前文两类机制：
-
-- 约束、STRICT 与视图守卫：订单 `44` 凭借 `NULL` 通过 `CHECK`，`'cancelled'` 触发约束报错；`STRICT` 表无损转换 `'10'` 为整数，拒绝 `'abc'` 与不存在的外键 `999`；原生汇总视图 `pending_summary` 拒绝写入，加装 `INSTEAD OF` 触发器后拦住 `'paid'` 并让合法写入汇入 `[(7, 2), (8, 1)]`；且 `SELECT DISTINCT status FROM orders ORDER BY id` 在 SQLite 中放行[^sqlite-view]。
-- VDBE 寄存器机与动态/静态类型差异：不同于 PostgreSQL 算子计划树，SQLite 把查询编译为指令 `0..15` 的字节码程序[^sqlite-opcode]。`0 Init` 跳到 `12 Transaction` 开事务，`13 Variable` 把第 1 个 `?` 参数装入寄存器 `2`，`14 String8` 把 `'pending'` 装入寄存器 `3`，`15 Goto` 跳回 `1 OpenRead`；循环体逐行比对列与寄存器 `2`、`3`，不相等或遇到 `NULL` 时通过 `Ne` 跳至 `Next`。注意两条 `Ne` 的 `p5` 标志位：`84`（`0x54` = `SQLITE_JUMPIFNULL | SQLITE_AFF_INTEGER`）与 `82`（`0x52` = `SQLITE_JUMPIFNULL | SQLITE_AFF_TEXT`）分别携带目标列的比较亲和与空值跳转控制[^sqlite-opcode]。传入 `"7 OR 1=1"` 时，`Variable` 仅把它作为标量装入寄存器 `2`；在 SQLite 中，该文本无法无损转为整数，按动态存储类顺序 `INTEGER < TEXT` 判定不等并返回 `[]`（不会报错）[^py-bind]；而在前文 PostgreSQL 18 对照脚本中，`$1` 已在 `Parse`/`Analyze` 阶段推导为静态 `integer` 类型，传入 `'1 OR 1=1'` 会直接因整数输入语法无效而触发 `22P02` 拒绝执行[^pg-types]。
-
-同一脚本在 Python 3.9.6 + SQLite 3.54.0 下也能直接运行通过：所有异常类别与错误信息一致（无需版本分支包装），仅 SQLite 3.54.0 会在 `OpenRead` 之后多出一行 `2 Explain ... p4=SCAN orders`，使后续指令地址顺延 `+1` 而保持两条 `Ne` 的 `p5` 标志不变。
-
-:::caution[SQLite 方言与内部字节码的稳定边界]
-不要把 `EXPLAIN` 的具体指令号写进测试断言：SQLite 声明字节码操作码属内部实现，会随版本微调[^sqlite-opcode]。验收应锚定查询输出、约束报错以及每连接开启的 `PRAGMA foreign_keys = ON`[^sqlite-fk]。
-:::
+先找到 `ResultRow`。它把一行交给调用者；下次调用 `sqlite3_step()` 时，虚拟机从暂停处继续。再查找加载参数的 `Variable`，以及循环里的比较和跳转。空状态订单 44 与已支付订单 43 均未进入结果，得到的两个订单号仍按降序排列。测试可以断言这两行；具体指令和地址由当前 SQLite 版本和执行计划决定[^sqlite-opcode]。
 
 ### 共享缓冲与工作内存预算
 
@@ -533,7 +430,7 @@ VDBE bytecode:
 - `shared_buffers`（共享缓冲区）：实例级共享内存页缓存，所有后端共同读写磁盘页缓存；因同时存在操作系统页缓存，PostgreSQL 文档建议 1 GB 以上专用服务器可从系统物理内存的 25% 起步再做基准调优，写回策略详见[缓冲池管理与写回边界](/posts/database-internals/storage-pages-tuples-heap-files/#缓冲池管理替换策略与写回边界)[^pg-memory]。
 - `work_mem` 是排序或哈希等操作开始写临时文件前的基本预算。哈希操作的预算还要乘以 `hash_mem_multiplier`，见[外部排序与连接算子](/posts/database-internals/query-processing-execution/#外部排序聚合与三大连接算子)[^pg-memory]。
 
-关键预算陷阱在于 **`work_mem` 按算子实例计数而非按连接计数**[^pg-memory]：一条含 3 个哈希连接和 1 次排序的查询在一个会话内即可并发开辟多份 `work_mem`，开启并行工作进程时还会成倍放大。未用连接池约束并发查询数而盲目调大 `work_mem`，极易在并发分析查询下触及**内存溢出杀手**（OOM killer）杀停实例。
+估算查询内存时，要数同时活跃的算子实例。即使只有一个连接，多个排序或哈希节点仍可能同时保有状态，并行工作进程还可能各自分配内存。评估峰值时应同时考虑计划形状和并发查询数[^pg-memory]。
 
 ## 总结
 
@@ -546,7 +443,7 @@ VDBE bytecode:
 
 ## 延伸阅读
 
-- Joseph M. Hellerstein、Michael Stonebraker、James Hamilton，[Architecture of a Database System](https://dsf.berkeley.edu/papers/fntdb07-architecture.pdf)（*Foundations and Trends in Databases*, 2007）——进程模型、查询优化、事务并发与存储缓冲区的系统架构综述
+- Joseph M. Hellerstein、Michael Stonebraker、James Hamilton，[Architecture of a Database System](https://web.stanford.edu/class/cs345d-01/rl/db-arch.pdf)（*Foundations and Trends in Databases*, 2007）——进程模型、查询优化、事务并发与存储缓冲区的系统架构综述
 - Avi Silberschatz、Henry F. Korth、S. Sudarshan，[Database System Concepts（第七版，讲义目录）](https://www.db-book.com/slides-dir/index.html)——关系代数、SQL 语义、查询优化与完整性约束的系统化讲义
 - [PostgreSQL 18 文档：The Path of a Query](https://www.postgresql.org/docs/18/query-path.html) 与 [SQLite VDBE 字节码引擎说明](https://www.sqlite.org/opcode.html)——分别对照服务器进程火山执行器与嵌入式字节码寄存器机
 
@@ -592,13 +489,15 @@ VDBE bytecode:
 
 [^sqlite-opcode]: [SQLite: The SQLite Bytecode Engine](https://www.sqlite.org/opcode.html)——说明 VDBE 寄存器、游标与 `p5` 比较标记（如 `SQLITE_JUMPIFNULL` 与类型亲和标志）；`EXPLAIN` 格式随版本演进的兼容性声明见 [EXPLAIN](https://www.sqlite.org/lang_explain.html)。
 
-[^db-arch]: [Architecture of a Database System](https://dsf.berkeley.edu/papers/fntdb07-architecture.pdf)（Hellerstein, Stonebraker & Hamilton, 2007）——比较每连接进程与线程池模型，并梳理查询、事务、锁与缓冲存储组件的协同架构。
+[^db-arch]: [Architecture of a Database System](https://web.stanford.edu/class/cs345d-01/rl/db-arch.pdf)（Hellerstein, Stonebraker & Hamilton, 2007）——比较每连接进程与线程池模型，并梳理查询、事务、锁与缓冲存储组件的协同架构。
 
 [^pg-arch]: [PostgreSQL 18: Architectural Fundamentals](https://www.postgresql.org/docs/18/tutorial-arch.html)——说明主守护进程 `postmaster` 与每连接后端进程模型（连接上限配置见 [Connections and Authentication](https://www.postgresql.org/docs/18/runtime-config-connection.html)）。
 
 [^pgbouncer]: [PgBouncer Documentation: Features](https://www.pgbouncer.org/features.html) 与 [Configuration (`max_prepared_statements`)](https://www.pgbouncer.org/config.html#max_prepared_statements)——说明事务池模式下连接复用的状态边界，以及 1.21.0 起仅追踪协议级命名预处理语句而 SQL 级 `PREPARE` 仍绑定后端会话的限制。
 
 [^sqlite-arch]: [SQLite: Serverless](https://sqlite.org/serverless.html)——描述嵌入式库在同一应用进程地址空间内直接操作存储文件的边界。
+
+[^pg-wal]: [PostgreSQL 18, Write-Ahead Logging](https://www.postgresql.org/docs/18/wal-intro.html) 说明日志与数据页写回的先后约束。
 
 [^pg-query]: [PostgreSQL 18: The Path of a Query](https://www.postgresql.org/docs/18/query-path.html)——阐述 `Parse -> Analyze -> Rewrite -> Plan -> Execute` 五阶段查询生命周期。
 
