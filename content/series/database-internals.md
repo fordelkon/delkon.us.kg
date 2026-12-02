@@ -48,7 +48,7 @@ flowchart TB
 
 ## 实验与复现
 
-各章提供完整的实验步骤。Python 模拟使用标准库，SQLite 的错误名称演示包含旧版 Python 的回退写法。PostgreSQL 18 实验使用隔离测试库或临时实例，便于回滚与清理。RocksDB 实验的编译和运行方法见第四章的[合并策略实验](/posts/database-internals/indexes-btree-lsm-concurrency/#实验二rocksdb-合并策略与选项边界)。
+各章按问题边界选用最清晰的工具语言提供可复现实验：第 ①、②、④、⑦、⑩、⑪ 篇使用零依赖 Python（兼容 3.9+，SQLite 错误名称演示包含 3.11 以下回退写法）；第 ③、⑤、⑥、⑧、⑨ 篇采用单文件零外部 crate 的 Rust（`rustc --edition 2021`）直观承载缓冲池守卫、向量化批次、并发锁管理器、ARIES 日志与 Raft 确定性状态机；第 ④ 篇另配 C++17 并发 B-link 验证与 RocksDB 9.10.0 实验（编译与参数说明见[合并策略实验](/posts/database-internals/indexes-btree-lsm-concurrency/#实验二rocksdb-合并策略与选项边界)）；PostgreSQL 18 实验均采用可回滚事务或隔离临时实例。
 
 ## 配套教材与延伸阅读
 
@@ -57,4 +57,4 @@ flowchart TB
 | 从关系语义到执行计划（①–⑤） | 《Database System Concepts》第七版第 2–4、6–7 章讲关系语言与设计，第 12–14 章讲页与索引，第 15–16 章讲执行与优化，第 24 章补充高级索引。[分章讲义](https://db-book.com/slides-dir/index.html) |
 | 实现缓冲池、索引与事务（③–⑧） | CMU 15-445 将缓冲池、B+ 树、查询执行与并发控制分成不同项目。讲义与作业可以按实现部件选读。[2025 秋课程表](https://15445.courses.cs.cmu.edu/fall2025/schedule.html) |
 | 对照单节点引擎与分布式系统（③–④、⑨–⑩） | Petrov《Database Internals》上半部从 B 树布局、并发与日志结构型引擎切入，下半部转入故障检测、复制与共识。[作者的章节介绍](https://www.databass.dev/) |
-| 从日志走到跨节点派生状态（⑧–⑪） | 《Database System Concepts》第 20–23 章讲系统架构及并行、分布式存储和事务。《Designing Data-Intensive Applications》第一版第 3 章补充引擎设计，第 5–9、11 章可对照复制、分区、事务、协调与流处理。[教材目录](https://db-book.com/slides-dir/index.html) · [DDIA 第一版目录](https://www.oreilly.com/library/view/designing-data-intensive-applications/9781491903063/) |
+| 从日志走到跨节点派生状态（⑧–⑪） | 《Database System Concepts》第 20–23 章讲系统架构及并行、分布式存储和事务。《Designing Data-Intensive Applications》第 3 章（第一版）补充引擎设计，第 5–9、11 章可对照复制、分区、事务、协调与流处理（2026 年已出版第二版，此处章号沿用第一版）。[教材目录](https://db-book.com/slides-dir/index.html) · [DDIA 第一版目录](https://www.oreilly.com/library/view/designing-data-intensive-applications/9781491903063/) |
