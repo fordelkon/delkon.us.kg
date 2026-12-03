@@ -78,7 +78,19 @@ C &= 2Np
 \end{aligned}
 $$
 
-若最后一趟归并直接把有序元组流式送入上层算子（例如 `Sort-Merge Join` 或 `GroupAggregate`），省去最终结果的 $N$ 页写盘，则总读写页数为 $2Np - N = N(2p - 1)$[^processing]。例如输入占 10,000 页（每页 8 KiB，约 78 MiB），内存有 101 页，先写出 100 个有序段，再用 100 路输入一趟合完：物化写盘共 2 趟计 40,000 页，流式直接交付上层则计 30,000 页[^processing]。
+若最后一趟归并直接把有序元组流式送入上层算子（例如 `Sort-Merge Join` 或 `GroupAggregate`），省去最终结果的 $N$ 页写盘，则总读写页数为 $2Np - N = N(2p - 1)$[^processing]。以 10,000 页输入（每页 8 KiB，约 78 MiB）、101 页内存为例，从生成初始段开始累计页 I/O，两种交付方式只在最后一次写出时分岔。
+
+```mermaid title="外部归并排序的最后一万页写到哪里？" description="101 页内存可分批生成 100 个有序段。归并时每段各用 1 页作输入，另留 1 页作输出，一趟就能合完。把结果写成文件共需 40,000 页 I/O，直接向上层交付则需 30,000 页。"
+flowchart TB
+ runs["生成 100 个有序段<br/>读 10,000 页，写 10,000 页"]
+ runs --> merge["100 路归并<br/>读回 10,000 页"]
+ merge --> disk["写出有序文件<br/>再写 10,000 页"]
+ merge --> pipe["送入上层算子<br/>省去末次写盘"]
+ disk --> full["共 40,000 页 I/O"]
+ pipe --> streamed["共 30,000 页 I/O"]
+ class runs,merge resource
+ class full,streamed result
+```
 
 ### 排序聚合与哈希聚合的溢写边界
 
@@ -127,22 +139,6 @@ $$
    对下面的订单示例（10 万行订单、每单 8 条明细共 80 万行），先筛出租户 7 的 1,000 行待支付订单再连接明细，连接的中间结果便从 80 万行降为 8,000 行。
 2. **投影下推**（projection pushdown）：尽早丢弃不参与连接与输出的宽列，但不可擅自添加去重，以免改变重复商品统计。
 3. 内连接的交换律允许 $R \bowtie S \equiv S \bowtie R$，结合律允许 $(R \bowtie S) \bowtie T \equiv R \bowtie (S \bowtie T)$，这两条规则给了优化器更多可选的连接顺序。
-
-```mermaid title="过滤位置如何改变内连接的行数" description="示例中有 10 万行订单和 80 万行明细。先筛租户 7 的待支付订单，参与连接的订单降到 1,000 行，匹配明细由 80 万行降为 8,000 行。两条路径输出相同的商品号，也保留相同的重复行。"
-flowchart TB
- orders["Orders<br/>10 万行"] --> first["先连接明细<br/>80 万行"]
- items["OrderItems<br/>80 万行"] --> first
- orders --> filter["先筛订单<br/>保留 1,000 个订单 ID"]
- first --> after["筛租户与状态<br/>8,000 行"]
- filter --> join["按订单 ID 连明细<br/>8,000 行"]
- items --> join
- after --> output["取 product_id"]
- join --> output
- class orders,items resource
- class first risk
- class filter,join state
- class output result
-```
 
 :::warning[外连接是选择下推的常见禁区]
 上面选择下推要求内连接上的谓词可安全移动，例如只引用单侧列的确定性比较。面对 `customers LEFT JOIN orders ON orders.customer_id = customers.id`：只有当 `WHERE` 中针对右表的条件是**拒绝空值的**（null-rejecting，即右列全为 `NULL` 时必不求值为 `TRUE`，如 `WHERE orders.status = 'pending'`），补空行才会被滤掉，外连接得以退化为内连接并下推；若 `WHERE` 写的是 `orders.id IS NULL`（反连接查无订单客户），补空行反而求值为 `TRUE` 被保留，绝不能退化。另一方面，写在 `ON` 中的右表条件（`ON ... AND orders.status = 'pending'`，参见[第一篇三值逻辑与 NULL 陷阱](/posts/database-internals/relational-architecture-query-lifecycle/#三值逻辑与-null-陷阱)）只允许在连接前压向右表过滤，绝不可挪到左连接之后；而写在 `ON` 中的左表保留侧条件（如 `ON ... AND customers.region = 'apac'`）也不能在连接前预过滤 `customers`，因为不满足该条件的左行在 `LEFT JOIN` 下仍要补空输出，同时外连接也不可随意跨表套用结合律重排顺序[^optimization][^pg-query]。
@@ -195,18 +191,21 @@ $$
 
 诊断执行计划推荐起手式：`EXPLAIN (ANALYZE, BUFFERS, TIMING OFF)`——`ANALYZE` 跑出真实行数与循环次数（修改语句须包进测试事务 `ROLLBACK`），`TIMING OFF` 关掉行级计时消除系统调用畸变[^explain-command]。从 PostgreSQL 18 起，`EXPLAIN ANALYZE` 默认自动包含 `BUFFERS` 计数，以两位小数输出 `actual rows`（如 `rows=1000.00`，避免多次循环平均后被截整失真），并在索引扫描节点新增 `Index Searches` 直接报告实际探查 B+ 树的次数[^pg18-release]。
 
-```mermaid title="从基数估计到物理计划选择的诊断闭环" description="规划期依据单列与扩展统计估出基数与代价，执行期才得到真实行数与循环次数。定位慢计划时自底向上寻找最早偏离的节点，核查它是否翻转了上层连接选型。"
+对照实验中的两份计划，先找订单扫描的行数在哪一层被低估，再沿两条分支看明细表是怎样被访问的。
+
+```mermaid title="订单扫描的行数估计如何影响连接选择" description="两次扫描都命中 1,000 笔订单。只有单列统计时，规划器估计命中 10 笔，选择嵌套循环。收集联合 MCV 后估计升到 1,000 笔，选中的计划改用哈希连接。"
 flowchart TB
-  filters["查询条件与连接谓词"] --> rows["估计节点输出基数 rows"]
-  stats["单列 / 扩展统计信息"] --> rows
-  rows --> cost["估算访问路径与连接代价"]
-  cost --> plan["选中物理计划"]
-  plan --> actual["执行并记录 actual rows 与 loops"]
-  actual --> compare["同一节点对照估计与实际"]
-  rows -.->|规划预期对照| compare
-  class stats resource
-  class rows,cost,plan state
-  class compare result
+  query["租户 7 的待支付订单<br/>实际命中 1,000 笔"]
+  query --> single["单列统计<br/>估计命中 10 笔"]
+  query --> joint["加入联合 MCV<br/>估计命中 1,000 笔"]
+  single --> loop["Nested Loop<br/>探查明细索引<br/>1,000 次"]
+  joint --> hash["Hash Join<br/>用订单建哈希表"]
+  loop --> out["都得到 8,000 行明细"]
+  hash --> out
+  class query resource
+  class single risk
+  class joint state
+  class out result
 ```
 
 先比较同一节点的估计与实际行数。父节点的 `cost` 包含子节点；内侧反复执行时，`actual rows` 是每轮平均值，乘 `loops` 才是总产出。有 `LIMIT` 时子节点可能提前停步。`BUFFERS` 里的 `shared read` 表示从共享缓冲区外读入，数据仍可能来自文件缓存。`local` 计临时表缓冲区，`temp` 计排序或哈希等操作的临时文件[^explain][^explain-command]。

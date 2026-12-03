@@ -48,19 +48,16 @@ $$
 
 此时图上只有 $T_1 \to T_2$。对应的串行顺序是 $T_1$ 先、$T_2$ 后。
 
-```mermaid mobile-direction="TB" title="优先图判定冲突可串行化：无环历史 H2 与成环历史 H1" description="历史 H2 中，在 orders:907 与 orders:908 上冲突边均指向 T1→T2，图无环且拓扑序等价于 T1→T2。历史 H1 中，orders:907 产生 T1→T2 而 orders:908 产生 T2→T1，形成环路，不存在任何等价串行调度。"
+```mermaid mobile-direction="TB" title="两段历史的冲突优先图" description="X 和 Y 分别代表订单 907 和 908。H1 的两条边要求相反的事务顺序，形成环。H2 的两处冲突都允许 T1 先于 T2。"
 flowchart LR
-  subgraph H2["H2：冲突可串行化（无环）"]
-    t1a["T1"] -->|"orders:907 与 orders:908"| t2a["T2"]
-    t2a -.-> ok["等价串行序：T1 → T2"]
+  subgraph H1["H1 · 有环"]
+    a1["T1"] -->|X| b1["T2"]
+    b1 -->|Y| a1
   end
-  subgraph H1["H1：不可串行化（有环）"]
-    t1b["T1"] -->|"orders:907"| t2b["T2"]
-    t2b -->|"orders:908"| t1b
+  subgraph H2["H2 · 无环"]
+    a2["T1"] -->|X 和 Y| b2["T2"]
   end
-  class t1a,t2a actor
-  class ok result
-  class t1b,t2b risk
+  class a1,b1,a2,b2 actor
 ```
 
 若放宽为只要求各事务的初始读、从谁读（reads-from）与各对象最终写者相同，就得到**视图可串行化**（view serializability）[^6]。含盲写（blind write，不读直接覆盖写）的成环调度仍可能满足视图等价；但判定视图可串行化是 NP-complete 问题，而优先图判环只需 $O(\lvert V \rvert + \lvert E \rvert)$。需注意，上述优先图只针对单版本读写历史；分析多版本快照还要区分每次读取选中的具体版本[^6]。
@@ -105,6 +102,19 @@ SQL-92 列出脏读、不可重复读、幻读三种现象，并对最高隔离�
 ### PostgreSQL 的实际隔离保证与 EvalPlanQual 重算
 
 PostgreSQL 18 的 `READ COMMITTED` 为每条语句起点截取新快照（并可见本事务先前修改），所以两条 `SELECT` 之间他人提交会使后一条读到新状态[^4]。当 `UPDATE`、`DELETE` 或 `SELECT ... FOR UPDATE` 遇到目标行刚被并发未提交事务改写时，会等待对方结束；若对方提交，PostgreSQL 触发 `EvalPlanQual` 重算机制（EPQ）——沿版本链取得最新已提交版本并重算 `WHERE` 与连接谓词[^4][^9]：新版本仍满足条件则按最新字段值执行 `SET`，不再满足则跳过该行。
+
+回到开头那两笔订单。A、B 都先读到库存 10，A 的扣减占着行锁，B 的更新正在等锁。A 提交后，B 看到的最新库存都是 9。结果取决于 B 交给数据库的赋值表达式[^4][^9]。
+
+```mermaid title="等待同一把行锁后，第二次扣减写入多少" description="在 READ COMMITTED 下，A 提交后 B 在最新行上重查条件。常量 9 来自应用早先读到的库存 10，而 qty − 1 会用最新库存 9 再计算一次。"
+flowchart TB
+  fresh["A 提交，库存变为 9<br/>B 获得行锁"]
+  fresh -->|qty > 0 仍成立| pass["B 执行 SET"]
+  pass --> literal["qty = 9<br/>库存仍为 9"]
+  pass --> relative["qty = qty − 1<br/>库存降至 8"]
+  class fresh state
+  class literal risk
+  class relative result
+```
 
 :::note[不要把 READ COMMITTED 的 EPQ 当成通用隔离保证]
 `UPDATE stock SET qty = qty - 1 WHERE sku = 1 AND qty > 0` 靠 EPQ 可避免单行扣减丢失，但 EPQ 仅重新校验命中锁定的那一路行流，不会因他人新提交而重跑子查询、聚合函数或全表扫描游标。涉及跨行计算的事务可使用 `SERIALIZABLE` 并重试；在 `REPEATABLE READ` 下，若依赖显式冲突，应实际更新共同的保护行并重试并发更新失败的事务[^4][^9]。
@@ -156,20 +166,6 @@ PostgreSQL 18 的 `READ COMMITTED` 为每条语句起点截取新快照（并可
 
 由于基本 2PL 在收缩期提前释放 `X` 锁仍会导致脏读与级联回滚，工程上通常采用两个强化版：**严格两阶段封锁**（Strict 2PL，所有 `X` 锁持有至 `COMMIT`/`ABORT` 释放，保证严格调度）与**强严格两阶段封锁**（Rigorous 2PL / SS2PL，连同 `S` 锁全部持有至事务结束，使串行序与提交序一致）[^7]。须牢记，这几种 2PL 变体都不排除死锁——事务都还在增长期内互等第二把锁时依然会卡死[^7]。
 
-```mermaid mobile-direction="TB" title="基本 2PL 与 Strict / Rigorous 2PL 的放锁边界" description="基本 2PL 越过锁点进入收缩期即可提前释放 X 锁，下游读取后若上游中止会级联回滚；Strict 2PL 将所有 X 锁保留至 COMMIT 或 ABORT，Rigorous 2PL 更把 S 与 X 锁一并持有到事务结束。"
-flowchart LR
-  subgraph B2PL["基本 2PL（可串行化但可能级联回滚）"]
-    g1["增长期：加锁至锁点"] --> r1["收缩期：提前放 X 锁"] --> e1["T1 若中止，读过脏数据的 T2 级联回滚"]
-  end
-  subgraph S2PL["Strict / Rigorous 2PL（保证严格调度）"]
-    g2["增长期：持锁至锁点"] --> h2["继续持 X（Rigorous 含 S）锁"] --> e2["仅在 COMMIT / ABORT 时统一释放"]
-  end
-  class g1,g2 actor
-  class h2 state
-  class r1,e1 risk
-  class e2 result
-```
-
 ### 幻读防护与 PostgreSQL 显式锁模式
 
 #### 谓词锁、间隙锁与临键锁
@@ -208,10 +204,10 @@ PostgreSQL 18 普通 `SELECT` 走快照读不锁行；显式协同由 8 种表�
 
 把事务视作节点、有向边从等待者指向阻塞者，就构成**等待图**（Wait-For Graph，WFG）[^15][^16]。`A` 单向等 `B` 只需等 `B` 提交即可推进；只有当 `B` 放锁前也反过来等 `A`，闭合有向环出现才构成死锁。
 
-```mermaid mobile-direction="TB" title="两笔订单上的等待环" description="A 已持有 orders:907，等待 B 持有的 orders:908；若 B 在释放 orders:908 前又请求 orders:907，等待图上同时存在 A→B 与 B→A 的等待边，双方都不能自行完成。"
+```mermaid mobile-direction="TB" title="两笔订单上的等待环" description="箭头从等待者指向持锁者。A 等 B 释放订单 908，B 同时等 A 释放订单 907，双方都无法继续。"
 flowchart LR
-  a["A · 持有 orders:907"] -->|请求 orders:908| b["B · 持有 orders:908"]
-  b -->|请求 orders:907| a
+  a["A<br/>持有订单 907"] -->|等 908| b["B<br/>持有订单 908"]
+  b -->|等 907| a
   class a,b risk
 ```
 

@@ -25,18 +25,6 @@ tags: ["database", "rust"]
 1. **脏页刷盘前先落日志**：缓冲池写回脏页 `P` 之前，描述其修改的 WAL 必须先持久化，即 `flushed_lsn` 必须大于或等于页头记录的 `pageLSN`（PostgreSQL 中称为 `pd_lsn`）；
 2. **提交确认前先落日志**：本地同步提交在答复客户端成功前，包含该事务 `COMMIT` 记录末尾在内的全部日志必须已持久化（`flushed_lsn` 越过 `COMMIT` 记录末尾）[^2]。
 
-```mermaid title="WAL 先写规则与组提交刷盘边界" description="修改缓冲页并写入 WAL 缓冲环后，数据页只有在对应修改记录刷盘后才允许被换出或写回；本地同步提交只需将 WAL 刷新过 COMMIT 记录末尾即可向客户端确认，多个并发提交还可合并入同一次 fsync 组提交。"
-flowchart TB
-  upd["修改缓冲页并写入 WAL 缓冲"] --> wbuf["WAL 缓冲环累积批量记录"]
-  wbuf -->|"组提交合并 fsync/fdatasync"| flush["WAL 持久化至 flushed_lsn"]
-  flush -->|"已刷到 pageLSN"| page["允许后台刷写或 STEAL 脏数据页"]
-  flush -->|"已刷到提交记录末尾"| ack["答复客户端 COMMIT 成功"]
-  class upd actor
-  class wbuf state
-  class flush,page resource
-  class ack result
-```
-
 ### 物理、逻辑、生理日志与 WAL 二进制结构
 
 日志记到哪一层，直接决定重放与撤销所需的信息粒度[^1]。**物理日志**（physical logging）记录修改前后的字节快照，遇到[B+ 树分裂](/posts/database-internals/indexes-btree-lsm-concurrency/#b-树结构分裂合并与物理设计)等页内大范围搬移时，日志体积会剧烈膨胀。**逻辑日志**（logical logging）记录高层语句或操作，通常更紧凑，但崩溃后无法确定某页到底执行到了哪一步。**生理日志**（physiological logging）在记录中给出物理页号，再描述该页内部的逻辑修改，支持按页判断重放进度；一次结构变更的日志也可能引用多个页，是 ARIES 与现代关系型内核的主流选择[^1]。
@@ -143,6 +131,19 @@ PostgreSQL 同样使用 `STEAL` + `NO-FORCE`，但启动日志只见 `redo done`
 利用基础备份与归档重放到误删前停下并准备恢复业务的过程称为**时间点恢复**（Point-in-Time Recovery，PITR）。恢复目标除了命名恢复点 `recovery_target_name`，工程上最常用 `recovery_target_time`（按时间戳止步）与 `recovery_target_lsn`（按精确 LSN 止步）；配合默认的 `recovery_target_action = 'pause'`（也可设为 `promote` 或 `shutdown`），实例到达目标后会暂停重放并保持只读供人工核对，确认数据无误再执行 `SELECT pg_wal_replay_resume();` 结束恢复并晋升为主库，避免错点直接切入可写[^14]。
 
 完成提升时，PostgreSQL 会递增**时间线 ID**（Timeline ID，TLI），例如从 `1` 切到 `2`，并生成记录父时间线与精确切换 LSN 的 `00000002.history` 文件[^14]。时间线隔离了一切在分叉点之后仍存在于旧归档里的误删 WAL 段，防止恢复后的新库与旧时间线残余段混用或互相覆盖——在主备[故障切换与脑裂围栏](/posts/database-internals/replication-ha-consensus-foundations/#故障切换时间线对齐与脑裂围栏)中，`pg_rewind` 同样依赖 `.history` 文件对齐分叉历史[^14]。
+
+后面的实验在 `receipt` 表还有两行时创建恢复点 `orders_checked`。从这个点沿两条时间线各走一步，看看哪条会读到误删事务的提交记录。
+
+```mermaid title="恢复到 orders_checked 后的两条时间线" description="原库在恢复点之后提交 DELETE，表变为空。副本从基础备份重放到 orders_checked 即停止，提升后从这个位置建立时间线 2，两行订单得以保留。"
+flowchart TB
+  base["时间线 1 的备份<br/>receipt 有 1 行"] -->|提交插入| point["恢复点 orders_checked<br/>receipt 有 2 行"]
+  point -->|原库提交误删| old["时间线 1<br/>剩 0 行"]
+  point -->|副本提升| restored["时间线 2<br/>保留 2 行"]
+  class base resource
+  class point state
+  class old risk
+  class restored result
+```
 
 灾备验收需要用两个指标量化：**恢复点目标**（Recovery Point Objective，RPO，最多容忍丢失多少已确认数据，取决于同步复制等级与 WAL 归档延迟）与**恢复时间目标**（Recovery Time Objective，RTO，从故障判定、拉取基础备份到 WAL 重放到位恢复业务查询的耗时预算）[^6][^14]。
 

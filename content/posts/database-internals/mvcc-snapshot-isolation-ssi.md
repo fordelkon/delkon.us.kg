@@ -27,14 +27,15 @@ tags: ["database", "concurrency", "python"]
 
 MySQL InnoDB 采取相反极端的**原地更新加回滚日志**（Rollback Segment / Undo Log，N2O 链向）[^1][^7]。在不改主键的常见更新中，聚簇索引保留当前行，行头携带 `DB_TRX_ID` 与 `DB_ROLL_PTR`；写者先把改前差值写入 Undo 段再原地覆盖，老快照读者则顺着 `DB_ROLL_PTR` 从新到旧逐步重构历史行[^7]。
 
-```mermaid title="追加版本链（O2N）与原地更新加回滚日志（N2O）" description="PostgreSQL 把新版本追加到堆页并通过 t_ctid 前向串联；InnoDB 原地覆盖聚簇索引最新行，并通过 DB_ROLL_PTR 沿 Undo 日志逆向重构旧版本。" mobile-direction="TB"
+```mermaid title="同一笔更新在 PostgreSQL 和 InnoDB 中如何留存旧值" description="订单由 pending 改为 paid。PostgreSQL 的 HOT 索引项仍指向原槽位，可沿 t_ctid 找到新版。InnoDB 的聚簇索引保留新版，老快照用 Undo 记录重构旧值。" mobile-direction="TB"
 flowchart LR
- pg_idx["PG 普通索引 / HOT 链头"] --> pg_v1["v1 · pending<br/>t_xmin=I, t_xmax=U"]
- pg_v1 -->|t_ctid 前向| pg_v2["v2 · paid<br/>t_xmin=U, t_xmax=0"]
- in_idx["InnoDB 聚簇叶子<br/>(原地最新行)"] --> in_v2["v2 · paid<br/>DB_TRX_ID=U"]
- in_v2 -->|DB_ROLL_PTR 逆向| in_v1["Undo 记录<br/>v1 · pending"]
- class pg_idx,in_idx resource
- class pg_v1,pg_v2,in_v2,in_v1 state
+  pg["PostgreSQL<br/>HOT 索引项"] --> old["v1 · pending<br/>xmin=I, xmax=U"]
+  old -->|t_ctid| updated["v2 · paid<br/>xmin=U, xmax=0"]
+  inn["InnoDB 聚簇叶<br/>v2 · paid"] -->|DB_ROLL_PTR| undo["Undo 记录"]
+  undo -->|还原| prior["旧值 · pending"]
+  class pg,inn,undo resource
+  class old,updated state
+  class prior result
 ```
 
 这种存储分化直接波及**二级索引**与 **Undo 空间回收**：
@@ -69,15 +70,6 @@ PostgreSQL 为活跃事务分配虚拟事务 ID（`vxid`）；修改数据、显
 $$
 x < \text{xmin} \quad \lor \quad \bigl(x < \text{xmax} \land x \notin \text{xip}\bigr).
 $$
-
-```mermaid title="pg_snapshot 对事务 ID 轴的三段切分" description="小于 xmin 的事务已全部结束；[xmin, xmax) 区间内仅排除 xip 中的活跃事务；大于等于 xmax 的事务在快照瞬间均未完成。" mobile-direction="TB"
-flowchart LR
- past["x < xmin<br/>已结束，已提交即对快照可见"] --> mid["xmin ≤ x < xmax<br/>仅 x ∉ xip 且已提交者可见"]
- mid --> future["x ≥ xmax<br/>取快照时未完成，全部不可见"]
- class past result
- class mid state
- class future risk
-```
 
 也就是说，取快照时落入 `xip` 里的并发事务即使一毫秒后提交，对当前快照依然不可见。此外需要注意，`xip` 只记录顶层事务；嵌套子事务（如 `SAVEPOINT` 或 PL/pgSQL `EXCEPTION` 块）保存在各自后端共享内存 `PGPROC` 最多 64 个槽位（`PGPROC_MAX_CACHED_SUBXIDS`）的缓存数组里。一旦单笔事务产生超过 64 个带写入的子事务造成缓存溢出，其他后端判断有关子事务的可见性时可能需要查阅基于 SLRU 缓存的 `pg_subtrans` 父子映射表，增加父事务查找开销[^9]。
 
@@ -146,23 +138,19 @@ InnoDB 的可见性视图 **`ReadView`** 与 `pg_snapshot` 在数学上对称，
 
 ### 语句快照、事务快照与版本生命周期
 
-对照[第六篇的隔离级别定义](/posts/database-internals/transactions-isolation-anomalies/#并发异常谱系与隔离级别对照)，`READ COMMITTED` 每条语句各取新快照，而 `REPEATABLE READ` 与 `SERIALIZABLE` 在第一条查询或修改语句（不是 `BEGIN` 时刻）固定整个事务的快照[^2]。下图串联订单 `42` 从插入 `I`、同页 HOT 更新 `U`、删除 `D` 到三份快照判定及回收的完整生命周期：
+对照[第六篇的隔离级别定义](/posts/database-internals/transactions-isolation-anomalies/#并发异常谱系与隔离级别对照)，`READ COMMITTED` 每条语句各取新快照，而 `REPEATABLE READ` 与 `SERIALIZABLE` 在第一条查询或修改语句（不是 `BEGIN` 时刻）固定整个事务的快照[^2]。现在让订单 `42` 再往前走一步：财务在付款提交后取得事务快照，接着另一笔事务 `D` 删除订单并提交。此时新查询已经找不到订单，财务手里的快照还要读到什么？
 
-```mermaid title="同一订单在三个快照中是否可见" description="索引从原槽位进入同页 HOT 版本链。S1、S2、S3 以虚线观测各自快照可见的结果，版本本身沿实线经历更新、标记删除并在清理边界越过删除事务 D 后被 VACUUM 回收。"
+```mermaid title="删除已提交的订单何时可以回收" description="两个读者都在 D 提交后查询。财务复用删除前的快照，仍读到 paid，所以该版本必须保留。等所有可能看到它的快照和其他保留者都释放后，VACUUM 才能回收这段空间。"
 flowchart TB
- idx["索引指向订单 42<br/>原槽位 (0,1)"] --> v1["v1 · pending<br/>xmin=I，xmax=U"]
- v1 -.->|读取| s1["S1 看见 v1<br/>U 尚未提交"]
- v1 -->|同页 HOT 更新| v2["v2 · paid<br/>xmin=U，xmax=D"]
- v2 -.->|读取| s2["S2 看见 v2<br/>D 尚未提交"]
- v2 -->|删除提交| del["v2 标记删除<br/>xmax=D 已提交"]
- del -.->|读取| gone["S3 查无此行"]
- del -->|清理边界越过 D| clean["VACUUM 清理死版本<br/>页内空间可复用"]
- class idx resource
- class s1,s2,gone result
- class v1,v2,del state
+  deleted["D 删除订单 42 并提交"]
+  deleted -->|旧快照| old["仍读到 paid"]
+  deleted -->|新快照| fresh["查无此行"]
+  old -->|清理边界越过 D| reuse["VACUUM 可回收空间"]
+  class deleted state
+  class old,fresh,reuse result
 ```
 
-按图追踪 `U` 更新过程中的快照 `S1`：当 `U` 已写出 `v2` 但尚未提交时，`v1` 的 `xmin=I` 对 `S1` 可见而 `xmax=U` 不可见，`v2` 的 `xmin=U` 也不可见，因此 `S1` 依然只读出 `v1`，既不漏单也不重复计数[^2]。
+`paid` 版本的 `xmin` 是付款事务，`xmax` 是删除事务 `D`。财务的快照看得见付款提交，却看不见删除提交，因此再次查询仍返回这行。删除后才取得的快照能看见这两次提交，于是跳过该行[^2]。
 
 ## VACUUM、空间膨胀与事务 ID 回卷
 
@@ -227,21 +215,11 @@ $$
 
 两条连续的反依赖只是必要条件。若图中只有这两条边，$T_1,T_2,T_3$ 仍是合法的串行顺序。SSI 为了不必保存整张图，会在无法排除环时让一个尚可中止的事务以 `40001` 失败。错误可能出现在读取、写入或提交时，取决于何时发现冲突。下面给出一种具体交错[^18][^21]。
 
-```mermaid title="双值班员写偏差中的 rw-反依赖闭环与 SSI 中止" description="A 与 B 取同一快照并分别读取两行（获得非阻塞 SIReadLock），读到在线人数均为 2。A 更新 id=1 后产生 B→A 的 rw 反依赖；B 更新 id=2 后产生 A→B 的 rw 反依赖。A 先行提交，此时 B 同时拥有入边 A→B 与指向已提交 A 的出边 B→A，满足 Ports-Grittner 危险结构，SSI 在 B 提交时抛出 40001 中止并保留 1 人在线。"
-sequenceDiagram
-  participant A as 会话 A (T100)
-  participant DB as PostgreSQL SSI (SIReadLock)
-  participant B as 会话 B (T101)
-  A->>DB: BEGIN SERIALIZABLE; SELECT count(*) → 2
-  B->>DB: BEGIN SERIALIZABLE; SELECT count(*) → 2
-  Note over DB: 记录 A、B 的读取范围覆盖这两行
-  A->>DB: UPDATE id=1 (online=false)
-  Note over DB: B 曾读旧版 row 1 → 记录 B --rw--> A
-  B->>DB: UPDATE id=2 (online=false)
-  Note over DB: A 曾读旧版 row 2 → 记录 A --rw--> B
-  A->>DB: COMMIT → 成功
-  B->>DB: COMMIT → 检查提交条件
-  DB-->>B: ERROR 40001 (ROLLBACK)
+```mermaid mobile-direction="TB" title="两位值班员之间的读写反依赖" description="A、B 都读到两人在线，再分别把自己改为离线。箭头从读到旧版本的事务指向改写该行的事务。在这次交错中 A 先提交，SSI 让 B 提交时收到 40001，表中仍有一人在线。"
+flowchart LR
+  a["会话 A<br/>更新 id=1"] -->|A 读过 id=2| b["会话 B<br/>更新 id=2"]
+  b -->|B 读过 id=1| a
+  class a,b actor
 ```
 
 ### SIReadLock 谓词锁、锁升级误报与只读安全快照

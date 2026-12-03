@@ -44,19 +44,6 @@ tags: ["database", "python"]
 
 这些是行操作数，随机写、顺序读和锁等待的单位成本不同。按实测单价比较 $Q(N-K)$ 次省下的读和 $Wf$ 次额外维护，才知道分桶是否合算。刷新失败或消费者积压时，表中时间没有固定上界；有新鲜度承诺的看板还需检查实际截止时间。
 
-```mermaid title="同一笔金额更正如何进入看板和对账" description="明细更正 +50 后，直接聚合在新的查询快照中读到更正。看板读取持久汇总，要等刷新或投影追上。对账时将两侧截到同一进度再比较。"
-flowchart TB
- fact["订单明细更正 +50"] --> direct["按租户和日期<br/>聚合明细"]
- fact --> project["刷新或 CDC 投影"]
- project --> stored["更新日汇总"]
- stored --> dash["看板点查"]
- stored --> recon["同一截止点<br/>双向差集对账"]
- direct --> recon
- class fact,stored resource
- class project state
- class dash,recon result
-```
-
 [可驱逐应用缓存](/posts/caching-systems/caching-taxonomy-access-patterns/#缓存是谁的保存的是什么)可以在到期或内存不足时移除条目。采用旁路缓存时，下次未命中由应用回源补建。**持久读模型**会一直保留旧汇总，直到刷新任务或投影器写入新值。两条路径对陈旧数据的恢复时机不同。
 
 ## 物化视图、增量维护与写热点分桶
@@ -104,6 +91,19 @@ WHERE tenant = 1 AND day = DATE '2027-01-01';
 这里必须警惕两处 SQL 边界：第一，不带 `GROUP BY` 的 `SELECT sum(total)` 在某天一笔订单也没有时仍会返回一行 `NULL`，而非 `0`，必须用 `COALESCE(sum(total), 0)` 防止空值渗透到下游展示或算术运算；第二，若业务按时间戳 `timestamptz` 分日，切忌依赖会话时区的隐式转换 `created_at::date`（该函数在 PostgreSQL 中是 `STABLE` 而非 `IMMUTABLE`，不仅不能直接进生成列或索引，夏令时切换日还会出现 23 小时或 25 小时的不等长自然日），必须在事实查询与投影侧统一显式固定时区，例如 `(created_at AT TIME ZONE 'UTC')::date`。
 
 借助分桶，扫描行数从几万行明细降到了固定的最多 $K$ 行，不同桶上的写可以并行，同桶写仍要排队。
+
+若变更的是订单日期，即使金额不变，也要更新两个汇总行。取文末实验的 $K=4$，订单 41 的桶号始终是 1。沿两条边分别核对旧日和新日的金额与笔数。
+
+```mermaid title="订单改期时如何迁移分桶汇总" description="订单 41 的 250 分从第 1 天移到第 2 天，两天都用桶 1。旧日扣回金额和一笔订单，新日补入同样的金额和笔数，两侧变更在同一事务生效。"
+flowchart TB
+ move["订单 41 改期<br/>金额仍为 250 分"]
+ move --> old["第 1 天 · 桶 1<br/>−250 分，−1 笔"]
+ move --> fresh["第 2 天 · 桶 1<br/>+250 分，+1 笔"]
+ old --> commit["同一事务提交<br/>两天合计金额不变"]
+ fresh --> commit
+ class move resource
+ class commit result
+```
 
 ## JSONB、半结构化文档与物理写放大
 
@@ -169,21 +169,18 @@ Debezium 可以通过[逻辑复制与 `pgoutput`](/posts/database-internals/repl
 - **长事务与 WAL 保留**：`restart_lsn` 是槽还可能需要的最早日志位置。长写事务尚未解码完成时，即使后来提交的事务已经被确认，`restart_lsn` 仍可能落后。限制 `max_slot_wal_keep_size` 后，检查点可能移除槽仍需的日志，此时需要重建消费基线[^slot-view][^slot-keep]。
 - **旧行标识**：默认副本标识通常使用主键。`DELETE` 只有用来定位旧行的键，`UPDATE` 携带新元组，两者都不能保证提供旧金额。若直接订阅业务表，可保存上次投影的实体状态来计算差额。本文的发件箱事件另带业务版本号，删除事件也必须带版本；原始 `DELETE` 的主键本身推不出该版本[^logical-pub]。
 
-```mermaid title="CDC 投影怎样处理重放、墓碑与提交顺序" description="订单与发件箱在同一事务提交后，ReorderBuffer 过滤回滚事务并按提交序输出。投影端先在同一事务更新汇总、实体版本水位或墓碑，提交后再向复制槽确认流位点。"
+假设同一个订单版本送达两次。第一次投递和重放从图顶端的同一入口开始，区别只在于目标库此时存了哪个版本。
+
+```mermaid title="CDC 投影怎样处理重放、墓碑与提交顺序" description="同一订单的完整状态事件按版本处理。新版本的汇总变更和版本记录一起提交，删除时留下墓碑。若目标已提交而位点确认丢失，重放会走跳过分支，金额只改一次。"
 flowchart TB
- tx["提交订单与 Outbox"] --> wal["ReorderBuffer 过滤回滚<br/>按提交序解码 WAL"]
- wal --> stream["至少一次投递"]
- stream --> gate{"版本严格高于<br/>已存实体水位？"}
- gate -->|是| apply["同事务更新汇总、<br/>实体版本或墓碑"]
- apply --> ack["提交后再确认<br/>confirmed_flush_lsn"]
- gate -->|否| skip["跳过重放与乱序旧事件"]
+ stream["收到已提交的订单事件"] --> gate{"已保存相同或<br/>更高版本？"}
+ gate -->|是| skip["跳过事件<br/>汇总不变"]
+ gate -->|否| apply["提交汇总与版本<br/>删除时留墓碑"]
+ apply --> ack["确认连续处理完的流位点"]
  skip --> ack
- wal -.->|"长事务或确认停滞"| risk["restart_lsn 落后<br/>WAL 积压"]
- class tx actor
- class wal,stream resource
+ class stream resource
  class gate state
- class apply,ack,skip result
- class risk risk
+ class ack result
 ```
 
 围绕异步投影的水位与顺序，工程上必须严格区分三个极易混用的位置概念：
@@ -212,12 +209,15 @@ flowchart TB
 - **同一统计口径与双向差集**：使用与读模型完全一致的筛选/舍入规则实时聚合基表得到 `truth`，再用双向差集（在 PostgreSQL 中用 `(TABLE truth EXCEPT ALL TABLE read_model) UNION ALL (TABLE read_model EXCEPT ALL TABLE truth)`）同时查出「基表有而读模型漏算」以及「基表已删而读模型多算」两类偏差。只查单边漏行会放过幽灵汇总组。
 - **一致截止点**（cut-point）：单库内用同一个[可重复读快照](/posts/database-internals/mvcc-snapshot-isolation-ssi/#快照结构与元组可见性判定)读取事实表和同事务维护的汇总。但当同步链路横跨异步复制槽时，绝不能在线跑一个 `BEGIN ISOLATION LEVEL REPEATABLE READ` 再顺手查 `pg_current_wal_lsn()` 当作初始快照或对账起点：在 `pg_current_wal_lsn()` 之前开启但尚未提交的并发事务，可能不会出现在你的 `REPEATABLE READ` 快照里却在更晚的 LSN 提交；或者先于该 LSN 提交却跨越了快照边界，造成遗漏或重复计算。
 
-```mermaid mobile-direction="TB" title="初始快照与 CDC 逻辑流的安全衔接" description="通过复制槽导出事务一致快照并锁定 consistent_point，基线补齐后从该精确位点衔接逻辑解码流，同时用目标端实体版本水位兜底幂等。"
-flowchart LR
- slot["创建逻辑复制槽<br/>SNAPSHOT 'export'<br/>固定 consistent_point"] --> snap["复用 exported snapshot<br/>读取静态基线"]
- slot --> cdc["从 consistent_point 起<br/>流式解码 WAL"]
- snap --> load["写入初始读模型<br/>与初始版本"]
- load --> gate["实体版本水位<br/>合并去重"]
+复制槽同时给出快照名和日志起点。沿图中两支分别追踪回填连接读取了哪些行，以及消费者从哪里开始接收变更。
+
+```mermaid title="复制槽怎样把全量快照接到增量流上？" description="创建逻辑槽时，snapshot_name 与 consistent_point 对应同一边界。用前者回填可见订单及其版本，基线就绪后，从后者开始把新提交的变更应用到读模型。"
+flowchart TB
+ slot["创建复制槽，导出快照"]
+ slot --> snap["snapshot_name<br/>导入同一快照"]
+ slot --> cdc["consistent_point<br/>增量流的起点"]
+ snap --> load["写入基线订单<br/>及其版本"]
+ load --> gate["在基线上按实体版本<br/>应用后续变更"]
  cdc --> gate
  class slot state
  class snap,cdc resource

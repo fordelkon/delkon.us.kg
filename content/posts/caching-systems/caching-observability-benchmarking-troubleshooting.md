@@ -24,7 +24,18 @@ tags: [caching, database, python]
 | Redis（按实例） | `keyspace_hits`、`keyspace_misses`、`expired_keys`、`evicted_keys`、错误与连接指标 | 按 `run_id` 和角色分段取差值，遇到 `CONFIG RESETSTAT` 也要另起窗口[^info] |
 | 源站数据库 | 实际执行次数、返回字节、连接池等待、SQL 执行耗时与错误 | 区分“单条 SQL 扫描变慢”和“同等快查询被额外多发了一千次” |
 
-100 次详情读取中，L1 命中 80 次。余下 20 次查询 Redis，15 次命中，5 次未命中。应用合并了其中的重复加载，最终只查库两次。
+把同一批 100 次详情读取记进这些账本。沿未命中分支数到数据库，留意计数单位在哪一步从用户请求变成了实际查询。
+
+```mermaid title="100 次详情读取为何只触发两次查库" description="L1 接住 80 次请求，余下 20 次抵达 Redis，其中 15 次命中。最后 5 次缺失共享两次加载，所以数据库只执行两次查询。"
+flowchart TB
+  local["L1 · 100 次"] -->|命中| l1hits["80 次"]
+  local -->|缺失| redis["Redis<br/>20 次查询"]
+  redis -->|命中| l2hits["15 次"]
+  redis -->|缺失| miss["5 次"]
+  miss -->|同键合并| db["2 次查库"]
+  class local,redis resource
+  class l1hits,l2hits,db result
+```
 
 因此应用整体命中率为 95%，L2 的条件命中率为 75%，L2 为整体命中率贡献了 15 个百分点。每百次详情读取产生两次实际回源。Redis 的 `keyspace_hits` 与 `keyspace_misses` 只统计键查找。遇到 `MGET`、负缓存占位符或客户端旁路时，需用应用侧的计数还原业务口径[^info]。
 
@@ -159,18 +170,6 @@ INFO stats
 ## 生产诊断：内存碎片、SLOWLOG 与 LATENCY DOCTOR
 
 先区分命中、未命中回源和故障旁路，再按路径查看成功、超时和其他失败。若命中请求也变慢，用同一窗口的实例证据检查命令执行、内部停顿和回复积压。内存告警有独立的检查入口，一台机器上几种情况可以同时出现。
-
-```mermaid title="命中请求变慢和内存告警分别看什么" description="命中请求也可能受长命令、内部停顿或回复积压影响。内存告警从数据集、连接缓冲和分配器占用切入；慢消费者可能同时解释两种症状。"
-flowchart TB
-  tail["命中请求 p99 上升"] --> cmd["SLOWLOG：长命令"]
-  tail --> pause["LATENCY：内部停顿"]
-  tail --> buf["CLIENT LIST：回复积压"]
-  memory["内存告警"] --> buf
-  memory --> dataset["数据集大小与抽样键大小"]
-  memory --> rss["分配器占用与进程驻留量"]
-  class tail,memory state
-  class cmd,pause,buf,dataset,rss result
-```
 
 ### 内存碎片、缓冲积压与跨切换窗口
 

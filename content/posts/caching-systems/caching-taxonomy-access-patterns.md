@@ -33,19 +33,16 @@ tags: ["caching", "networking", "concurrency", "python"]
 - **进程内本地缓存**（in-process cache，L1）可保存已解码的商品对象，命中后直接读取。每个进程各留一份，重启后需要重新加载。如果把可变对象交给调用方，调用方修改价格也会改到下一次读取的内容。可用不可变对象或按需复制来隔离修改；在使用垃圾回收的运行时，还要测量对象存活对内存与回收耗时的影响。
 - **进程外共享缓存**（out-of-process cache，L2）让多台应用实例共享同一键空间。以 Redis 为例，`MGET` 可在一条命令中读取多个键，流水线（pipelining）允许客户端连续发送多条命令后再读取回复。两者都能减少等待往返的次数，网络传输和 RESP 编解码仍有成本[^redis-pipelining][^redis-resp]。
 
-```mermaid title="旁路缓存下一次商品读取的 L1/L2 读路径" description="优先查询进程内 L1，未命中时再查询共享 L2，两级均未命中才回源数据库；回源或 L2 命中后的回填采用同步尽力而为语义，不应因回填失败阻断已获取的数据返回。"
-flowchart TB
- read["按 SKU 读取商品"] --> local{"进程内 L1 命中？"}
- local -->|是| done["返回商品响应"]
- local -->|否| shared{"共享 L2 命中？"}
- shared -->|是| fill1["尽力而为写入 L1"]
- shared -->|否| origin["查询源站数据库"]
- origin --> fill2["尽力而为写入 L2"]
- fill2 --> fill1
- fill1 --> done
+读取同一件商品时，先沿实线找数据。在哪一层找到，就从那里沿虚线往回填。
+
+```mermaid title="一次商品读取中的探查与回填" description="L1 命中可以立即返回。L2 命中只需尝试回填 L1。两级都缺失时，应用查库取回商品，再依次尝试回填 L2 和 L1。" mobile-direction="TB"
+flowchart LR
+ local["进程内 L1"] -->|缺失| shared["共享 L2"]
+ shared -->|缺失| origin["数据库"]
+ origin -.->|回填| shared
+ shared -.->|回填| local
  class local,shared state
  class origin resource
- class done result
 ```
 
 图中假设缓存读取正常，且业务允许尽力回填。数据库已经返回商品时，即使 L2 的写入超时，也可以继续填充 L1、返回商品，同时记录写入失败。同步等待仍占用本次请求的延迟预算；读取缓存超时的情况另行计数。

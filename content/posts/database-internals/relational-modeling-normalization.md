@@ -32,25 +32,25 @@ tags: ["database", "python"]
 
 订单域还包含一类依附关系：`OrderLine`（订单明细）。同一笔订单允许同一款商品因分批或不同折扣拆成两行发货，因此 `(order_id, sku)` 不一定唯一；系统为每笔订单的明细从 1 开始局部编号 `line_no`。脱离所属订单，单独一个 `line_no = 1` 无法识别行身份——这类没有独立全局主键、靠**标识联系**（identifying relationship）依附于强实体的集合称为**弱实体集**（weak entity set），其局部编号 `line_no` 称为**部分键**（partial key）[^er]。
 
-图中以 `1`、`N` 标出最大基数，用粗线表示完全参与、细线表示部分参与。例如每条明细必须属于一个订单，但允许先建立尚无明细的订单。
+从订单沿「包含」读到双边框的弱实体订单明细。联系两端的 `1`、`N` 表示最大基数，粗线表示完全参与，细线表示部分参与。每条明细必须属于一个订单，但允许先建立尚无明细的订单。
 
-```mermaid mobile-direction="TB" title="订单领域的概念 ER 模型" description="矩形表示强实体集，双边矩形表示弱实体集订单明细，菱形表示统一按 1:N 方向连接的联系集，胶囊节点表示多值属性。无箭头粗实线表示完全参与或存在依赖，无箭头细实线表示部分参与与属性连接；实体内标出主键（或部分键）与示例属性。"
-flowchart LR
- buyer["买家 Buyer<br/>PK: buyer_id<br/>buyer_name"]
- phone(["联系电话（多值）<br/>phone"])
- order["订单 Order<br/>PK: order_id<br/>created_at"]
- line[["订单明细 OrderLine（弱实体）<br/>部分键: line_no<br/>qty · unit_price"]]
- product["商品 Product<br/>PK: sku<br/>product_name"]
- places{"下单<br/>1 : N"}
- contains{"包含明细<br/>标识 · 1 : N"}
- refers{"对应明细<br/>1 : N"}
- buyer ---|多值属性| phone
- buyer ---|1 · 部分| places
- places ===|N · 完全| order
- order ---|1 · 部分| contains
- contains ===|N · 存在依赖| line
- product ---|1 · 部分| refers
- refers ===|N · 完全| line
+```mermaid title="订单领域的概念 ER 模型" description="买家可登记多个电话、下多笔订单。每条明细必须属于一笔订单并对应一种商品。明细的行号只在所属订单内唯一，订单号与行号共同标识一条明细。"
+flowchart TB
+ buyer["买家<br/>主键 buyer_id<br/>buyer_name"]
+ phone(["电话 phone<br/>多值属性"])
+ order["订单<br/>主键 order_id<br/>created_at"]
+ line[["订单明细<br/>部分键 line_no<br/>qty · unit_price"]]
+ product["商品<br/>主键 sku<br/>product_name"]
+ places{"下单"}
+ contains{"包含<br/>标识联系"}
+ refers{"对应"}
+ order ===|N| places
+ places ---|1| buyer
+ buyer --- phone
+ order ---|1| contains
+ contains ===|N| line
+ line ===|N| refers
+ refers ---|1| product
  class buyer actor
  class order,product,phone resource
  class places,contains,refers state
@@ -243,18 +243,6 @@ $$
 
 来看**虚假元组**（spurious tuples）的反例：取 $R(\text{order\_id}, \text{buyer\_id}, \text{sku})$ 遵守 $o \to b$（候选键为 `(order_id, sku)`），合法事实只有 `(41, 7, 'P7')` 和 `(43, 7, 'P8')`。若按非键属性 `buyer_id` 误拆成 `r_ob(order_id, buyer_id)` 和 `r_bs(buyer_id, sku)`，交集 `{buyer_id}` 不是任一表的超键；自然连接会把 `buyer_id = 7` 的订单与商品交叉配对，吐出 4 行结果，凭空多出 `(41, 7, 'P8')` 与 `(43, 7, 'P7')` 两行假交易。若按决定项 `order_id` 拆成 `r_ob` 与 `r_os(order_id, sku)`，交集 `{order_id}` 是 `r_ob` 的超键，连接精确还原原两行。四表分拆每一步的交集（`sku`、`buyer_id`、`order_id`）皆为拆出表主键，配以非空外键防止内连接丢行，即可在全部合法数据上保无损[^pg-constraints]。
 
-```mermaid title="自然连接能否还原两行订单" description="两笔订单 41、43 的买家都是 7，商品分别是 P7、P8。用买家 buyer_id 重连会得到四种组合；用订单号 order_id 重连，每笔订单只配回自己的商品。"
-flowchart TB
- rows["原始订单、买家、商品<br/>(41, 7, P7)<br/>(43, 7, P8)"]
- rows --> buyer["共用 buyer_id<br/>(order_id, buyer_id)<br/>(buyer_id, sku)"]
- rows --> ord["共用 order_id<br/>(order_id, buyer_id)<br/>(order_id, sku)"]
- buyer --> bad["重连得 4 行<br/>多出 41–P8、43–P7"]
- ord --> good["重连得 2 行<br/>还原 41–P7、43–P8"]
- class rows resource
- class bad risk
- class good result
-```
-
 以下查询可在 PostgreSQL 18 或 SQLite 3 中执行。保存为 `lossy_vs_lossless.sql`，在 `sqlite3 :memory:` 会话中执行 `.read lossy_vs_lossless.sql`，即可直接看到两条事实怎样被有损连接放大成四行，又怎样在按决定项拆分后精确还原：
 
 ```sql title="lossy_vs_lossless.sql"
@@ -319,6 +307,19 @@ $$
 2. $\text{specialist} \to \text{sku}$（每位专员只专精一款商品）
 
 它的两个候选键分别是 $(\text{customer}, \text{sku})$ 与 $(\text{customer}, \text{specialist})$。由于第二条右侧 `sku` 属于主属性，整张表满足 3NF；但 `specialist` 非超键，不满足 BCNF[^design]。若按 `specialist -> sku` 拆成 `specialist_sku(specialist PK, sku)` 与 `customer_specialist(customer, specialist, PK(customer, specialist))` 两张 BCNF 表，连接固然无损、专员到商品也不重复，却把第一条依赖的三个属性撕进了两张表：只要把专精 `P7` 的两名专员 `Alice` 与 `Bob` 同时分给 `Cust-7`，两张表的单表主键都会顺利放行，直到两表连接才暴露同一 `(Cust-7, P7)` 竟对应了两名专员[^design]。
+
+从客户沿两条路径各走一次，第一段边来自客户派单表，第二段来自专员商品表。两条路径在同一商品处会合。
+
+```mermaid title="两张 BCNF 表怎样放过同一客户的重复派单" description="Cust-7 分别指派给 Alice 和 Bob，两位专员各自只负责 P7。两张表里的键都合法，连接后却出现两条从 Cust-7 到 P7 的路径，违反每个客户每种商品至多一名专员的约束。"
+flowchart TB
+ customer["客户 Cust-7"]
+ customer -->|派单| alice["专员 Alice"]
+ customer -->|派单| bob["专员 Bob"]
+ alice -->|专精| sku["商品 P7"]
+ bob -->|专精| sku
+ class customer,sku resource
+ class alice,bob actor
+```
 
 实际落库通常二选一：
 

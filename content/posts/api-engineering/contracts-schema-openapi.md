@@ -115,21 +115,6 @@ components:
 
 **实体标签**（entity tag，ETag）标识资源选定表述的特定版本。客户端先 `GET` 拿到强标签 `ETag: "v1"`，更新时带上 `If-Match: "v1"`。RFC 9110 §8.8.3.2 规定 **`If-Match` 必须采用强比较函数**：哪怕弱标签 `W/"v1"` 与强标签 `"v1"` 的主体字符相同，强比较也一律判定不匹配[^if-match]。`If-Match` 也可以列出多个标签，其中任一个与当前强标签匹配即可。`*` 单独使用时只检查资源是否有当前表述。要避免覆盖其他客服刚保存的备注，应发送读取时取得的具体标签。读缓存常用的 `If-None-Match` 与 `304 Not Modified` 则采用弱比较，见[HTTP 缓存与 Cookie](/posts/networking/http-evolution-tls-handshake-https/#http-缓存与-cookie)。
 
-```mermaid title="两名客服基于同一 ETag 发起并发写" description="甲和乙都读到 v1。甲携带 If-Match v1 成功写入并推进到 v2；乙随后携带旧的 v1 提交，服务端返回 412 而不覆盖甲的备注。"
-sequenceDiagram
- participant A as 客服甲
- participant S as 备注服务
- participant B as 客服乙
- A->>S: GET /orders/ord_1001/note
- S-->>A: 200 OK, ETag: "v1"
- B->>S: GET /orders/ord_1001/note
- S-->>B: 200 OK, ETag: "v1"
- A->>S: PUT /orders/ord_1001/note, If-Match: "v1"
- S-->>A: 204 No Content, ETag: "v2"
- B->>S: PUT /orders/ord_1001/note, If-Match: "v1"
- S-->>B: 412 Precondition Failed (Problem Details)
-```
-
 如果比较版本后允许另一请求先写，两个请求仍可能基于同一个旧版本通过检查。多实例部署时，要把比较与更新合到一个[线性化点](/posts/concurrency/deadlock-livelock-correctness/#线性化点完整操作何时生效)。例如以订单编号和旧版本号为 `WHERE` 条件执行 `UPDATE`，再检查是否更新了一行。鉴权、请求语法和资源定位等常规检查先于前置条件求值；存在性或权限错误要走各自的响应流程[^if-match]。本例中甲和乙要求写入不同内容，乙收到 `412` 后应重新读取备注，决定怎样合并。若重复请求所要的变更已经生效，RFC 9110 也允许服务端直接报告成功[^if-match]。
 
 这里的版本号由存储层分配，每次改变表述都推进。若同一资源提供不同编码的表述，强标签还得区分这些变体[^if-match]。RFC 9110 §9.3.4 规定，成功的 `PUT` 只有原样保存请求表述，才可以直接返回对应的 `ETag`。如果保存前重排了 JSON 字段或补填了默认值，客户端需要重新 `GET` 才能拿到新表述的标签[^put]。
@@ -138,19 +123,16 @@ sequenceDiagram
 
 开发时用手写 Mock 模拟备注接口，前端测试可能全部通过，但真实服务已经换了错误码或响应字段。这类差异称为**模拟响应漂移**（mock drift）。
 
-CI 可以分别检查 OpenAPI 定义是否发生破坏性变更，以及真实服务是否履行客户端依赖的交互。
+假设备注服务改了 `412` 的响应正文。这项改动如果写进 OpenAPI，要比较新旧文档。如果只改了实现，就要把客服前端依赖的交互发给真实服务，看看它怎样应答。
 
-```mermaid mobile-direction="TB" title="OpenAPI Diff 与消费者驱动契约（CDC）双层门禁" description="消费端单测生成 Pact 契约，提供端 CI 同时执行 OpenAPI 破坏性变更检查（oasdiff）与 Pact 契约回放验证，分别检验文档变更与已记录交互。"
-flowchart LR
- consumer["消费端单测<br/>(客服前端)"] -->|生成实际交互契约| broker["Pact Broker /<br/>契约仓库"]
- spec["OpenAPI 3.1 PR"] -->|oasdiff 静态检查| gate["提供端 CI 门禁"]
- broker -->|回放消费者预期交互| gate
- provider["备注服务真实实现"] --> gate
- gate -->|两项全过| deploy["允许合并与发布"]
- class consumer,provider actor
- class broker,spec resource
- class gate state
- class deploy result
+```mermaid title="CI 怎样检查备注接口的两种变化" description="左路比较两版 OpenAPI 的兼容性。右路使用前端测试生成的 Pact 契约，对新服务回放并核对响应。两项检查均通过，这个合并条件才成立。"
+flowchart TB
+  spec["新旧 OpenAPI"] --> diff["oasdiff<br/>比较定义"]
+  pact["前端生成 Pact"] --> replay["对服务回放<br/>核对响应"]
+  diff --> gate["两项均通过"]
+  replay --> gate
+  class spec,pact resource
+  class gate result
 ```
 
 - OpenAPI 静态破坏性检查（如 `oasdiff`）：在 Pull Request 阶段对比基准与新版本 OpenAPI 文档，自动拦截删除端点、新增必填请求字段、删除必填响应字段或收窄请求枚举等破坏性变更[^oasdiff]。
@@ -161,7 +143,7 @@ flowchart LR
 
 ### 实验：过期写入是否改变了备注？
 
-用 Python 标准库的 SQLite 内存数据库，可以直接观察条件更新影响的行数。实验只含一个已存在、已授权的备注，使用一种表述。甲和乙都持有从同一强标签解析出的版本号 1。先提交甲，再提交乙，正好重现时序图里的顺序。保存为 `note.py`，运行 `python note.py`。
+用 Python 标准库的 SQLite 内存数据库，可以直接观察条件更新影响的行数。实验只含一个已存在、已授权的备注，使用一种表述。甲和乙都持有从同一强标签解析出的版本号 1。先提交甲，再提交乙，比较两次更新各命中了几行。保存为 `note.py`，运行 `python note.py`。
 
 ```python title="note.py"
 import sqlite3

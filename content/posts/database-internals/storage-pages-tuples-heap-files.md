@@ -52,14 +52,19 @@ NAND 闪存按页编程、按更大的块擦除。闪存转换层可以把修改
 
 **堆文件**（heap file）不保证元组按主键排序。为了在 8 KiB 页内同时存放变长记录、回收碎片而不破坏外部索引指针，PostgreSQL 采用**槽位页**（slotted page）[^layout][^slotted-text]。每条行版本的物理地址 `ctid` 为 `(block_number, offset_number)`，其中块号从 0 计，行内**槽号**（`OffsetNumber`，指向对应的行指针槽位，而非字节偏移）从 1 计[^ctid]。
 
-```text
-0        24       32                          8040          8152       8192
-| header | #1  #2 |        free space         | tuple #2    | tuple #1 |
-                  ^ lower                     ^ upper                  ^ special
-#1 -> offset 8152, length 36       #2 -> offset 8040, length 109
+把后文实验里的两条 `ctid` 放回同一页：订单 907 占槽 1，908 占槽 2。比较槽号和元组的起始偏移，可以看出哪里还放得下下一条订单。
+
+```mermaid title="第 0 块的空闲空间如何从两端缩小" description="低地址一端，24 字节的页头后排着两个 4 字节的槽。高地址一端，槽 1 指向偏移 8152，槽 2 指向偏移 8040；下一次插入将从两端消耗中间的空闲空间。"
+flowchart TB
+  slots["页首 0<br/>槽 1、2<br/>向高地址"]
+  tuples["页尾 8192<br/>907：8152，36 B<br/>908：8040，109 B<br/>向低地址增长"]
+  slots -->|下界 32| free["空闲区<br/>8008 B"]
+  tuples -->|上界 8040| free
+  class slots,tuples resource
+  class free state
 ```
 
-对照后文 PostgreSQL 18.6 实验第 0 块实测值：前 24 字节是固定页头 `PageHeaderData`；4 字节**行指针**（line pointer，`ItemIdData`）从左向右增长至 `pd_lower = 32`；元组字节从页尾向左增长至 `pd_upper = 8040`；堆页末尾没有索引专用数据，所以 `pd_special = 8192`（而 B+ 树页的 `pd_special` 指向末尾 16 字节 `BTPageOpaqueData` 存放右链与层级）[^layout]。
+对照后文 PostgreSQL 18.6 实验第 0 块实测值：前 24 字节是固定页头 `PageHeaderData`；每个**行指针**（line pointer，`ItemIdData`）占 4 字节，两个行指针使 `pd_lower` 增至 32；元组从页尾向低地址填入，使 `pd_upper` 降至 8040。堆页末尾没有索引专用数据，所以 `pd_special = 8192`（而 B+ 树页的 `pd_special` 指向末尾 16 字节 `BTPageOpaqueData` 存放右链与层级）[^layout]。
 
 | 页头字段 | 大小 | 内核职责 |
 | --- | ---: | --- |
@@ -158,27 +163,22 @@ FSM 只提供并发提示，不作空间预留。不同写入者采用轮转指�
 
 每个帧另有一个 `BufferDesc` 描述符。原子状态字记录固定计数、访问计数、脏页位 `BM_DIRTY`、有效位 `BM_VALID` 和正在 I/O 的标记 `BM_IO_IN_PROGRESS`。页内容由轻量级读写闩锁（LWLock）`content_lock` 保护[^buffers]。
 
-若两后端同时访问同一块冷页，胜出者分配帧后置 `BM_IO_IN_PROGRESS` 并发起读取；随后在散列表里命中该帧的后端一旦看到 `BM_IO_IN_PROGRESS` 仍置位（且未 `BM_VALID`），现代 PostgreSQL 不再像早年版本那样争用每帧 I/O 闩锁，而是通过 `WaitIO` 挂到该帧关联的**条件变量**（condition variable）上休眠，待 `BM_IO_IN_PROGRESS` 清除后检验 `BM_VALID` 已就绪才继续加 `content_lock`（若前一次读取失败则重起读取），避免重复读或读入半页[^buffers]。
+假设甲、乙两个后端都要查订单 907，第 0 块还没进缓冲池。甲先找到一个可用帧，发起读取。乙随后查到同一帧时，如何判断里面的页能否使用？
 
-```mermaid title="请求数据页时，何时等待 I/O 或先刷 WAL" description="BufferTag 命中时先固定帧；若 BM_IO_IN_PROGRESS 置位且未有效，则在帧条件变量上等待至 I/O 完成且 BM_VALID 就绪。未命中时选取可替换帧；若旧页为脏页，先保证 WAL 已持久化至其 pd_lsn，再写回旧页并读入目标块，最后加内容闩锁。"
-flowchart TB
- map{"BufferTag 命中？"}
- map -->|是| pin["固定已有帧"]
- pin --> io{"目标页已有效？"}
- io -->|否| wait["等待进行中的读取<br/>或发起读取；失败则报错或重试"]
- io -->|是| lock["加内容闩锁 content_lock"]
- wait -->|已就绪| lock
- map -->|否| frame["选取并固定替换帧"]
- frame --> dirty{"旧页为脏页？"}
- dirty -->|是| wal["检查 flushed LSN<br/>不足则刷到 pd_lsn"]
- wal --> write["写回旧页"]
- write --> read["读入目标块<br/>清除进度位并置 BM_VALID"]
- dirty -->|否| read
- read --> lock
- class map,io,dirty state
- class wait,wal,write resource
- class lock result
+```mermaid title="两个后端同时读取第 0 块" description="从上往下看，乙在甲读完之前就固定了同一帧。它在帧的条件变量上等待，收到通知后复查有效位，两次查找共用一次成功的读盘。"
+sequenceDiagram
+  participant A as 后端甲
+  participant F as 缓冲帧
+  participant B as 后端乙
+  A->>F: 固定，发起读取
+  B->>F: 固定，发现读取中
+  B->>F: 等待页就绪
+  A->>F: 读完，置有效位
+  F-->>B: 唤醒
+  B->>F: 复查后加闩锁
 ```
+
+当 `BM_IO_IN_PROGRESS` 已置位且 `BM_VALID` 未置位时，乙通过 `WaitIO` 在帧的**条件变量**（condition variable）上休眠。甲完成 I/O 后清除进度位。乙醒来后重新检查 `BM_VALID`，确认页有效才获取 `content_lock`；若前一次读取失败，则可重新发起读取[^buffers]。
 
 务必分清内存固定、页内容闩锁与事务锁三层契约[^buffers]：
 

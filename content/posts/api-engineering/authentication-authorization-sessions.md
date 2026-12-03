@@ -28,24 +28,18 @@ BFF 会话 Cookie 必须启用 `Secure` 和 `HttpOnly`。RFC 10017 还建议 `Sa
 
 BFF 为每次登录生成随机 `code_verifier`，只把它的 `S256` 挑战值随授权请求发给授权服务器。换码时服务器重算挑战值，并与给这一授权码登记的值比对。RFC 9700 要求公共客户端使用 **PKCE**（Proof Key for Code Exchange），并推荐机密客户端也启用。重定向 URI 须精确匹配预登记值，原生应用的本机回环 URI 有端口例外[^pkce][^bcp]。
 
-```mermaid title="客服登录后第一次读取订单" description="BFF 在换码前核对浏览器登录事务，验证 ID Token 后设置会话。浏览器随后用会话访问 BFF，BFF 才将订单访问令牌交给订单 API。"
+跟踪同一次登录的两条路线：授权请求和回调经过浏览器，原始 `code_verifier` 留在 BFF，直到后端直接换码时才发送。
+
+```mermaid title="PKCE 的挑战值和原始 verifier 各走哪条路" description="BFF 经浏览器发送 S256 挑战值，授权服务器将它绑定到授权码。回调通过 state 校验后，BFF 直接提交授权码和原始 verifier，并完成客户端认证。授权服务器重新计算挑战值，匹配后才签发令牌。"
 sequenceDiagram
- participant B as 浏览器
- participant C as 工作台 BFF
+ participant C as BFF
  participant A as 授权服务器
- participant R as 订单 API
- B->>C: 登录
- C-->>B: 跳转，带 S256 挑战、state、nonce
- B->>A: 请求授权并登录
- A-->>B: 跳转到已登记的回调地址
- B->>C: 回调，带 code 和 state
- C->>C: 核对并消费本次登录事务
- C->>A: 授权码、verifier、客户端认证
+ C->>A: 经浏览器送挑战值
+ A-->>C: 回调：code、state
+ Note over C: 校验回调
+ C->>A: 换码：code、verifier
+ Note over A: 重算挑战值
  A-->>C: ID Token 与访问令牌
- C->>C: 验证 ID Token
- C-->>B: 设置新的会话 Cookie
- B->>C: 用会话读取订单
- C->>R: 携带订单 API 的访问令牌
 ```
 
 BFF 把 `state`、`code_verifier` 和 `nonce` 存在与发起登录的浏览器绑定的短期事务中。回调时先核对 `state`，再用原 `code_verifier` 换码。收到 ID Token 后，核对签名、签发者、包含 BFF 客户端 ID 的受众、过期时间，以及本次发送的 `nonce`。完整规则还覆盖多个受众和 `azp` 的处理。跨站回调需要能关联到原浏览器的短期事务，部署时要按回调方法核对关联 Cookie 的 `SameSite` 行为。登录成功后创建新的会话标识，登出时使服务端会话失效[^pkce][^oidc][^rfc10017]。
@@ -116,7 +110,19 @@ assert read_order("mei", read, "A", "ord_1001") == (403, None)
 print("policy checks passed")
 ```
 
-切到乙店时，甲店订单号在乙店索引下查不到，客服仍能读取乙店的订单。最后一次调用带有相同的读取 scope，但甲店已经移除了成员关系，服务因此拒绝。这里逐次查成员表；真实服务若缓存角色，就要把缓存失效所需的时间计入撤权承诺。
+固定客服、读取 scope 和订单号，只改变当前店铺或成员关系。下面两次读取都会失败，沿各自的分支可以看到请求在哪一步停止。
+
+```mermaid title="同一张甲店订单为什么一次返回 404，一次返回 403？" description="切到乙店后，客服仍有乙店的查单权，但用乙店和 ord_1001 一起查不到订单，返回 404。若仍选甲店却已被移出甲店，成员检查就返回 403，无需查询订单。"
+flowchart TB
+ request["客服读 ord_1001"] --> switched["切到乙店<br/>有查单权"]
+ request --> revoked["仍选甲店<br/>成员资格已撤销"]
+ switched --> absent["乙店查无此单<br/>404"]
+ revoked --> denied["无权查甲店<br/>403"]
+ class request actor
+ class absent,denied result
+```
+
+实验逐次查成员表。真实服务若缓存角色，就要把缓存失效所需的时间计入撤权承诺。
 
 [^bcp]: [RFC 9700（BCP 240）](https://www.rfc-editor.org/rfc/rfc9700) 规定公共客户端的 PKCE、授权回调地址匹配和刷新令牌保护要求。
 [^rfc10017]: [RFC 10017 §6.1.3](https://www.rfc-editor.org/info/rfc10017/) 规定 BFF 会话 Cookie 的 `Secure` 和 `HttpOnly` 要求，以及 `SameSite=Strict`、主机和路径范围与前缀建议。

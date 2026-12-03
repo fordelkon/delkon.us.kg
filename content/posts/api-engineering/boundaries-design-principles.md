@@ -15,17 +15,6 @@ tags: ["api", "networking", "go"]
 
 假设表里的 `internal_id = 42` 关联明细，`status_code = 2` 表示已付款。一旦客户端依赖 `status_code == 2`，重排内部枚举也会变成接口变更。这里用公开编号 `"ord_1001"` 与客户端交互，由服务端将状态码翻译成 `paid`。创建订单时，客户端提交商品和数量，金额由服务端查价计算。每次通过公开编号访问订单，还要做[对象级访问检查](/posts/api-engineering/authentication-authorization-sessions/#对象级访问控制)。
 
-```mermaid mobile-direction="TB" title="订单表怎样映射成一个资源" description="客户端只提交币种、商品和数量；服务端查价并把订单与明细映射为公开表述。内部主键与状态编码不进入响应。"
-flowchart LR
- input["创建请求<br/>currency, sku<br/>quantity"] --> service["订单服务<br/>校验数量、查价、换算状态"]
- orders[("orders<br/>internal_id<br/>status_code")] --> service
- items[("order_items<br/>order_internal_id<br/>unit_price_cents")] --> service
- service --> view["订单表述<br/>id: ord_1001, status<br/>total_cents, items"]
- class service actor
- class orders,items resource
- class view result
-```
-
 ### 写入哪些字段，读取哪些字段
 
 创建订单时，客户端提交币种、商品编码与数量。服务端查到单价为 29,900 分，数量为 2，算出 `total_cents` 为 59,800 分，再生成公开编号 `"ord_1001"` 与初始状态 `pending`。显式的**数据传输对象**（Data Transfer Object，DTO）列出接口可读、可写的字段。给数据库加审计列时，响应字段因此无需跟着变。
@@ -81,17 +70,19 @@ RFC 9110 §9.2 分别定义方法的**安全性**（safety）、**幂等性**（
 - `204 No Content` 表示操作已完成。按 RFC 9110，响应不带消息体，也不发送 `Content-Length`。响应头仍可携带资源元数据，例如[条件写返回的新 `ETag`](/posts/api-engineering/contracts-schema-openapi/#用-openapi-31-描述可观察行为)[^success]。
 - `202 Accepted` 表示订单服务已接收导出请求。作业尚未完成，最终可能失败。RFC 9110 §15.3.3 建议响应说明当前状态，并指向**状态监视器**（status monitor）[^success]。本例通过响应头 `Location` 给出 `/exports/exp_2001`，供客户端轮询。
 
-```mermaid title="202 Accepted 与导出作业状态监视闭环" description="POST /exports 返回 202 与状态监视地址 Location；客户端后续轮询 GET /exports/exp_2001，查询成功即返回 200，作业自身状态在 queued、running 与终态之间推进。"
-stateDiagram-v2
- [*] --> Queued : POST /exports 返回 202 + Location
- Queued --> Running : worker 领取作业
- Running --> Succeeded : 生成文件，GET 返回 200 与下载地址
- Running --> Failed : 作业失败，GET 返回 200 与失败详情
- Succeeded --> [*]
- Failed --> [*]
-```
+假设导出过程中磁盘写入失败。沿同一个作业地址看两次轮询，留意哪些信息来自 HTTP 状态码，哪些来自响应正文。
 
-`GET /exports/exp_2001` 返回 HTTP `200 OK` 而正文里写 `"status":"failed"` 并不矛盾：`200` 表达的是「查询作业状态这次读操作成功了」，作业本身是否成功则由资源表述承载。
+```mermaid title="导出失败时，两次轮询为什么都返回 200？" description="客户端只提交一次导出。第一次查询时作业还在运行，第二次查询时作业已经失败。两次 GET 都成功读到了当时的作业状态。"
+sequenceDiagram
+ participant C as 客户端
+ participant S as 导出服务
+ C->>S: POST /exports
+ S-->>C: 202，附作业地址
+ C->>S: GET 作业地址
+ S-->>C: 200 · running
+ C->>S: GET 同一地址
+ S-->>C: 200 · failed
+```
 
 对照两个成功响应里的 `Location`，可以看出客户端下一次请求的是哪种资源。以下省略其余头字段。
 

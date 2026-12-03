@@ -68,22 +68,18 @@ $$
 
 在主库系统视图 `pg_stat_replication` 中，每个直连物理备库对应四个进度位置[^stats]。首列 `sent_lsn` 仅表示主库 `walsender` 发往网络套接字的字节偏移，不是备库收件回执；其余三列则是备库 `walreceiver` 周期回传的进度（回传本身亦有往返延迟）[^stats]：
 
-```mermaid title="提交记录在主备之间的四个 LSN 与进度回传" description="主库 walsender 发送 WAL 推进 sent_lsn；备库 walreceiver 接收并写入页缓存后推进 write_lsn，落盘与恢复重放分别推进 flush_lsn 与 replay_lsn，再由 walreceiver 将后三项进度回传主库；待 replay_lsn 越过 COMMIT 末尾，新快照才能看见订单。"
+```mermaid title="一笔订单的提交记录到达了哪里" description="sent_lsn 由主库记录，其余三个位置由备库回报。沿箭头追踪这段 WAL，提交记录刷盘后仍需重放，新快照才能读到订单。"
 flowchart TB
- walsender["主库 walsender<br/>发送 WAL · sent_lsn"]
- walreceiver["备库 walreceiver<br/>写页缓存 · write_lsn"]
- flush["备库 WAL 落盘<br/>flush_lsn"]
- replay["恢复进程重放<br/>replay_lsn"]
- visible["新快照可见订单"]
- walsender -->|WAL 字节流| walreceiver
- walreceiver --> flush
- flush --> replay
- replay --> visible
- replay -.->|共享内存回报 replay_lsn| walreceiver
- walreceiver -.->|周期回传 write/flush/replay| walsender
- class walsender,walreceiver actor
- class flush,replay state
- class visible result
+  sent["主库已发送<br/>sent_lsn"]
+  subgraph standby["备库回报的进度"]
+    written["已写页缓存<br/>write_lsn"] --> flushed["已写入持久存储<br/>flush_lsn"]
+    flushed --> replayed["已重放<br/>replay_lsn"]
+  end
+  sent --> written
+  replayed -->|已重放提交记录| visible["新快照可见订单"]
+  class sent actor
+  class written,flushed,replayed state
+  class visible result
 ```
 
 设订单 42 的提交记录末尾在 `0/3004B78`。`write_lsn` 越过该位置，仅说明字节写入备库内核页缓存，掉电仍可能丢失；`flush_lsn` 越过该位置且开启 `fsync=on`，证明这笔事务已在备库持久化，宕机后可用于恢复，但此时只读 SQL 仍可能查不到它；只有 `replay_lsn` 也越过 `0/3004B78`，备库恢复进程才把页变更和事务提交位应用到位，此后新开启的查询快照才能看见订单 42[^stats][^standby]。这与我们在[《传输层》](/posts/networking/transport-tcp-udp-socket-quic/#tcp-的序号确认与重传)区分「TCP 收到 ACK」和「应用进程处理完数据」是同一层边界。
@@ -182,21 +178,14 @@ PostgreSQL 用**时间线**（timeline）标定历史分叉[^rewind]。初始集
 
 **围栏令牌**（fencing token）将脆弱的时间判断替换成单调递增整型代次检验[^fencing]：协调器每次选出新主都分配严格更大的 `epoch`（如 1 升为 2），并将令牌随每一次存储写或代理请求下发。存储节点或数据库网关在本地持久化自己见过的最大令牌 `highest_epoch`，任何携带 `req.epoch < highest_epoch` 的迟到写请求都在目标端被强硬拒收[^fencing]。至此，物理时钟漂移或进程长停顿不再破坏数据安全：
 
-```mermaid title="时钟租约停顿与存储端围栏令牌拦截" description="旧主 N1 因长停顿越过租约期后苏醒并带着旧 epoch=1 写入；在 N2 尚未把 epoch=2 写入存储前的窗口期旧包仍可能溜过，一旦存储节点持久推进 highest_epoch=2，旧主迟到写入即被当场拒收。"
-sequenceDiagram
- participant N1 as 旧主 N1 (epoch=1)
- participant Coord as 协调器 etcd
- participant N2 as 新主 N2 (epoch=2)
- participant Store as 存储节点 (highest_epoch)
- N1->>Store: write(epoch=1, order:42)
- Store-->>N1: ACCEPTED (highest_epoch=1)
- Note over N1: 检查租约后暂停 12s，恢复后沿用旧判定
- Coord->>N2: 租约到期，授出新任期 epoch=2
- Note over N1,Store: 围栏屏障窗口：N2 落盘前 N1 旧包仍可能溜过
- N2->>Store: write(epoch=2, _fence=N2)
- Store-->>N2: ACCEPTED (highest_epoch=2)
- N1->>Store: 苏醒迟到写入 write(epoch=1, order:43)
- Store-->>N1: REJECTED stale epoch=1 < 2
+```mermaid title="新主的围栏令牌何时生效" description="旧主暂停期间，协调器授予新主令牌 2。如果旧主醒来便带令牌 1 写入，同一个请求能否成功取决于它和新主的围栏写入哪个先到存储端。"
+flowchart TB
+  old["旧主醒来<br/>携令牌 1 写订单 43"]
+  old -->|新主尚未安装 2| before["存储端记录 1<br/>可接受旧写入"]
+  old -->|新主已持久登记 2| after["存储端记录 2<br/>拒绝旧写入"]
+  class old actor
+  class before risk
+  class after result
 ```
 
 例如 Patroni 可在失去领导者锁而无法及时降级时，用看门狗在期限内重启旧主。它保护该节点上的 PostgreSQL 进程。若系统还允许旧客户端向外部共享存储直接发写入，那个写入目标也要核验权限。新主可以先向受保护的目标安装新代次，等目标确认后再开放流量[^patroni][^fencing]。
@@ -214,14 +203,13 @@ sequenceDiagram
 
 一个 $N = 2f + 1$ 节点的 Raft 集群最多容忍 $f$ 台节点故障。任意时刻，每个节点处于三种角色之一，并维护单调递增的**任期**（term）编号[^raft]：
 
-```mermaid title="Raft 节点角色转换与任期推进" description="节点初始为跟随者；若在选举超时时间内未收到有效心跳则自增任期转入候选者并发起投票。候选者获本任期多数票后成为领导者；收到本任期领导者的有效心跳则回到跟随者。候选者和领导者遇到更高任期也会退回跟随者。"
+```mermaid title="Raft 节点怎样开始或退出选举" description="从 Follower 开始读。超时发起选举会增加任期，再度超时则重新竞选。候选者收到本任期领导者的有效心跳要退让，候选者或领导者发现更高任期也要退让。"
 stateDiagram-v2
-  [*] --> Follower: 启动
-  Follower --> Candidate: 超时，任期加一
-  Candidate --> Candidate: 再超时，任期加一
-  Candidate --> Leader: 获多数票
-  Candidate --> Follower: 有效心跳或更高任期
-  Leader --> Follower: 发现更高任期
+  Follower --> Candidate: 选举超时
+  Candidate --> Candidate: 再次超时
+  Candidate --> Leader: 多数票
+  Candidate --> Follower: 心跳或新任期
+  Leader --> Follower: 更高任期
 ```
 
 协议核心围绕两个 RPC 运转：`Candidate` 群发 `RequestVote`（携带 `term`、`candidateId` 以及末端日志坐标 `(lastLogIndex, lastLogTerm)`）；`Leader` 群发 `AppendEntries`（空包充当心跳；请求携带前驱坐标 `(prevLogIndex, prevLogTerm)` 与 `leaderCommit`）[^raft]。利用随机化选举超时（如 150 ms–300 ms），集群能快速打破选票平分，通常由先超时的少数候选者一轮拿齐多数票。
@@ -245,21 +233,17 @@ Raft 的安全性由三条紧密咬合的不变量保障[^raft]：
 
 ### Figure 8 安全性陷阱：为什么不能直接统计旧任期副本数提交
 
-即使旧任期条目此刻已复制到绝大多数节点，领导者也不能仅靠数副本数直接提交。Raft 论文 Figure 8 用 5 节点（S1–S5）给出了经典反例[^raft]：
+Raft 论文 Figure 8 把同一个五节点集群停在两个时刻。沿两条分支分别判断：如果 S1 此刻崩溃，日志末端还在任期 3 的 S5 能从谁那里拿到选票？只数旧条目的副本，两次看到的都是 3 份[^raft]。
 
-```mermaid mobile-direction="TB" title="Raft Figure 8：旧任期条目为何不能直接计数提交" description="任期 4 的 S1 虽把旧任期 2 条目复制到 3/5 多数派，但若直接提交则 S5 仍可凭更高末端任期 3 胜选任期 5 并覆写它；只有先提交当前任期 4 的条目，才能安全间接提交旧条目并阻断 S5。"
-flowchart LR
- base["任期 4：S1 复制 old:t2 至 S1/S2/S3<br/>（已占 3/5 副本，S5 持有 rival:t3）"]
- bad["若直接提交 old:t2 后 S1 崩溃<br/>S5(t3) 仍可当选任期 5 并覆写"]
- good["先复制并提交当前任期 noop:t4<br/>S1/S2/S3 末端任期升至 4"]
- safe["间接提交 old:t2 与 noop:t4<br/>S5 无法拿到多数票，历史安全"]
- base -->|违例：按旧任期计数| bad
- base -->|安全规则：等 currentTerm 多数派| good
- good --> safe
- class base state
- class bad risk
- class good actor
- class safe result
+```mermaid title="Raft 为什么要等当前任期的条目复制到多数派" description="S1 在任期 4 已将任期 2 的旧条目复制到 5 个节点中的 3 个。此时 S5 的日志末端任期是 3，它仍可能获选。等任期 4 的条目也写入多数派，S5 才会因日志落后失去当选机会。"
+flowchart TB
+  base["S1、S2、S3<br/>都已有任期 2 条目"]
+  base -->|S1 此时崩溃| lose["S5 可获选<br/>覆写旧条目"]
+  base -->|S1 继续复制| noop["任期 4 的 no-op<br/>到达多数派"]
+  noop --> safe["提交 no-op<br/>连同旧条目一起提交"]
+  class base,noop state
+  class lose risk
+  class safe result
 ```
 
 按时间线逐步拆解这段过程：

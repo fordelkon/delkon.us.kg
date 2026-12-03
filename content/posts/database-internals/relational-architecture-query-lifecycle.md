@@ -100,6 +100,19 @@ R \div S &= K - \pi_c(M).
 \end{aligned}
 $$
 
+假设礼包只有 P7、P8 两件商品。沿每位客户的两条线检查购买记录，只要有一条虚线，这位客户就会出现在 $\pi_c(M)$ 里。
+
+```mermaid title="哪位客户买齐了礼包？" description="客户 7 买过 P7 和 P8。客户 8 只买过 P7，所以缺失配对集合 M 只含 (8, P8)。从候选客户 7、8 中减去 8，关系除法的结果只剩 7。"
+flowchart LR
+ a["客户 7"] --> a7["已购 P7"]
+ a --> a8["已购 P8"]
+ b["客户 8"] --> b7["已购 P7"]
+ b -.-> b8["缺少 P8"]
+ class a,b actor
+ class a7,a8,b7 resource
+ class b8 risk
+```
+
 最后减去至少缺一件商品的客户，对应 SQL 中的双重 `NOT EXISTS`（不存在该客户没买过的礼包商品）。注意两点边界：第一，$K = \pi_c(R)$ 只覆盖至少买过一件商品的客户，零订单客户不会进入 $K$；第二，若除数礼包为空集 $S = \emptyset$，则 $K \times S = \emptyset$、$M = \emptyset$，数学除法退化为整个 $K$（而在 SQL 中对 `customers` 表写双重 `NOT EXISTS` 时，因空集全称量词恒真，会返回全部客户，包括零订单客户）。
 
 再看如何统计每位姓名以 `L` 开头的客户有多少笔待支付订单。设 $C_L = \sigma_{\text{name LIKE 'L\%'}}(\rho_c(\text{customers}))$ 为姓名以 `L` 开头的客户集合，$O_p = \sigma_{\text{status = 'pending'}}(\rho_o(\text{orders}))$ 为待支付订单集合，$\theta$ 为连接条件 $c.\text{id} = o.\text{customer\_id}$，将连接结果记为 $J$，再按客户编号统计订单数：
@@ -245,17 +258,7 @@ PostgreSQL 通过角色（role）、模式（schema）和对象权限落实**基
 
 授权之外，客户端通过**预处理语句**（prepared statement）与参数占位符（`$1` 或 `?`）向驱动传递模板与绑定值[^pg-prepare][^py-bind]。以 PostgreSQL 的 Extended Query 协议为例，`Parse` 阶段仅解析带占位符的 SQL 模板并结合列类型推导 `$1` 类型[^pg-types]，`Bind` 阶段把参数作为标量装入槽位并选定执行计划，即便传入 `"unknown-customer"` 也绝不会重入词法解析改写语法树[^pg-prepare]。
 
-```mermaid title="PostgreSQL Extended Query 中 Parse 与 Bind 的结构隔离" description="在 PostgreSQL Extended Query 协议（Parse -> Bind -> Execute）中，Parse 仅解析带占位符的 SQL 模板，Bind 将参数作为标量写入门户并选定 Generic 或 Custom 计划，无法改写语法结构。"
-sequenceDiagram
- participant C as 客户端驱动
- participant S as PostgreSQL 后端
- C->>S: Parse（SQL 模板含占位符 $1）
- Note over S: Parse/Analyze 解析语法树并推导 $1 静态类型
- C->>S: Bind（绑定标量参数，如整数 7）
- Note over S: 参数仅作标量绑定；选定 Generic 或 Custom 计划生成门户
- C->>S: Execute（执行已绑定的门户）
- S-->>C: DataRow / CommandComplete
-```
+例如，客户端在 Bind 消息中传入订单号 7，后端据此建立门户（portal）。随后客户端发送 Execute，指定要执行的门户。
 
 SQLite 的 `sqlite3_prepare_v2()` 编译字节码，`sqlite3_bind_*()` 填入参数。在参数值可能改变索引选择的情况下，首次 `sqlite3_step()` 可以自动重新编译语句。重选访问路径仍保留原来的 SQL 结构[^sqlite-capi]。PostgreSQL 选择专用或通用计划时也面临参数倾斜，见[统计与计划选择](/posts/database-internals/query-processing-execution/#直方图mcv独立性假设与参数化计划)[^pg-prepare]。
 
@@ -359,28 +362,21 @@ ROLLBACK;
 
 ### 查询生命周期与核心子系统协作
 
-SQL 文本进入引擎后依次经过解析、语义分析、重写、代价规划、执行算子并与事务和缓冲存储子系统协同[^db-arch][^pg-query]。其中语义分析阶段查询的元数据（表、列、索引与约束定义）就存放在**系统目录**（system catalog）中——无论 PostgreSQL 的 `pg_class` 还是 SQLite 的 `sqlite_schema`，其本质都是可用关系操作与 SQL 查询的关系表[^pg-catalog][^sqlite-schema]：
+SQL 文本进入引擎后依次经过解析、语义分析、重写、代价规划、执行算子并与事务和缓冲存储子系统协同[^db-arch][^pg-query]。其中语义分析阶段查询的元数据（表、列、索引与约束定义）就存放在**系统目录**（system catalog）中——无论 PostgreSQL 的 `pg_class` 还是 SQLite 的 `sqlite_schema`，其本质都是可用关系操作与 SQL 查询的关系表[^pg-catalog][^sqlite-schema]。
 
-```mermaid title="从 SQL 到结果集的执行路径" description="上半部跟踪查询如何取得结果行。写入分支以 PostgreSQL 的本地同步提交为例，提交确认要等待相应日志持久化，数据页可以另行写回。"
+沿开头的订单查询往下看，订单页可能已经在内存里。如果用户接着把订单改为已支付，确认本地同步提交又要等哪一次 I/O？
+
+```mermaid title="查询订单与提交更新各要等什么" description="执行器扫描订单时，缓冲池命中有效页便可取用，缺页才需从数据文件读入。本地同步提交则等待 WAL 持久化到提交记录末尾。"
 flowchart TB
- client["连接与认证"] --> parse["解析 SQL 语法树"]
- parse --> analyze["查系统目录（例如 pg_class）<br/>解析名称与类型"]
- analyze --> rewrite["重写查询<br/>展开视图"]
- rewrite --> plan["结合统计信息<br/>选择物理计划"]
- plan --> exec["执行器运行算子<br/>使用快照与锁"]
- exec -->|发起扫描或修改| access["访问方法<br/>堆扫描或索引扫描"]
- access -->|请求页帧| buffer["缓冲池读写数据页"]
- disk["数据文件"] -.->|缺页读入| buffer
- buffer -->|返回页帧| access
- access -->|返回元组| exec
- exec -->|只读查询返回| result["向客户端返回行或状态"]
- exec -->|记录受 WAL 保护的修改| wal["WAL 缓冲与日志文件"]
- wal -->|本地同步提交的日志已持久化| result
- buffer -.->|对应 WAL 持久化后可写回脏页| disk
- class client actor
- class analyze,plan,exec state
- class buffer,wal,disk resource
- class result result
+ scan["查询订单"] --> buf["缓冲池"]
+ buf -->|页有效| rows["读元组"]
+ buf -->|缺页| disk["读盘"]
+ disk --> rows
+ write["更新订单"] --> wal["写 WAL"]
+ wal -->|刷至提交记录末尾| ack["确认提交"]
+ class scan,write actor
+ class disk,wal resource
+ class rows,ack result
 ```
 
 写回脏页前必须持久化覆盖该修改的日志。脏页可以早于或晚于事务提交写回，只读查询也无需经过写事务的提交分支[^pg-wal]。

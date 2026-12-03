@@ -24,18 +24,6 @@ tags: ["caching", "python"]
 | **失效**（invalidation） | 写方得知源数据已经变化 | 主动删除缓存键或提升版本约束，阻止旧副本继续复用 |
 | **容量淘汰**（capacity eviction） | 进程内存或权重达到上限 | 按替换策略驱逐一个或多个已有条目以腾出空间 |
 
-```mermaid title="从回源结果到条目退出" description="回源拿到的结果可以在准入阶段被拒绝写入；接纳进缓存的条目则会在到达过期时限、收到主动失效或遭遇容量压力时分别沿三条独立路径退出。"
-flowchart TB
- source["回源得到商品记录"] --> admission{"准入过滤器接纳？"}
- admission -->|否| bypass["仅返回本次请求"]
- admission -->|是| entry["写入缓存并记录到期时刻"]
- entry -->|到达期限| expiry["逻辑过期"]
- entry -->|收到失效通知| invalidate["主动失效"]
- entry -->|容量不足且被选中| eviction["容量淘汰"]
- class entry state
- class expiry,invalidate,eviction result
-```
-
 **固定 TTL**（fixed TTL）从回填完成后起算，命中不改变到期时刻。**滑动 TTL**（sliding TTL）则在每次命中时延后到期时间，适合在条目一段时间没人访问后释放空间。
 
 例如，读者先查到旧价，商家随后提交新价并删键，读者最后才把旧价写回缓存。此时新条目虽然还有完整的 60 秒 TTL，里面的价格却已过时。若采用滑动 TTL，持续命中还会反复延长这份旧值的寿命。改价与回填的先后关系见[旁路缓存的失效竞态](/posts/caching-systems/cache-database-consistency-patterns/#旁路缓存的失效竞态与延迟双删)。
@@ -145,6 +133,19 @@ Redis 7.2.4 通过 `maxmemory-policy` 指定候选范围与排序方式[^redis-e
 
 - 划出很小一块容量（例如总容量的 1%）作为**准入窗口**（通常采用 LRU），所有新回源条目先无条件进入窗口，直接吸收短期内连续爆发的重复读取；
 - 只有当准入窗口写满、把一条旧条目挤向容积占大头的主缓存（采用 SLRU 试用段/保护段管理）时，才由 TinyLFU 把这个出窗者与主缓存待淘汰者比较频次，胜者留、败者出局。
+
+假设窗口和主缓存都满了。跟着新键 `D` 入窗，再看谁与主缓存中的 `B` 争位置。图中数字是近期频次的估计值。
+
+```mermaid title="W-TinyLFU 中谁与主缓存的条目比较频次？" description="新键 D 先在窗口获得位置。被挤出窗口的 C 才是准入候选。C 的估计频次为 1，主缓存中待替换的 B 为 4，因此 C 出局，B 留在主缓存。"
+flowchart TB
+  insert["D 写入已满窗口"]
+  insert --> candidate["窗口挤出 C<br/>估计频次 1"]
+  candidate --> compare["比较 C 与 B<br/>1 < 4"]
+  victim["主缓存选出 B<br/>估计频次 4"] --> compare
+  compare --> keep["拒绝 C，保留 B<br/>D 仍在窗口"]
+  class insert,candidate,victim resource
+  class keep result
+```
 
 Caffeine 使用 W-TinyLFU，并按观测命中率调整窗口和主缓存的容量占比。读路径可把访问事件放入条带化缓冲区，竞争时允许丢弃部分策略样本。写事件必须可靠保留，走单独的写缓冲；批量维护用一次加锁处理多次更新。这里允许损失的是频次或顺序样本，业务读到的值仍从缓存映射取得[^caffeine]。
 

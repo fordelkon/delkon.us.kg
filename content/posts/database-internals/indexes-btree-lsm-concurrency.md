@@ -152,26 +152,22 @@ $$
 1. **分层合并**（leveled compaction）是 RocksDB 的默认策略。L0 的文件键区间可以互相重叠。从 $L_1$ 往下，同一层的文件键区间互不重叠，容量目标逐层乘以 $T$。例如 $T=10$ 时，下一层容量目标为上一层的十倍。某一层超出目标后，选中的文件与下一层键区间重叠的文件一起归并重写。
 2. **大小分层 / 通用合并**（Size-Tiered / Universal Compaction）：保留多段按新旧排序的有序段，攒够若干体量相近段或空间放大触及阈值时再整批并成更大段，大幅降低重写次数。
 
-```mermaid title="LSM 的写入、分层合并与点查" description="写入经 WAL 和活跃 MemTable 冻结为 Immutable MemTable 后刷成 L0，合并逐层下推版本。墓碑须保留到无更老值、也无快照依赖时。点查依次检索活跃与不可变 MemTable，再用范围和 Bloom 过滤器逐层排除文件。"
+点查先找活跃和不可变内存表，再按新到旧检查 L0 的候选文件，随后逐层查找。文件的键范围和 Bloom 过滤器可以排除候选项。假设内存和 L0 均未命中，底层段 S1 仍存有 `909=paid`。中间层 S2、S3 合并时如何处理 `909=DEL`，会改变这次查询的结果。
+
+```mermaid title="墓碑如何阻止点查读回订单旧值" description="点查 909 时，读到可见的删除记录即可返回键不存在。若合并提前丢弃墓碑，查询就会继续向下，读到旧版本 paid。"
 flowchart TB
- subgraph write["写入与合并"]
-  w["写 WAL<br/>写活跃 MemTable"] --> imm["冻结为 Immutable<br/>MemTable"]
-  imm --> l0["刷为 L0<br/>键范围可重叠"]
-  l0 --> l1["合并至 L1 及以下<br/>每层内范围互斥"]
-  l1 --> drop["满足回收条件<br/>才丢弃墓碑"]
- end
- subgraph read["点查 · 找到即止"]
-  q["查活跃 MemTable"] --> qimm["查 Immutable<br/>MemTable"]
-  qimm --> r0["按新旧查 L0"]
-  r0 --> rn["逐层定位文件<br/>范围与 Bloom 过滤"]
- end
- class w,q actor
- class imm,qimm state
- class l0,l1 resource
- class drop result
+  seek["查合并后的中间层"]
+  seek -->|保留墓碑| deleted["909 = DEL"]
+  deleted --> absent["键不存在"]
+  seek -.->|误删墓碑| deeper["查底层 S1"]
+  deeper --> stale["误返回 paid"]
+  class seek actor
+  class deleted,deeper resource
+  class absent result
+  class stale risk
 ```
 
-合并的正确性红线在**墓碑安全消除**：若底层段 S1 仍存有 `909=paid`，而中间层 S2、S3 合并时就擅自丢掉 `909=DEL`，后续查询穿透到 S1 就会令已删订单死而复生！常见的充分条件是该键在更深层没有被遮蔽的版本，同时丢弃墓碑及本轮合并的旧值不会改变任一活跃快照的可见结果[^snapshot]。反过来，如果一批携带大量墓碑的中间层 SSTable 长期没有遇到同键区间的新写入，这些墓碑也会久留不去、拖累扫描与空间。为此 RocksDB 在分层合并与块表模式下默认开启 `periodic_compaction_seconds`（默认 30 天），定期把超龄 SSTable 主动推入后续合并以回收滞留墓碑与过期数据[^compact]。此外，一旦前台写入长期跑赢后台合并，L0 堆积或待合并字节触顶就会触发**写停顿**（Write Stalls），将写延迟背压传导回前台线程[^stalls]。
+**墓碑安全消除**的一个充分条件是该键在更深层没有被遮蔽的版本，同时丢弃墓碑及本轮合并的旧值不会改变任一活跃快照的可见结果[^snapshot]。反过来，如果一批携带大量墓碑的中间层 SSTable 长期没有遇到同键区间的新写入，这些墓碑也会久留不去、拖累扫描与空间。为此 RocksDB 在分层合并与块表模式下默认开启 `periodic_compaction_seconds`（默认 30 天），定期把超龄 SSTable 主动推入后续合并以回收滞留墓碑与过期数据[^compact]。此外，一旦前台写入长期跑赢后台合并，L0 堆积或待合并字节触顶就会触发**写停顿**（Write Stalls），将写延迟背压传导回前台线程[^stalls]。
 
 ### 放大模型、B+ 树与 LSM 工程对照
 

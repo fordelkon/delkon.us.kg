@@ -71,20 +71,21 @@ gRPC over HTTP/2 的一次调用尝试占一条 HTTP/2 流。每个方向可以�
 
 每条 gRPC 消息带 5 字节前缀：1 字节压缩标志、4 字节大端序无符号长度，随后才是消息内容。若标志为 1，长度表示压缩后内容的字节数，该消息按 `grpc-encoding` 指定的算法解压。HTTP/2 的 `DATA` 帧可以承载半条、一条或多条带前缀的消息。应用据前缀切消息；传输层独立切帧[^wire]。
 
-```mermaid title="一次成功的订单状态回放" description="简图省略部分必需头字段。客户端发送请求后结束发送方向，服务端仍可传回多条消息。最后的 grpc-status 为 0，客户端才知道回放成功完成。"
-sequenceDiagram
- participant C as 客户端
- participant S as 订单服务
- C->>S: HEADERS：调用 Watch
- C->>S: DATA：请求，END_STREAM
- S-->>C: HEADERS：HTTP 200
- S-->>C: DATA：paid、shipped 两条消息
- S-->>C: 尾部 HEADERS：grpc-status 0，END_STREAM
+以实验中的 `OrderKey` 为例，假设发送端恰好在字符串之前切帧。第一帧到达时，接收端已经知道消息有多长，但还读不出订单号。
+
+```mermaid title="一个 OrderKey 如何跨两个 HTTP/2 DATA 帧" description="两帧属于同一条流。首帧的 gRPC 前缀声明载荷长 10 字节，随后只有 Protobuf 标签 0a 和字符串长度 08。次帧补上 8 字节订单号，接收端才收齐这一条消息。"
+flowchart TB
+  first["首帧载荷 · 7 字节<br/>5 字节前缀 + 0a 08<br/>消息体已收 2 / 10 字节"]
+  second["次帧载荷 · 8 字节<br/>ord_1001<br/>消息体收齐 10 字节"]
+  first --> second
+  second --> decoded["解出 OrderKey<br/>id = ord_1001"]
+  class first,second resource
+  class decoded result
 ```
 
 `HEADERS` 中的字段通过 HPACK 编码。`DATA` 负载另受流窗口和连接窗口约束；窗口耗尽后，发送方要等对端用 `WINDOW_UPDATE` 补足额度才能继续。慢读者可能使发送停顿。即使其他流还有自己的窗口，各流仍共享有序 TCP 字节流，丢包重传也可能延迟它们[^http2][^hpack]。
 
-图中 HTTP 状态为 `200` 时，客户端只收到了初始响应头。接下来可能读到部分订单状态，最后仍收到非零 `grpc-status`。也可能在一开始便收到同时携带最终状态的头字段（Trailers-Only），例如服务端立即发现订单不存在。连接异常关闭且最终状态缺失时，客户端必须将调用视为失败[^wire]。
+在 `Watch` 调用中，客户端发完请求就能结束自己的发送方向，服务端仍可陆续发回订单状态。HTTP `200` 初始响应头只表示服务端开始响应。即使已经读到部分状态，最后仍可能收到非零 `grpc-status`。也可能在一开始便收到同时携带最终状态的头字段（Trailers-Only），例如服务端立即发现订单不存在。连接异常关闭且最终状态缺失时，客户端必须将调用视为失败[^wire]。
 
 ## 截止时间、错误与重试
 

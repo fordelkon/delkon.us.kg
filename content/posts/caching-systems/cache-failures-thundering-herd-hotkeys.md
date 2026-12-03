@@ -34,19 +34,6 @@ $$
 
 例如，`A17` 的商品详情是 16 KiB，受到每秒 50,000 次读取。即使每次都命中，缓存节点也要发送约 781 MiB/s 的正文，相当于约 6.55 Gbit/s，另外还有协议和连接开销。这类读热键首先消耗缓存节点的资源。库存扣减或计数更新造成的写热键则要承担写入压力。
 
-```mermaid title="四类缓存异常在请求路径上的分叉" description="请求先抵达缓存分片，热键直接在分片侧耗尽带宽或 CPU。回源流量再按原因分叉：根本不存在的键形成穿透，单键过期并发形成击穿，成批到期或节点失联形成雪崩。" mobile-direction="TB"
-flowchart LR
-  req["并发请求"] --> shard{"路由至目标缓存分片"}
-  shard -->|热键高并发或大载荷| hotkey["热点键：单分片 CPU 或网卡打满"]
-  shard -->|未命中或缓存故障后回源| fork{"回源成因"}
-  fork -->|键在源站也不存在| pen["缓存穿透：负缓存或过滤器拦截"]
-  fork -->|单热键刚到期或被删| brk["缓存击穿：singleflight 与提前刷新"]
-  fork -->|大批同刻到期或分片不可达后转回源| ava["缓存雪崩：分桶抖动与回源预算"]
-  class req actor
-  class shard,fork state
-  class hotkey,pen,brk,ava risk
-```
-
 ## 拦截无效回源：负缓存与布隆过滤器
 
 ### 负缓存的边界与键空间隔离
@@ -108,7 +95,19 @@ $$
 
 ### 实验：让等待者独立取消
 
-这里直接调用 Go 的 `singleflight`，两个请求争用同一个商品键。用通道暂停回源，确保第一个请求取消时第二个已加入。在一个空目录中保存为 `main.go`，依次运行 `go mod init example/cacheflight`、`go get golang.org/x/sync@v0.10.0`、`go run .`。该版本要求 Go 1.18 或更新版本。
+这里直接调用 Go 的 `singleflight`，两个请求争用同一个商品键。用通道暂停回源，确保第一个请求取消时第二个已加入。沿时间线从上往下读，注意甲退出等待时，共享的加载还没有返回。
+
+```mermaid title="首个等待者取消后，谁还能取到价格？" description="甲为 A17 启动加载，乙在加载结束前加入。甲取消自己的等待后，加载继续，乙最终读到价格 79。整段过程中只执行一次加载。"
+sequenceDiagram
+  participant W as 等待端
+  participant G as 同键加载组
+  W->>G: 甲发起加载 A17
+  W->>G: 乙加入同一加载
+  W->>W: 甲取消等待
+  G-->>W: 乙读到 79
+```
+
+在一个空目录中保存为 `main.go`，依次运行 `go mod init example/cacheflight`、`go get golang.org/x/sync@v0.10.0`、`go run .`。该版本要求 Go 1.18 或更新版本。
 
 ```go title="main.go"
 package main

@@ -13,17 +13,16 @@ tags: ["database", "go", "python"]
 
 路由器先确定请求属于哪个分片，再由该分片的主库处理。图中的实线跟踪请求和复制，虚线表示一段键范围迁往新分片；跨分片原子提交还需要协调多个主库，后面的两阶段提交图单独展开这条路径[^distributed]。
 
-```mermaid title="分片路由、复制和迁移各连接哪些节点" description="路由器按键把请求发往对应的主分片 A 或 B；各主分片通过 WAL 独立同步各自的备库，分片间的键范围迁移由虚线表示 B 向新分片 C 移交部分键空间。"
+```mermaid title="分片路由、复制与键范围迁移" description="路由器按键选择主库。A、B 的备库各自接收所属主库的 WAL。只有虚线跨越分片，表示 B 将部分键的所有权移交给 C。"
 flowchart TB
- router["路由器 · 按键定位"]
- router --> orders["A · 订单主库"]
- router --> stock["B · 库存主库"]
- orders -->|WAL 复制| repA["A 的备库"]
- stock -->|WAL 复制| repB["B 的备库"]
- stock -.->|迁移键范围| shardC["C 接管部分键"]
- class router actor
- class orders,stock resource
- class repA,repB,shardC state
+  router["路由器"] --> orders["主库 A<br/>订单"]
+  router --> stock["主库 B<br/>库存"]
+  orders -->|WAL| repA["备库"]
+  stock -->|WAL| repB["备库"]
+  stock -.->|移交| shardC["C"]
+  class router actor
+  class orders,stock,repA,repB resource
+  class shardC result
 ```
 
 ### 声明式表分区与编译期、执行期裁剪
@@ -162,6 +161,25 @@ $$
 5. 陈旧路由器拦截与重定向：由于 B 在第 3 步已先一步推进了本地代次并放弃 `[50, 75)`，即便随后发生短暂网络分区，缓存着旧目录 `epoch = 1` 的路由器只要继续把针对租户 `52` 的读写发往 B，B 就能确定地比对本地代次与归属范围，当场拒绝并返回 `StaleConfig` / 重定向响应，强制调用方刷新路由目录后重试 C[^routing]。
 6. 异步安全清理：确认不再有旧快照长读请求停留在 B 的 `[50, 75)` 范围后，后台异步删除 B 上已迁出的孤立数据[^migrate]。
 
+把订单 `502` 和 `503` 放在屏障两侧。跟踪下面每次写入的落点，就能看出为什么 C 必须补上最后一笔增量，而 B 必须拒绝迟到的旧路由。
+
+```mermaid title="迁移期间，订单 502 和 503 分别由谁接收" description="B 在屏障前接受 502，屏障后把它补到 C。503 在屏障期间须重试。交割后即使客户端仍访问 B，B 也会拒绝旧路由，只有 C 能接下这笔写入。"
+sequenceDiagram
+  participant B as 源分片 B
+  participant R as 路由器
+  participant C as 目标分片 C
+  B->>C: 快照含 501
+  R->>B: 写 502，成功
+  Note over B: 立起写屏障
+  R->>B: 写 503
+  B-->>R: RETRY
+  B->>C: 补齐 502
+  Note over B,C: B 交出范围，目录切到 C
+  R->>B: 旧路由重试 503
+  B-->>R: STALE_ROUTE
+  R->>C: 刷新路由，写 503
+```
+
 以下三个状态机用 Go 标准库表达，分别保存为各自的 `.go` 文件并执行 `go run 文件名.go`。第一个程序按顺序安排一次迟到的写：第一次复制之后把订单 `502` 写入 B，立起屏障后再次复制小范围，模拟增量日志已经追平的结果。模型省略网络、磁盘及路由目录的共识协议。
 
 ```go title="shard_epoch.go"
@@ -254,23 +272,20 @@ new owner: [501 502 503]
 
 ### 两阶段提交的阻塞边界、3PC 与现代加固
 
-若一次下单必须在分片 A 写入订单记录，同时在分片 B 扣减库存，且业务要求要么全成、要么全退，直接先后执行两个独立本地 `COMMIT` 会在中间留下一道致命故障裂口。2PC 引入事务协调者（Transaction Manager），通过投票与持久化决议把多片提交绑定成原子动作[^distributed]：
+若一次下单必须在分片 A 写入订单，同时在分片 B 扣减库存，两个独立的本地 `COMMIT` 可能只完成一个。2PC 让事务协调者（Transaction Manager）收集两个分片的投票，再记下同一份决议[^distributed]。沿库存分片这条泳道看：从它投出 `YES` 到收到决议，中间即使断联，谁有权决定释放库存锁？
 
-```mermaid title="两阶段提交中，分片从何时开始等待决议" description="两个分片先持久化准备记录，再投 YES。从投票到获知决议，分片必须保留锁。协调者收到两票后先持久化 COMMIT，再通知分片；若通知中断，可按这份记录恢复。"
+```mermaid title="两阶段提交中库存分片持锁等待的区间" description="订单和库存分片各自投票。图中只跟踪库存分片：它持久化准备记录后投 YES，并保持行锁。协调者收到全部 YES 后持久化 COMMIT，即使随后断联也能重发这份决议。"
 sequenceDiagram
-  participant A as 订单分片
   participant TM as 协调者
-  participant B as 库存分片
-  TM->>A: PREPARE
+  participant B as 库存分片 B
   TM->>B: PREPARE
-  A-->>TM: 已准备，YES
-  B-->>TM: 已准备，YES
-  Note over A,B: 分片持锁，等待最终决议
+  Note over B: 持久化准备记录
+  B-->>TM: YES
+  Note over B: 持锁等待
+  Note over TM: 收齐两票
   Note over TM: 持久化 COMMIT
-  TM->>A: COMMIT
   TM->>B: COMMIT
-  A-->>TM: 已提交
-  B-->>TM: 已提交
+  B-->>TM: 已提交并放锁
 ```
 
 2PC 虽然保证了原子性，却带有经典的高阻塞风险，关键在于分清参与者崩溃与协调者崩溃的后果差异[^distributed]：
@@ -380,15 +395,16 @@ after orders: 1 stock: 3
 
 无论采用编排式还是协同式，只要服务先提交本地业务表再向消息队列发送领域事件或补偿命令，两者之间就同样存在崩溃丢消息的裂口；工程上必须通过[事务发件箱与 CDC 投递](/posts/database-internals/denormalization-query-oriented-modeling/#双写原子性陷阱与事务发件箱)把业务状态更新与事件记录写进同一本地 ACID 事务，再以至少一次语义投递出去[^saga-io]。
 
-```mermaid mobile-direction="TB" title="Saga 的可补偿前缀、枢轴分界与逆向补偿" description="枢轴之前的每一步都可低成本语义撤回：T1 预留库存与 T2 建待定订单各自本地提交；若支付方明确拒绝枢轴步 T3 的扣款，编排器按逆序调用幂等补偿 C2 与 C1 收敛。一旦跨越枢轴，只能带幂等键重试推进 T4 确认订单，不再回退。"
-flowchart LR
-  t1["T1 预留库存<br/>(可补偿步)"] -->|推进| t2["T2 建待定单<br/>(语义锁 PENDING)"]
-  t2 -->|进入枢轴| t3["T3 外部扣款<br/>(枢轴事务)"]
-  t3 -->|成功: 不再回退| t4["T4 确认订单<br/>(可重试推进)"]
-  t3 -.->|明确拒绝: 逆序补偿| c2["C2 取消订单<br/>(幂等撤销)"]
-  c2 -.->|幂等重试直到收敛| c1["C1 释放库存<br/>(归还可用量)"]
-  class t1,t2,t4 actor
-  class t3 state
+```mermaid title="Saga 如何处理扣款成功、拒付和超时" description="下单后，只有明确拒付才按与下单相反的顺序补偿。超时期间保留待定订单和预留库存，用同一支付幂等键查证或重试。扣款成功后持续重试确认订单，直到完成。"
+flowchart TB
+  t1["T1 预留库存"] --> t2["T2 建待定订单"]
+  t2 --> t3["T3 请求扣款"]
+  t3 -->|超时| t3
+  t3 -->|已扣款| t4["T4 确认订单"]
+  t3 -.->|明确拒付| c2["C2 取消订单"]
+  c2 -.-> c1["C1 释放库存"]
+  class t1,t2,t3 state
+  class t4 result
   class c2,c1 risk
 ```
 

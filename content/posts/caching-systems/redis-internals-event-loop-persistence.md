@@ -83,24 +83,21 @@ Redis 7.2.4 的普通键空间命令在主线程上串行执行。一条 `HGETAL
 - Redis 7.2.4 的 `io-threads` 默认值是 1。调大后可让其他线程分担套接字写入，启用 `io-threads-do-reads` 还可分担读取和解析。普通命令仍由主线程执行，这个版本的 TLS 连接不支持多线程 I/O[^conf][^redis-tls]。
 - Redis 8.0 重做了 I/O 线程，启用后可分担读、写和解析，也支持 TLS。它改变了收发阶段的并行方式；两个客户端对同一个普通 Hash 的修改仍由主线程逐条执行[^redis8][^redis-tls]。
 
-```mermaid title="命令执行与后台保存" description="以 Redis 7.2.4 默认单 I/O 线程为例，普通命令在主线程生成回复。BGSAVE 派生子进程写快照，之后修改仍共享的页可能触发写时复制。"
-flowchart TB
- client["客户端 socket"] --> loop["主线程 ae 事件循环<br/>收发事件与 beforeSleep"]
- loop --> exec["主线程执行命令<br/>生成回复"]
- exec --> loop
- exec -->|BGSAVE 触发 fork| shared["父子初始共享内存页"]
- shared --> child["后台子进程<br/>读取快照写 RDB"]
- shared -->|首次修改仍共享的页| cow["可能触发写时复制（COW）"]
- child --> disk["磁盘 I/O 带宽"]
- class client,loop,child actor
- class exec state
- class shared,disk resource
- class cow risk
-```
-
 ## 持久化、fork 写时复制与复制缓冲基础
 
-`BGSAVE` 将保存工作交给子进程。主线程仍需创建子进程，后续写入也可能使父子原本共享的内存页分开。
+`BGSAVE` 将保存工作交给子进程。如果父进程随后修改一页共享内存，子进程写进快照的会是哪一份内容？从 fork 时的共享页沿两条分支分别看。
+
+```mermaid title="后台保存时，父子进程各自看到哪一页？" description="fork 后两个进程最初映射到同一个物理页。若父进程在页仍共享时写入，写时复制使父进程得到私有页。子进程仍可读取原页，将 fork 时的内容写入 RDB。"
+flowchart TB
+  page["fork 完成<br/>父子共享原页"]
+  page --> parent["父进程写页<br/>写时复制"]
+  page --> child["子进程<br/>读取原页"]
+  parent --> live["私有页<br/>含新的修改"]
+  child --> snapshot["RDB 快照<br/>含原页数据"]
+  class page resource
+  class parent,child actor
+  class live,snapshot result
+```
 
 <span id="对照实验后台保存期间的写延迟"></span>
 
