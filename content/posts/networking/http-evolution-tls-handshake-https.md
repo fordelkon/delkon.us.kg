@@ -82,11 +82,25 @@ HTTP/1.1 的持久连接不需要靠 `Connection: Keep-Alive` 才开启；连接
 
 ### 握手消息与协议协商
 
-以使用证书认证、没有 HelloRetryRequest 的常见 TLS 1.3 完整握手为例，客户端通常经过一次 TLS 网络往返（1-RTT）后即可发送应用数据；此前的 DNS、TCP 握手不包含在这个 1-RTT 里，重试等条件也可能增加往返[^5]。本例使用**临时椭圆曲线迪菲-赫尔曼密钥交换**（Elliptic Curve Diffie-Hellman Ephemeral，ECDHE），两端在 `ClientHello` 与 `ServerHello` 中用 `key_share` 交换各自的临时公钥，从而获得**前向保密**（Forward Secrecy，FS）。双方在 `ServerHello` 后以**基于 HMAC 的密钥派生函数**（HMAC-based Key Derivation Function，HKDF）从共享秘密导出握手流量密钥。此后，握手消息以**带关联数据的认证加密**（Authenticated Encryption with Associated Data，AEAD）保护[^5]。
+以 TCP 已建连、用证书认证服务端的 TLS 1.3 完整握手为例。本例关闭 ECH，没有 HelloRetryRequest、客户端证书或早期数据[^5]。在没有会话密钥的抓包里，图中哪些消息可读？客户端何时能发 HTTP 请求？
 
-`CertificateVerify` 用证书对应的私钥对握手上下文签名，证明持有该私钥，并把身份绑定到本次握手；证书链与服务名检查仍须另行完成。双方各自的 `Finished` 则校验握手记录并确认掌握相应密钥。本例客户端没发送证书，验证它的 `Finished` 不等于认证特定客户端身份。客户端发出自己的 `Finished` 后才能发送普通应用数据；服务端发出自己的 `Finished` 后可以先发送，不一定要等客户端的 `Finished` 到达[^5]。
+```mermaid title="TLS 1.3 从哪条消息开始加密？" description="两个 Hello 交换临时公钥。随后服务端用握手密钥保护协商结果、证书和 Finished。客户端验证后发送自己的 Finished，接下来的 HTTP 请求使用应用流量密钥。"
+sequenceDiagram
+ participant C as 客户端
+ participant S as 服务端
+ C->>S: ClientHello · key_share 和候选 ALPN
+ S-->>C: ServerHello · key_share
+ Note over C,S: 双方导出握手流量密钥
+ S-->>C: EncryptedExtensions · 选定 ALPN
+ S-->>C: Certificate、CertificateVerify、Finished
+ Note over C: 检查证书、服务名、签名和 Finished
+ C->>S: Finished
+ C->>S: 加密的 HTTP 请求
+```
 
-因此，在这条 TLS 1.3 连接上抓包时，读取服务端证书链需要握手流量密钥；TLS 1.2 的初次完整证书握手在切换到新密码状态前发送证书消息[^5][^tls12]。
+两端用**临时椭圆曲线迪菲-赫尔曼密钥交换**（Elliptic Curve Diffie-Hellman Ephemeral，ECDHE）取得共享秘密，再用**基于 HMAC 的密钥派生函数**（HKDF）导出握手流量密钥。这次临时密钥交换提供**前向保密**（Forward Secrecy）。从 `EncryptedExtensions` 起，握手消息受**带关联数据的认证加密**（AEAD）保护。要从抓包中读出 TLS 1.3 的证书链，需要握手流量密钥；TLS 1.2 初次完整握手的证书则在切换密码状态前发送[^5][^tls12]。
+
+`CertificateVerify` 的签名把证书私钥绑定到本次握手。两端的 `Finished` 分别验证握手记录和相应密钥。服务端发出自己的 `Finished` 后就可以发送应用数据；客户端通常在一个 TLS 往返后发出自己的 `Finished` 并发送请求。DNS 与 TCP 建连用时另计[^5]。
 
 - **服务器名称指示**（Server Name Indication，SNI）：客户端用 `server_name` 扩展告诉服务器要访问的名字，使同一地址上的服务可以选择配置和证书；SNI 本身不认证身份[^6]。
 - **应用层协议协商**（Application-Layer Protocol Negotiation，ALPN）：在本次握手中选定应用协议。[DNS HTTPS 记录中的 `alpn` 参数](/posts/networking/dns-resolution-caching-encrypted-queries/#域名空间与常见资源记录)可供客户端事先发现服务支持的候选协议。未启用 ECH 时，旁观者可以从 `ClientHello` 读出 `h2`、`http/1.1` 等候选。服务端的最终选择受 `EncryptedExtensions` 保护[^7]。
@@ -131,52 +145,17 @@ HTTP/3 使用 UDP 承载 QUIC。应用数据位于受保护的 1-RTT 包体中�
 
 ### 用记录视图区分 TLS 头和密文
 
-对齐到 TLS 1.3 密文记录起点后，可以用下面的 C 函数读取一条完整记录。输入来自 TCP 已重组的字节流，可能还没攒够一条记录，也可能跟着下一条。示例校验 5 字节公开头部并返回输入不足、头部无效或已收齐完整记录[^tls-record]。
+假设已对齐一条 TLS 1.3 加密记录的起点，重组后的 TCP 字节流以 `17 03 03 00 20` 开头。抓包者能读出三个公开字段[^tls-record]。
 
-```c
-#include <stddef.h>
-#include <stdint.h>
+| 字节（十六进制） | 含义 |
+| --- | --- |
+| `17` | 外层类型 23，各类受保护内容共用这个类型 |
+| `03 03` | 固定兼容版本字段，实际版本由握手协商 |
+| `00 20` | 两字节网络字节序长度，后面有 32 字节密文 |
 
-struct TlsCiphertextView {
-    const uint8_t *encrypted_record;
-    size_t size;
-    size_t consumed;
-};
+如果当前只收到 20 字节，其中 5 字节是头部、15 字节是密文，还差 17 字节。这条记录总长为 37 字节，按从零开始的偏移计，下一条记录从 37 开始。密文长度还包含内层类型和认证开销，不能据此推算 HTTP 正文长度。
 
-enum TlsReadResult { TLS_COMPLETE, TLS_NEED_MORE, TLS_INVALID_HEADER };
-
-enum TlsReadResult read_tls_ciphertext(const uint8_t *bytes, size_t size,
-                                      struct TlsCiphertextView *record) {
-    const size_t header_size = 5;
-    if (bytes == NULL || record == NULL) {
-        return TLS_INVALID_HEADER;
-    }
-    if (size < header_size) {
-        return TLS_NEED_MORE;
-    }
-
-    size_t length = ((size_t)bytes[3] << 8) | bytes[4];
-    // RFC 9846 §5.2 fixes outer opaque_type=23, legacy_record_version=0x0303,
-    // and bounds TLSCiphertext length to 2^14 + 256 bytes (16640).
-    if (bytes[0] != 23 || bytes[1] != 0x03 || bytes[2] != 0x03 ||
-        length == 0 || length > (1u << 14) + 256u) {
-        return TLS_INVALID_HEADER;
-    }
-    // Subtract before comparing so (header_size + length) cannot overflow size_t.
-    if (size - header_size < length) {
-        return TLS_NEED_MORE;
-    }
-
-    *record = (struct TlsCiphertextView){
-        .encrypted_record = bytes + header_size,
-        .size = length,
-        .consumed = header_size + length,
-    };
-    return TLS_COMPLETE;
-}
-```
-
-按 TLS 1.3 的 `TLSCiphertext` 规则，`legacy_record_version` 不用于版本协商、统一固定为 `0x0303`，且整个 5 字节公开头部（`opaque_type`、`legacy_record_version` 与 `length`）会作为 AEAD 的关联数据（`additional_data`）参与解密认证[^tls-record]。成功时 `consumed` 给出下一条记录的起始偏移。视图借用原缓冲区，使用期间须保留它。这里的 `TLS_COMPLETE` 只表示已收齐头部声明的字节；内层类型、实际长度及密文真实性要在 TLS 实现中完成解密与认证后确认。明文握手记录和 QUIC 包使用各自的格式。
+端点解密时把这 5 字节头部作为 AEAD 关联数据参与认证。收齐声明的长度只解决了记录定界，内层内容及其真实性要等认证成功后才能确定[^tls-record]。
 
 ## 端到端可见性边界：谁能看到什么？
 
@@ -244,18 +223,7 @@ openssl s_client \
 
 检查实际协商的 TLS 版本、密码套件、收到的对端证书及验证结果，同时记录命令退出状态。这条命令既不强制 TLS 1.3，也不发送 HTTP 请求；ALPN 选中 `h2` 只表示协商出了应用协议，不等于已收到 HTTP/2 响应。
 
-若要明确测试不发送 SNI，在 OpenSSL 3 下使用独立命令：
-
-```bash frame="code"
-openssl s_client \
-  -connect example.com:443 \
-  -noservername \
-  -verify_hostname example.com \
-  -verify_return_error \
-  -alpn h2,http/1.1 </dev/null
-```
-
-自 OpenSSL 1.1.1 起，省略 `-servername` 时可从 `-connect` 中的 DNS 名自动填写 SNI，因此“删掉该参数”不能证明未发 SNI。第二条命令仍检查 `example.com` 的证书名字，单独改变的是是否发送 SNI。服务端可能返回适用证书、默认证书，也可能直接拒绝握手。
+做无 SNI 对照时，在同一条命令中把 `-servername example.com` 换成 `-noservername`，保留 `-verify_hostname example.com`。自 OpenSSL 1.1.1 起，仅省略 `-servername` 时，工具仍可从 `-connect` 的 DNS 名自动填写 SNI。只改变 SNI 后，观察服务端是否改选证书或拒绝握手[^openssl]。
 
 :::caution[一行 `Verify return code: 0` 和退出码 `0` 都不能单独证明握手成功]
 未收到对端证书时，OpenSSL 的证书验证结果仍可为 `X509_V_OK`（`Verify return code: 0`）[^openssl-result]。例如在 OpenSSL 3.6.1 中用 `-noservername -verify_return_error` 探测拒绝无 SNI 握手的服务器时，服务端返回 `SSL alert number 40` 中断握手，但命令仍可能打印 `Verify return code: 0 (ok)`、密码套件为 `Cipher is (NONE)`，并以退出码 `0` 结束。因此必须同时核对：是否实际收到对端证书、密码套件是否为非 `(NONE)`、协议与 ALPN 协商结果以及退出状态。

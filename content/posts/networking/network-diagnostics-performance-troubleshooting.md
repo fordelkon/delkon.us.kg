@@ -127,23 +127,21 @@ IP 分片在 NAT、防火墙等环境中有脆弱性，协议设计常尽量控�
 
 ### 反馈丢失与 PMTUD 黑洞
 
-如果反馈在路径中被过滤，发送端可能反复发送过大的包，而小包仍能通过。黑洞能否自行恢复取决于发送端的探测或回退机制。
+同一条 IPv4 路径上，小包能通过、1500 字节包却反复重传。要确认 PMTUD 黑洞，需要追踪去程的大包和回程的 ICMP 两条线索[^pmtu4]。
 
-```mermaid title="PMTUD 黑洞：数据和反馈分别在哪里丢失" description="IPv4 小包先成功通过。路径上的瓶颈接口 MTU 为 1400 字节，路由器丢弃 1500 字节的 DF 包。返回的 ICMP 在过滤点终止。发送端未获知较小的 MTU，若没有有效回退，重传仍可能超限。箭头表示交换顺序，间距不表示耗时。"
+```mermaid title="谁知道路径 MTU 是 1400 字节？" description="路由器已在 ICMP 中报告出口 MTU，但这条反馈在回程被过滤。图中发送端没有触发其他回退，所以再次发送 1500 字节包时仍然超限。"
 sequenceDiagram
  participant S as 发送端
- participant F as 过滤点
+ participant F as 回程过滤点
  participant R as 瓶颈路由器
  participant D as 接收端
- S->>R: 小包，符合路径 MTU
- R->>D: 转发小包
- S->>R: 大包，1500 字节 · DF=1
- Note over R: 出口 MTU 1400，丢弃大包
+ S->>R: 小包
+ R->>D: 小包通过
+ S->>R: 1500 字节 · DF=1
+ Note over R: 超过出口 MTU 1400，丢弃
  R-->>F: ICMP Type 3 Code 4 · MTU=1400
  Note over F: 丢弃反馈
- Note over S: 未收到 MTU 反馈
- S->>R: 重传，仍为 1500 字节
- Note over R: 再次超限，丢弃
+ S->>R: 超时后仍发送 1500 字节
 ```
 
 ### 对照包长、反馈与重传
@@ -191,59 +189,6 @@ curl -q -4 --noproxy '*' --http1.1 \
 普通网关做 IP 转发，不会因此成为 TCP 握手的终点；TUN 接口也不规定 TCP 在哪里终结。显式代理、用户态终结 TCP 的透明代理，以及承载完整 IP 包的 VPN，分别有不同连接关系。先核对第三篇的 [TUN、代理与 IP 隧道对照](/posts/networking/routing-forwarding-nat-virtual-interfaces/#tun代理与-ip-隧道的处理区别)和[代理入站与出站的连接端点](/posts/networking/proxies-tunnels-transparent-interception/#tun-代理如何建立出站并交付回包)，再解释时间。
 :::
 
-### 用累计时间数据结构计算阶段耗时
-
-下面的 C 函数接收前面限定条件下的观测值。调用方只在确认传输成功、各里程碑都已到达后构造这组数据。字段以有符号 64 位整微秒（`int64_t`）存储，例如日志中的 `0.023610` 秒对应 `23610` 微秒，这样既保留了 curl 6 位小数精度，也避免 `double` 相减带来的二进制浮点舍入误差。任一指针为空、出现负值或时间逆序时返回 `false`，调用方只在返回 `true` 时读取阶段结果。需要注意的是，若发生连接复用（例如部分字段为 `0`），该函数在数值上仍合法，但是否代表新建握手耗时还须由外部条件保证。
-
-```c
-#include <stdbool.h>
-#include <stddef.h>
-#include <stdint.h>
-
-struct HttpsMilestones {
-    int64_t resolved_us;
-    int64_t connected_us;
-    int64_t tls_ready_us;
-    int64_t first_byte_us;
-    int64_t finished_us;
-};
-
-struct HttpsPhases {
-    int64_t resolution_us;
-    int64_t connect_us;
-    int64_t handshake_us;
-    int64_t until_first_byte_us;
-    int64_t body_us;
-};
-
-bool split_https_phases(const struct HttpsMilestones *milestones,
-                        struct HttpsPhases *phases) {
-    if (milestones == NULL || phases == NULL) {
-        return false;
-    }
-    // Require non-negative, non-decreasing cumulative timestamps from the same transfer.
-    if (milestones->resolved_us < 0 ||
-        milestones->connected_us < milestones->resolved_us ||
-        milestones->tls_ready_us < milestones->connected_us ||
-        milestones->first_byte_us < milestones->tls_ready_us ||
-        milestones->finished_us < milestones->first_byte_us) {
-        return false;
-    }
-
-    // Equal adjacent milestones yield 0 us (valid within measurement resolution or cached steps).
-    *phases = (struct HttpsPhases){
-        .resolution_us = milestones->resolved_us,
-        .connect_us = milestones->connected_us - milestones->resolved_us,
-        .handshake_us = milestones->tls_ready_us - milestones->connected_us,
-        .until_first_byte_us = milestones->first_byte_us - milestones->tls_ready_us,
-        .body_us = milestones->finished_us - milestones->first_byte_us,
-    };
-    return true;
-}
-```
-
-同一计时精度下，相邻里程碑可以相等。这个模型计算所观测路径的阶段间隔，解释间隔还要知道各阶段的端点。
-
 ### 阶段差值不等于根因
 
 下面是一组启用 TUN/Fake-IP 时的计时输出，单位均为秒：
@@ -253,7 +198,7 @@ remote=198.18.0.79 status=200 http=1.1
 dns=0.023610 connect=0.026270 tls=0.256468 first=0.386691 total=0.386850
 ```
 
-解析后的建连差值约 2.7 ms，TLS 阶段约 230 ms，之后到首字节约 130 ms。在 TUN/Fake-IP 环境中，如果代理终结了应用侧 TCP，这段较短的建连时间可能只反映到代理的连接，不能解释为跨公网到网站的 RTT。即使 `--noproxy '*'` 已排除显式代理，仍需要结合选路结果和代理日志解释路径。
+先把累计秒数换成毫秒。TCP 建连用时为 $26.270 - 23.610 = 2.660$ ms，TLS 阶段为 $256.468 - 26.270 = 230.198$ ms，从 TLS 完成到首字节还有 130.223 ms。本次等待最长的一段落在 TLS。`remote` 是 Fake-IP；若代理终结了应用侧 TCP，前面这 2.660 ms 只覆盖到代理的连接。要判断 230.198 ms 花在代理出站建连、网络往返还是 TLS 处理，需要对照选路、代理日志与握手报文。
 
 :::tip[公网对照一次只改变一个条件]
 先以相同 URL、HTTP 版本和地址族重复测量，再分别比较 IPv4/IPv6、系统解析与固定真实地址、显式代理与未指定显式代理。固定地址可用 `--resolve` 保留 URL 主机名、SNI 和证书校验；记录 `remote_ip` 和退出码，并核对 TUN 是否仍在接管。改变目标 IP 也可能改变 CDN 节点或网络路径，结论应停留在该组对照能支持的范围内。
@@ -261,14 +206,14 @@ dns=0.023610 connect=0.026270 tls=0.256468 first=0.386691 total=0.386850
 
 ## Wireshark 实验：从一条连接验证阶段边界
 
-用第四篇的 [C 回环半关闭程序](/posts/networking/transport-tcp-udp-socket-quic/#运行一次半关闭发送结束后继续接收) 对照应用输出和报文。程序打印监听端口与收发结果；抓包可以进一步确认握手、两个方向的数据与 FIN 的顺序。
+用第四篇的 [Python 回环半关闭程序](/posts/networking/transport-tcp-udp-socket-quic/#运行一次半关闭发送结束后继续接收)对照应用输出和报文。程序打印监听端口与收发结果，抓包可以进一步确认握手、两个方向的数据与 FIN 的顺序。
 
 ### 实验条件与捕获步骤
 
 需要 macOS 或 Linux、本机 Wireshark 和回环接口的捕获权限。macOS 的回环接口通常是 `lo0`，Linux 通常是 `lo`。开始前可用接口列表核对名字[^capture]。
 
 1. 在 Wireshark 选中回环接口，使用捕获过滤器 `tcp and host 127.0.0.1`，先开始捕获。
-2. 在终端运行已编译的 `./tcp_half_close`，记下程序打印的服务端端口。程序用动态端口，重复执行时可能变化。
+2. 在终端运行 `python3 tcp_half_close.py`，记下程序打印的服务端端口。程序用动态端口，重复执行时可能变化。
 3. 停止捕获，按本次端口设置显示过滤器，例如 `tcp.port == 54321`。选中该连接中的一个包，记下 `tcp.stream` 的编号，再用该编号过滤双向流量。
 4. 打开 `Follow → TCP Stream`，核对重组后的 `first-frame|second-frame` 与 `response after EOF`。回到报文列表，确认客户端先发送 FIN，服务端之后仍能发送响应，最后结束自己的发送方向。FIN 也可能与数据在同一段里。
 

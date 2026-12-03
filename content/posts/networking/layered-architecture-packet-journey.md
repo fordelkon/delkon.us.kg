@@ -54,15 +54,15 @@ tags: ["networking"]
 
 **以太网帧**（Ethernet Frame）是以太网在数据链路层的传输单位。以基于 TCP 的 HTTPS 为例，TCP 报文段承载 TLS 编码后的部分字节，IP 数据报封装 TCP 报文段，以太网帧再把这一跳要发送的 IP 数据报装进载荷。物理层把数据编码为链路上的信号。以太网帧也可以直接承载 ARP，接收端通过 EtherType 区分载荷协议[^4]。
 
-```mermaid title="一个以太网帧怎样包含 IPv4 与 TCP" description="未加 VLAN 标签的 Ethernet II 承载 IPv4/TCP。外框包含帧头、IPv4 包与 FCS，IPv4 包内再包含 TCP 段；外框内各块从上到下按线上出现顺序排列。省略部分字段、选项和必要的以太网填充，宽度不代表字节数。"
+```mermaid title="一个以太网帧怎样包含 IPv4 与 TCP" description="从外向内读三层边框。TCP 载荷属于 TCP 段，FCS 在 IPv4 包之外。图中省略选项和填充。"
 flowchart TB
  subgraph frame[Ethernet II 帧]
-  eth["帧头 · 14 字节<br/>目的 MAC · 源 MAC · EtherType"]
+  eth["帧头 · 14 字节"]
   subgraph ip[IPv4 包]
-   ip_header["IPv4 头 · 至少 20 字节<br/>TTL · Protocol · 校验和 · 源与目的 IP"]
+   ip_header["IPv4 头 · 至少 20 字节"]
    subgraph tcp[TCP 段]
-    tcp_header["TCP 头 · 至少 20 字节<br/>源与目的端口 · Seq · Ack · Flags 等"]
-    tcp_data["TCP 载荷 · 可为空<br/>例如 TLS 编码后的字节"]
+    tcp_header["TCP 头 · 至少 20 字节"]
+    tcp_data["TCP 载荷 · 可为空"]
     tcp_header --- tcp_data
    end
    ip_header --- tcp_header
@@ -94,45 +94,17 @@ flowchart TB
 
 ### 从字节缓冲区读取以太网头
 
-下例用 C 保存从 Ethernet II 帧头解码出的三个字段。输入从目的 MAC 开始，函数仅检查头部是否完整、类型字段是否属于示例支持的范围。EtherType 按网络字节序读取，例如 `08 00` 解码为 `0x0800`。网络字节序与主机字节序的关系可参照 Beej 的说明[^beej-byte-order]。
+取一个发往网关的 Ethernet II 帧头。本例截取开头的 14 字节，分成目的 MAC、源 MAC 和 EtherType 三段。Python 的 `struct` 用 `6s6sH` 表示两个 6 字节串和一个 16 位无符号整数，前缀 `!` 指定网络字节序[^beej-byte-order][^py-struct]。
 
-```c
-#include <stdbool.h>
-#include <stddef.h>
-#include <stdint.h>
-#include <string.h>
+```python
+from struct import unpack
 
-struct EthernetHeader {
-    uint8_t destination[6];
-    uint8_t source[6];
-    uint16_t ether_type;
-};
-
-// Preconditions: bytes (at least 14 bytes) and header are non-null.
-// Accepts untagged Ethernet II headers only; skips 802.3 length and VLAN frames.
-bool decode_ethernet_header(const uint8_t *bytes, size_t size,
-                            struct EthernetHeader *header) {
-    if (bytes == NULL || header == NULL || size < 14) {
-        return false;
-    }
-
-    // Decode big-endian bytes explicitly to avoid alignment and host-endian assumptions.
-    uint16_t type = (uint16_t)(((unsigned)bytes[12] << 8) | bytes[13]);
-
-    // Values < 0x0600 denote IEEE 802.3 length (<= 1500) or unassigned space;
-    // 0x8100 (802.1Q) and 0x88a8 (802.1ad) insert VLAN tags that shift inner EtherType.
-    if (type < 0x0600 || type == 0x8100 || type == 0x88a8) {
-        return false;
-    }
-
-    memcpy(header->destination, bytes, 6);
-    memcpy(header->source, bytes + 6, 6);
-    header->ether_type = type;
-    return true;
-}
+header = bytes.fromhex("00 00 5e 00 53 02  00 00 5e 00 53 01  08 00")
+dst, src, ether_type = unpack("!6s6sH", header)
+print(dst.hex(":"), src.hex(":"), hex(ether_type))
 ```
 
-`EthernetHeader` 存放已经解码的字段，可供程序分派 IPv4、IPv6 或 ARP。线上头部固定占 14 字节，C 对象的布局由编译器确定。逐字段读取可以处理未对齐的缓冲区，也无需依赖结构体填充或宿主机字节序。IEEE 802.3 将长度字段上限规定在 `1500`（`0x05DC`），Ethernet II 的 EtherType 则从 `1536`（`0x0600`）起分配；示例还跳过了常见的 `0x8100`（802.1Q）和 `0x88a8`（802.1ad QinQ）VLAN 标签，调用方仍须检查载荷和帧尾。
+输出 `00:00:5e:00:53:02 00:00:5e:00:53:01 0x800`。前两项标识当前链路的接收方和发送方，最后一项指向 IPv4。保持两个 MAC 不变，把末尾的 `08 00` 换成 `08 06`，接收端就会按 ARP 解释后面的载荷。若读到 `0x8100`，则要继续解析 VLAN 标签才能知道内层协议。
 
 ### 同一条链路上的不同封装路径
 
@@ -272,7 +244,7 @@ DNS 应答为后续连接提供地址。TCP 自己生成以该地址为目的 IP
 ```bash frame="code"
 curl -q -4 --noproxy '*' --http1.1 \
   --connect-timeout 5 --max-time 15 \
-  -v https://example.com/ -o /dev/null
+  -v -o /dev/null -w 'remote_ip=%{remote_ip}\n' https://example.com/
 ```
 
 `-q` 放在首个选项位置以忽略默认 curl 配置文件；`-4` 固定本次为 IPv4；`--noproxy '*'` 排除 curl 的显式代理选择。后者不会绕过 TUN 路由或网关上的透明处理[^curl]。
@@ -283,41 +255,26 @@ curl -q -4 --noproxy '*' --http1.1 \
 
 ### 实验二：先确定地址与接口，再抓取协议头部
 
-先在同一个终端取得一次成功请求的连接地址，记下输出的 `remote_ip`。如果请求失败或地址为空，先处理错误，再查询选路：
+记下实验一成功请求末尾的 `remote_ip`。下方以文档地址 `198.51.100.20` 占位。把两个终端里的 `target_ip` 都换成实测地址，先在终端一查出系统为它选择的接口：
 
 ```bash frame="code"
-if target_ip=$(curl -q -4 --noproxy '*' --http1.1 \
-  --connect-timeout 5 --max-time 15 -sS -o /dev/null \
-  -w '%{remote_ip}' https://example.com/) && [ -n "$target_ip" ]; then
-  printf 'remote_ip: %s\n' "$target_ip"
-else
-  unset target_ip
-  printf '%s\n' 'No usable remote_ip. Check the curl error before looking up a route.' >&2
-fi
+target_ip=198.51.100.20
+route -n get "$target_ip"    # macOS
 ```
 
-取得非空地址后，macOS 执行 `route -n get "$target_ip"`，Linux 执行 `ip route get "$target_ip"`。从输出的 `interface`（macOS）或 `dev`（Linux）读出接口名。普通 Wi-Fi 可能是 `en0`，已接管的 macOS 上可能是 `utun4`；以这次查询为准。在同一终端执行下面的命令，按提示输入接口名：
+Linux 把第二行换成 `ip route get "$target_ip"`。macOS 看 `interface`，Linux 看 `dev`。在同一终端把 `en0` 换成查到的接口名，开始捕获：
 
 ```bash frame="code"
-printf 'Interface from route lookup: '
-if IFS= read -r interface && [ -n "$interface" ] && [ -n "${target_ip:-}" ]; then
-  sudo tcpdump -i "$interface" -nn -c 10 "host $target_ip and tcp port 443"
-else
-  printf '%s\n' 'A route interface and a recorded remote_ip are required.' >&2
-fi
+interface=en0
+sudo tcpdump -i "$interface" -nn -c 10 "host $target_ip and tcp port 443"
 ```
 
-保持捕获运行，在另一终端按提示输入刚才记录的 `remote_ip`。`--resolve` 让这次请求连接同一个地址，同时保留 URL 的主机名以供 HTTP、SNI 和证书验证使用[^curl]：
+在终端二向同一地址发起请求。`--resolve` 固定连接地址，并保留 HTTP、SNI 和证书验证使用的主机名[^curl]。
 
 ```bash frame="code"
-printf 'Recorded remote_ip: '
-if IFS= read -r target_ip && [ -n "$target_ip" ]; then
-  curl -q -4 --noproxy '*' --http1.1 \
-    --resolve "example.com:443:$target_ip" \
-    --connect-timeout 5 --max-time 15 https://example.com/ -o /dev/null
-else
-  printf '%s\n' 'Enter the remote_ip reported by curl.' >&2
-fi
+target_ip=198.51.100.20
+curl -q -4 --noproxy '*' --http1.1 --resolve "example.com:443:$target_ip" \
+  --connect-timeout 5 --max-time 15 https://example.com/ -o /dev/null
 ```
 
 如果记录的是 Fake-IP，重试时还需要原映射有效。`-c 10` 只限制匹配包的捕获数量；需要观察后续交换时可调大上限，也可按 Ctrl+C 停止。在新建连接开始前启动捕获，通常能按 SYN、SYN-ACK、ACK 识别三次握手。第三次握手也可能携带数据。
@@ -409,3 +366,5 @@ fi
 [^encapsulation-filters]: 〔工具文档〕Wireshark 显示过滤字段参考：[TCP](https://www.wireshark.org/docs/dfref/t/tcp.html)、[ARP](https://www.wireshark.org/docs/dfref/a/arp.html)和[ICMP](https://www.wireshark.org/docs/dfref/i/icmp.html)。
 
 [^beej-byte-order]: 〔编程指南〕[Beej’s Guide to Network Programming §3.2](https://beej.us/guide/bgnet/html/split/ip-addresses-structs-and-data-munging.html#byte-order)及[对应中文译文](https://beej-zhcn.netdpi.net/ipaddress_struct/byte_orderff08_wei_yuan_zu_shun_xu_ff09)——多字节字段的网络字节序与本机转换。
+
+[^py-struct]: [Python `struct` 文档](https://docs.python.org/3/library/struct.html#byte-order-size-and-alignment)说明 `!` 如何按网络字节序和标准字段宽度解码。

@@ -25,7 +25,7 @@ description: "沿一次 HTTPS 访问，追踪数据从本机经路由、代理�
 
 ## 本地实验与平台命令
 
-示例使用 C17 和 POSIX Socket。先做[子网计算](/posts/networking/ip-addressing-subnet-lan-delivery/#算清一个-27-子网)和[回环半关闭实验](/posts/networking/transport-tcp-udp-socket-quic/#运行一次半关闭发送结束后继续接收)，再用 [Wireshark](/posts/networking/network-diagnostics-performance-troubleshooting/#wireshark-实验从一条连接验证阶段边界)对照应用输出与 TCP 报文。回环抓包需要捕获权限。
+用 Python 标准库完成[子网计算](/posts/networking/ip-addressing-subnet-lan-delivery/#算清一个-27-子网)和[回环半关闭实验](/posts/networking/transport-tcp-udp-socket-quic/#运行一次半关闭发送结束后继续接收)，再用 [Wireshark](/posts/networking/network-diagnostics-performance-troubleshooting/#wireshark-实验从一条连接验证阶段边界)对照应用输出与 TCP 报文。回环抓包需要捕获权限。
 
 命令以 macOS 为主，Windows 和 Linux 可查[平台命令对照](/posts/networking/network-diagnostics-performance-troubleshooting/#平台命令对照)。做 [curl 代理对照](/posts/networking/proxies-tunnels-transparent-interception/#命令行验证先确认入站再对照解析位置)前，先确认本机代理与目标网站可达。
 

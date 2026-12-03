@@ -5,7 +5,7 @@ publishDate: "2 Sep 2026"
 tags: ["concurrency", "async", "rust"]
 ---
 
-同一台服务器可以交替处理两个请求，也可以把它们分给两个核心同时执行。要解释一次请求为什么要等，先分清谁保存任务进度、谁决定何时切换；要判断增加核心有没有用，还得看有多少工作可以同时做。下文用 Rust 跟踪执行顺序，用 C 风格伪代码表示控制块。
+同一台服务器可以交替处理两个请求，也可以把它们分给两个核心同时执行。要解释一次请求为什么要等，先分清谁保存任务进度、谁决定何时切换；要判断增加核心有没有用，还得看有多少工作可以同时做。下面用 Rust 在同一线程上推进两个异步分支，再看编译器如何拦下跨线程共享计数器的错误。
 
 ## 并发与并行
 
@@ -35,94 +35,13 @@ tags: ["concurrency", "async", "rust"]
 
 不同进程拥有相互独立的虚拟地址空间，一个进程中的内存错误通常不会破坏另一个进程。这种隔离提高了安全性和稳定性，但代价通常是更高的创建和切换成本：进程之间交换数据要借助管道、消息队列、共享内存、Socket 等**进程间通信**（inter-process communication, IPC）机制，具体成本取决于隔离需求、通信机制和传输量。
 
-下面的结构体是 PCB 的简化示意（并非可编译实现，也不对应某个内核的精确字段布局）。真实内核中的上下文保存点常在每线程的内核栈上——例如 Linux v6.12 的 `task_struct` 描述单个 task，线程组通过组 ID、组首领以及共享资源等关系组织[^4]。每份控制块回答的都是同一组问题：这个执行单元是谁、能不能被调度、停在了哪里——再加上这一层特有的资源。后面两份控制块会反复出现这副骨架：
-
-:::note[深入阅读：PCB 的简化布局]
-
-```c
-/* Simplified PCB: process-level resources and execution context */
-enum process_state { NEW, RUNNING, READY, WAITING, TERMINATED };
-
-struct process_control_block {
-    pid_t pid;                      /* Identity: process ID */
-    enum process_state state;       /* State used by the scheduler */
-
-    /* Context saved and restored across a process switch */
-    uintptr_t program_counter;
-    uintptr_t registers[4];
-    uintptr_t stack_pointer;
-
-    /* Resources owned by the process */
-    uintptr_t memory_limits[2];     /* Virtual address-space bounds */
-    struct io_device *io_devices;   /* Open I/O devices */
-    struct open_file *open_files;   /* Open files */
-
-    /* Relationships used for process lifecycle management */
-    struct process_control_block *parent;
-    struct process_control_block *children;
-};
-```
-
-:::
+Linux v6.12 的 `task_struct` 描述单个可调度的 task。同一线程组的成员可以共享地址空间和文件，内核仍分别记录每个成员的调度状态[^4]。
 
 ### 线程
 
-线程是进程内部的执行流，也是操作系统进行 CPU 调度的重要单位。一个进程可以包含多个线程，它们共享所属进程的虚拟地址空间、打开的文件等进程级资源，自身只保留少量私有状态：
-
-- 程序计数器
-- 寄存器上下文
-- 线程栈
-- 调度状态
-
-每个线程也需要一份自己的**线程控制块**（Thread Control Block, TCB），调度器才能在进程之内单独调度和切换它们。下面的 TCB 同样只是抽象示意，它的不少字段与 PCB 对位[^3]：
-
-:::note[深入阅读：TCB 的简化布局]
-
-```c
-/* Simplified TCB: per-thread scheduling and execution context */
-enum thread_state { THREAD_NEW, THREAD_RUNNING, THREAD_READY, THREAD_WAITING, THREAD_TERMINATED };
-
-struct thread_control_block {
-    pid_t tid;                      /* Identity: thread ID */
-    enum thread_state state;        /* Per-thread scheduler state; independent of peers */
-
-    /* Context serves the same save/restore role as in the PCB, scoped to this thread */
-    uintptr_t program_counter;
-    uintptr_t registers[4];
-    uintptr_t stack_pointer;
-
-    /* Address space and open files stay owned by the process, not duplicated here. */
-};
-```
-
-:::
-
-线程切换通常比进程切换轻量，因为不需要切换整个地址空间。多个线程可以在同一进程内执行相同的代码逻辑，只是执行位置、调用栈和运行状态彼此独立。
+同一进程的多个线程共享地址空间和打开的文件，各自保留栈、程序计数器与寄存器上下文。操作系统用**线程控制块**（Thread Control Block, TCB）记录各线程停在哪里、是否就绪。切到同一进程内的另一个线程时，可以保留地址空间并恢复目标线程的执行现场[^3][^4]。
 
 一次函数调用如何使用当前线程的寄存器和栈空间，可对照 [AArch64 的调用约定与栈帧](/posts/understanding-recursion/#从调用模型到-aarch64-实现)。
-
-这也是很多语言在线程库中要求提供**线程入口函数、闭包或任务对象**的原因：创建线程时，本质上要告诉系统这个新线程从哪里开始执行、执行什么逻辑。
-
-以 Rust 为例，`thread::spawn` 接收的闭包就是新线程的入口；`join` 则让 main 线程等待这个线程结束：
-
-```rust
-use std::thread;
-
-fn main() {
-    let handle = thread::spawn(|| {
-        for i in 1..10 {
-            println!("worker: {i}");
-        }
-    });
-
-    for i in 100..110 {
-        println!("main: {i}");
-    }
-
-    // Wait for the worker so main cannot exit while it is still printing.
-    handle.join().unwrap();
-}
-```
 
 不过，共享进程资源也带来了新问题。多个线程同时访问同一份可变数据时，可能产生竞态条件、数据不一致、死锁等并发错误，因此线程编程通常需要锁、原子操作、条件变量等**同步**（synchronization）机制保护共享状态、协调任务推进——[《并发编程（二）：锁、条件变量与共享内存同步》](/posts/concurrency/locks-condvars-shared-memory-sync/)将展开这些访问协议。
 
@@ -130,35 +49,21 @@ fn main() {
 
 **协程**（coroutine）能够挂起并在之后恢复，实际运行仍要依托线程。语言运行时或**事件循环**（event loop）可以在一个或多个线程上推进协程；若等待 I/O 只挂起协程而不占住线程，同一线程就能去执行其他就绪的工作。能否抢占协程则是调度策略，不是协程这一抽象本身的属性。
 
-操作系统为每个线程维护一份 TCB；把调度搬到用户态之后，这份簿记并没有消失，只是换了主人。有栈协程的运行时同样要为每个协程保存栈边界和挂起现场——Go runtime 里与 TCB 对位的结构体叫 `g`，简化后是这样[^7]（所引用的 Go 1.23.0 源码中，`atomicstatus` 是 `atomic.Uint32` 类型，示意图仍以普通整数表示）：
-
-:::note[深入阅读：Go goroutine 的简化布局]
-
-```c
-/* Simplified Go goroutine descriptor, analogous to a TCB
-   Source: Go 1.23.0, src/runtime/runtime2.go, type g struct */
-struct g {
-    uint64_t goid;                  /* Identity: goroutine ID */
-    uint32_t atomicstatus;          /* State: _Grunnable / _Grunning / _Gwaiting / _Gsyscall */
-
-    /* Saved context: gobuf contains sp, pc, and related state */
-    struct gobuf sched;
-
-    /* Private stack: [lo, hi), managed and resized by the runtime */
-    struct stack stack;
-
-    /* Binding: associated OS thread while running */
-    struct m *m;
-};
-```
-
-:::
-
-`m` 字段记录当前关联的 OS 线程，并非终身绑定；goroutine 可调用 `runtime.LockOSThread` 把自己绑定到当前线程[^6]。这是 Go 的**有栈**（stackful）设计，挂起现场包含栈和执行上下文；Rust 的 `async fn` 则采用**无栈**（stackless）设计，把跨挂起点所需的状态保存在 Future 中，不为每个 Future 分配独立调用栈[^5]。[《并发编程（六）：异步并发与任务的生命周期》](/posts/concurrency/async-concurrency-task-lifecycle/)会继续讨论 Future 与任务如何配合。
+Go 为每个 goroutine 保存一份 `g`。Go 1.23.0 的 `g.stack` 记录独立栈的边界，`g.sched` 保存挂起现场，`g.m` 记录当前关联的 OS 线程；goroutine 还可以用 `runtime.LockOSThread` 绑定线程[^7][^6]。这种**有栈**（stackful）设计与 Rust `async fn` 的**无栈**（stackless）设计保存进度的位置不同。后者把跨挂起点所需的值存入 Future，独立的 Future 可以共用执行线程的调用栈[^5]。[《并发编程（六）：异步并发与任务的生命周期》](/posts/concurrency/async-concurrency-task-lifecycle/)会继续讨论 Future 与任务如何配合。
 
 ### 阻塞、挂起与唤醒
 
-线程执行阻塞式等待时，当前线程不能继续推进调用方代码；操作系统可以调度其他就绪线程。异步 Future 等待尚未就绪的操作时，可以保存进度并返回 Pending，让执行器在同一线程上推进其他任务。若在异步任务里直接调用阻塞式 I/O，占住的仍是线程。
+假设单线程执行器上，A 在等网络数据，B 已经就绪。A 使用哪一种读取，会决定 B 什么时候有机会运行。
+
+```mermaid title="同一线程上的 B 何时能运行" description="A 的阻塞读占用唯一的执行线程直到调用返回。非阻塞读暂不可用时，A 可以返回 Pending，执行器就能在等待数据的这段时间轮询 B。"
+flowchart TB
+ read["A 读数据，当前没有可读字节"] -->|阻塞读| held["线程停在读取调用"]
+ read -->|异步等待| free["A 保存进度并返回 Pending"]
+ held -->|读取返回，A 交还线程| next["执行器可以轮询 B"]
+ free --> next
+ class held risk
+ class next result
+```
 
 唤醒只表示等待者有机会再次推进，不表示条件必然满足，也不表示立即获得 CPU。线程的上下文切换需要操作系统保存与恢复执行现场；Future 分支的轮询切换则可以发生在同一线程内，不必每次都触发操作系统级线程切换。第六篇会解释[执行器如何处理轮询与唤醒](/posts/concurrency/async-concurrency-task-lifecycle/#执行器轮询与唤醒的循环)。
 
@@ -170,7 +75,7 @@ struct g {
 
 **抢占式调度**（preemptive scheduling）允许调度器在当前执行单元未主动让出时发起切换，例如操作系统在**时间片**（time slice）用尽后切换线程。实际何时能切换，还受执行状态与实现约束。
 
-前面 `thread::spawn` 的示例没有显式让出执行权，两个线程仍由操作系统独立调度。它们可能交替执行，也可能在不同核心上同时执行。打印顺序只是一份运行结果；输出交错还可能涉及 I/O 阻塞，不能单凭日志证明发生了抢占。
+两个 OS 线程即使都没有主动让出，也可能交替执行，或在不同核心上同时执行。仅凭两组打印交错不能证明发生过抢占，因为输出本身也可能阻塞。
 
 抢占式调度的关键约束是：**不能假设当前线程会连续执行完一组操作**。假设一次计数器加一需要读取、计算和写回，就可能出现下面的交错：
 
@@ -189,44 +94,26 @@ struct g {
 
 **协作式调度**（cooperative scheduling）依靠当前任务交还执行权来切换。例如，Rust 的异步计算在等待未就绪操作时可以返回 `Pending`；若 `await` 的对象已经就绪，计算可以直接继续，不一定发生切换。下面两个异步分支在同一个线程上推进。
 
+用同一个函数创建 A、B 两个 Future。在 [Tokio 示例的 Cargo 项目](/posts/concurrency/async-concurrency-task-lifecycle/#综合示例失败或超时后收束任务)中运行：
+
 ```rust
 use tokio::task::yield_now;
 
-async fn first_branch() {
-    for i in 1..5 {
-        println!("first branch: {i}");
-        // Yield Pending so join! can poll the sibling branch inside this task.
-        yield_now().await;
-    }
-}
-
-async fn second_branch() {
-    for i in 100..105 {
-        println!("second branch: {i}");
-        yield_now().await;
-    }
+async fn branch(name: &str) {
+    println!("{name} starts");
+    yield_now().await;
+    println!("{name} finishes");
 }
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() {
-    // Both async fns run as concurrent branches polled within a single Tokio task.
-    tokio::join!(first_branch(), second_branch());
+    tokio::join!(branch("A"), branch("B"));
 }
 ```
 
-`join!` 把两个 Future 分支放在同一个任务中轮询，并不创建新任务或并行线程[^9]。Future 可以先理解为保存异步计算进度的对象；执行器轮询任务，任务内部再轮询这些分支。`yield_now().await` 让当前分支暂时返回 `Pending`，`join!` 因而有机会推进另一分支。只有外层任务也返回 `Pending`，执行权才交还执行器；组合器可能使一次让出无法一直向上传播。第六篇会展开[Future 与任务的关系](/posts/concurrency/async-concurrency-task-lifecycle/#future由-poll-推进的计算)。
+两个 `starts` 都先于任意一个 `finishes`：一个分支首次在 `yield_now().await` 处返回 `Pending`，同一个 `join!` 便能轮询另一个分支。删掉这行，每个分支就会在一次轮询内连续印出首尾两行。无需假定 A 与 B 的完成顺序，也没有创建第二个线程[^9]。
 
-删掉两处 `yield_now().await` 后，每个分支都能在一次轮询中运行到底，循环内部不再交错。这里不把哪个分支先执行作为接口保证；`join!` 默认会轮换优先轮询的分支，显式使用 `biased;` 才按源码顺序轮询[^9]。加上让出后，在 Tokio 1.53.3 的一次运行中得到如下交错；这里只截取前四行：
-
-```text
-first branch: 1
-second branch: 100
-second branch: 101
-first branch: 2
-...
-```
-
-这里要观察的是分支有机会交替推进，不是严格轮流输出。`yield_now` 不保证下一次一定调度另一个任务；程序不能依赖这样的顺序[^9]。
+这里的让出发生在分支内；只有外层任务也返回 `Pending`，执行权才交还执行器。单独的 `yield_now` 也不保证下一次调度的是别的任务。第六篇会展开[Future 与任务的关系](/posts/concurrency/async-concurrency-task-lifecycle/#future由-poll-推进的计算)。
 
 协作式任务若长时间计算而不让出，或者直接调用会阻塞线程的同步 I/O，同一线程上的其他任务就无法继续推进。需要并行消耗 CPU 时，应把工作安排到多个线程或进程上，而不是只增加同一线程上的异步任务。
 
@@ -278,52 +165,38 @@ first branch: 2
 
 [Go 内存模型](https://go.dev/ref/mem)给出的非正式定义是：对某个内存位置的写，与对同一位置的另一个读或写**并发发生**，就构成数据竞争——除非所有相关访问都是原子操作[^13]。C++ 标准走得更远：两个**潜在并发**（potentially concurrent）的冲突访问，若至少一个是写、至少一个不是原子操作，且相互之间没有建立 happens-before 关系，程序的行为就是**未定义行为**（undefined behavior, UB）[^12]。happens-before 是语言用来刻画内存访问先后关系的偏序：同一线程中由语言保证的求值先后可以建立这种顺序，跨线程则要靠同步操作连接——细节留到第三篇的[跨线程同步与 happens-before](/posts/concurrency/atomics-memory-model/#跨线程同步与-happens-before)。
 
-Rust 同样将数据竞争列为未定义行为；`unsafe` 允许执行需要开发者证明安全的操作，并不免除避免数据竞争的义务[^14]。下面保留一份完整的**错误示例**：访问 `static mut` 需要 `unsafe`，但程序没有给并发读写建立同步关系。
+Rust 将数据竞争列为未定义行为；即使用 `unsafe`，程序仍须自行保证访问安全[^14]。可以用一份预期编译失败的程序观察这条边界：`Cell` 允许通过共享引用修改值，下面两个线程都想借用同一份 `Cell`[^cell]。
 
-```rust
+```rust title="main.rs（预期编译失败）"
+use std::cell::Cell;
 use std::thread;
 
-// Incorrect: concurrent non-atomic accesses cause undefined behavior.
-static mut COUNTER: u64 = 0;
-
 fn main() {
-    let mut handles = Vec::new();
-    for _ in 0..2 {
-        handles.push(thread::spawn(|| {
-            for _ in 0..1_000_000 {
-                unsafe { COUNTER += 1 };
-            }
-        }));
-    }
-
-    // join waits for workers, but does NOT order their COUNTER accesses against each other.
-    for handle in handles {
-        handle.join().unwrap();
-    }
-
-    let result = unsafe { COUNTER };
-    println!("expected 2000000, got {result}");
+    let count = Cell::new(0_u32);
+    thread::scope(|scope| {
+        for _ in 0..2 {
+            scope.spawn(|| {
+                count.set(count.get() + 1);
+            });
+        }
+    });
+    assert_eq!(count.into_inner(), 2);
 }
 ```
 
-这份程序用于识别错误，不应把它的运行结果当成调度实验。两个工作线程对 `COUNTER` 的非原子访问相互之间没有建立 happens-before 顺序，已经构成数据竞争。末尾的 `join` 只让主线程等待它们结束，不会把两个工作线程之间的访问排出先后。
+编译器在 `spawn` 处报告 E0277：`Cell<u32>` 没有实现 `Sync`，因此闭包不能把它的共享引用带入另一个线程。即便作用域会在读取最终值之前等两个线程都结束，它仍未安排两个线程彼此之间的读写顺序[^cell]。
 
-未定义行为不能简单解释为“偶尔少加几次”：程序不保证输出偏小，也不保证开启优化后会输出什么。即使某次恰好得到 2000000，也不能证明程序正确。修复需要改变访问协议，例如把整次加一放进同一把锁的临界区，或使用合适的原子读改写操作。另一种思路是不共享：把可变状态的所有权交给单一所有者，任务之间通过消息传递协作——[《并发编程（五）：消息传递、任务池与背压》](/posts/concurrency/message-passing-workers-backpressure/)会展开这一方向。
-
-如果只需要累计次数，可以直接把上面的共享变量、更新和最终读取换成下面三处。每次 `fetch_add` 都为同一个计数器执行一次原子读改写；主线程在两个 `join` 返回后读取，得到 2000000。这里没有用计数器发布其他数据，`Relaxed` 已足够。第三篇会完整演示[原子读改写计数器](/posts/concurrency/atomics-memory-model/#把锁保护的加一换成原子加一)[^15]。
+要让这份程序通过，只改三处：用原子计数器，把读取、加一、写回合成一次操作。作用域返回后断言值为 2；这里的计数器只记录次数，`Relaxed` 足以防止丢失更新。第三篇解释[原子读改写计数器](/posts/concurrency/atomics-memory-model/#把锁保护的加一换成原子加一)的内存序[^15]。
 
 ```diff lang="rust"
-+use std::sync::atomic::{AtomicU64, Ordering};
--// Incorrect: concurrent non-atomic accesses cause undefined behavior.
--static mut COUNTER: u64 = 0;
-+static COUNTER: AtomicU64 = AtomicU64::new(0);
+-use std::cell::Cell;
++use std::sync::atomic::{AtomicU32, Ordering};
 @@
--                unsafe { COUNTER += 1 };
-+                COUNTER.fetch_add(1, Ordering::Relaxed);
+-    let count = Cell::new(0_u32);
++    let count = AtomicU32::new(0);
 @@
-+    // Relaxed suffices: joining workers synchronizes before the final read.
--    let result = unsafe { COUNTER };
-+    let result = COUNTER.load(Ordering::Relaxed);
+-                count.set(count.get() + 1);
++                count.fetch_add(1, Ordering::Relaxed);
 ```
 
 **竞态条件**（race condition）的范围更广：程序结果取决于不合要求的执行先后——它也不限于线程，单线程事件驱动程序同样可能因事件到达顺序而产生竞态。例如，即使对共享数据的每次访问都加了锁（因此没有数据竞争），“检查余额”和“扣款”这一先检查后扣款的复合操作仍可能被交错执行，让两个线程都通过余额检查。排除数据竞争是基础，维护完整操作的不变量才是程序的目标。[《并发编程（四）：死锁、活锁与并发程序的正确性》](/posts/concurrency/deadlock-livelock-correctness/)会用原子性违规、顺序违规等具体错误类别展开这个区分。
@@ -348,7 +221,7 @@ fn main() {
 
 [^1]: [Rob Pike: Concurrency is not Parallelism](https://go.dev/blog/waza-talk)——并发与并行概念区分的经典演讲，“并发关于结构、并行关于执行”的出处。
 
-[^2]: [OSTEP ch4: The Abstraction: The Process](https://pages.cs.wisc.edu/~remzi/OSTEP/cpu-intro.pdf)——进程的地址空间、寄存器和 I/O 状态，以及 PCB 的作用；用于支撑抽象模型，不对应示意结构的精确字段。
+[^2]: [OSTEP ch4: The Abstraction: The Process](https://pages.cs.wisc.edu/~remzi/OSTEP/cpu-intro.pdf)——进程的地址空间、寄存器和 I/O 状态，以及 PCB 的作用。
 
 [^3]: [OSTEP ch26: Concurrency: An Introduction](https://pages.cs.wisc.edu/~remzi/OSTEP/threads-intro.pdf)——线程共享地址空间、各自保存执行上下文和栈，以及 TCB 的作用。
 
@@ -358,7 +231,7 @@ fn main() {
 
 [^6]: [Go `runtime.LockOSThread`](https://pkg.go.dev/runtime#LockOSThread)、[Rust `Future::poll`](https://doc.rust-lang.org/std/future/trait.Future.html#tymethod.poll) 与 [Tokio 1.53.3 `spawn`](https://docs.rs/tokio/1.53.3/tokio/task/fn.spawn.html)——线程绑定、轮询与跨线程调度约束。
 
-[^7]: [Go runtime: src/runtime/runtime2.go](https://raw.githubusercontent.com/golang/go/go1.23.0/src/runtime/runtime2.go)——Go 1.23.0 中 `type g` 与 `type gobuf` 的定义，协程控制块示意图的原型。
+[^7]: [Go runtime: src/runtime/runtime2.go](https://raw.githubusercontent.com/golang/go/go1.23.0/src/runtime/runtime2.go)——Go 1.23.0 中 `type g` 与 `type gobuf` 的定义。
 
 [^8]: [Go 1.14 Release Notes: Runtime](https://go.dev/doc/go1.14#runtime)——goroutine 异步抢占的引入，说明用户态调度不等于只能协作式让出。
 
@@ -378,4 +251,6 @@ fn main() {
 
 [^14]: [The Rust Reference: Behavior considered undefined](https://doc.rust-lang.org/reference/behavior-considered-undefined.html)——Rust 将数据竞争列为未定义行为，`unsafe` 不改变这一约束。
 
-[^15]: [Rust 原子操作 `fetch_add`](https://doc.rust-lang.org/std/sync/atomic/struct.Atomic.html#method.fetch_add) 与 [`JoinHandle::join`](https://doc.rust-lang.org/std/thread/struct.JoinHandle.html#method.join)——原子读改写以及工作线程完成到 join 返回的同步。
+[^15]: [Rust 原子操作 `fetch_add`](https://doc.rust-lang.org/std/sync/atomic/struct.AtomicU32.html#method.fetch_add)——将读、加、写合并为一次原子更新。
+
+[^cell]: [Rust `Cell` 的 `!Sync` 实现](https://doc.rust-lang.org/std/cell/struct.Cell.html#impl-Sync-for-Cell%3CT%3E)与[作用域线程](https://doc.rust-lang.org/std/thread/fn.scope.html)——跨线程共享引用的约束，以及作用域对线程的等待保证。

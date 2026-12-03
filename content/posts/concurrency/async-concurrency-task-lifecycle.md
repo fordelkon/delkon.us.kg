@@ -31,7 +31,7 @@ Future 也不必对应一个独立任务。`join!` 可以在同一个任务里�
 
 `poll` 的 `Context` 提供当前任务的 **`Waker`**。当等待条件发生变化时，调用 `wake()` 请求执行器再次轮询关联任务。`Waker` 实现 `Send + Sync`，因此可交给后台线程或 I/O 驱动跨线程持有并触发唤醒，而 `Context<'_>` 本身既不 `Send` 也不 `Sync`，绑定于单次 `poll` 调用。唤醒不是“操作已经完成”的保证，再次轮询仍可能得到 `Pending`；多次唤醒也可能被合并[^3]。第三篇已[区分唤醒与内存同步](/posts/concurrency/atomics-memory-model/#唤醒与同步以-park--unpark-为例)；本节的 Waker 是另一种接口，具体保证应以 Waker 的契约为准，不能套用 park/unpark 的 token 规则。
 
-下面的定时器改写自 Async Book。它用一个线程模拟定时事件，再通过 Waker 通知异步任务，完整程序可在 Tokio 中运行[^4]：
+下面的定时器改写自 Async Book，用一个线程产生定时事件。可在[本篇的 Cargo 项目](#综合示例失败或超时后收束任务)中运行。阅读 `poll` 时，留意事件先到和登记先到时各由谁保存状态[^4]。
 
 ```rust
 use std::future::Future;
@@ -41,6 +41,7 @@ use std::task::{Context, Poll, Waker};
 use std::thread;
 use std::time::Duration;
 
+#[derive(Default)]
 struct State {
     done: bool,
     waker: Option<Waker>,
@@ -52,10 +53,7 @@ struct Timer {
 
 impl Timer {
     fn new(duration: Duration) -> Self {
-        let state = Arc::new(Mutex::new(State {
-            done: false,
-            waker: None,
-        }));
+        let state = Arc::new(Mutex::new(State::default()));
         let shared = Arc::clone(&state);
         thread::spawn(move || {
             thread::sleep(duration);
@@ -64,8 +62,6 @@ impl Timer {
                 state.done = true;
                 state.waker.take()
             };
-            // Wake outside the lock to prevent immediate lock contention and avoid
-            // self-deadlock if an inline executor re-polls synchronously inside wake().
             if let Some(waker) = waker {
                 waker.wake();
             }
@@ -82,14 +78,7 @@ impl Future for Timer {
         if state.done {
             Poll::Ready(())
         } else {
-            // Replace only when the waker changed so repeated polls from the same task avoid cloning.
-            if !state
-                .waker
-                .as_ref()
-                .is_some_and(|existing| existing.will_wake(cx.waker()))
-            {
-                state.waker = Some(cx.waker().clone());
-            }
+            state.waker = Some(cx.waker().clone());
             Poll::Pending
         }
     }
@@ -102,18 +91,15 @@ async fn main() {
 }
 ```
 
-与第二篇的[条件变量等待协议](/posts/concurrency/locks-condvars-shared-memory-sync/#条件变量等待状态满足条件)一样，这里也要把状态检查与登记等待放在同一把锁下。锁覆盖“检查完成状态并登记 Waker”，避免定时线程恰好在两步之间完成、造成遗漏唤醒；通知方同样先释放锁再调用 `wake()`，否则下一次 `poll` 会立即在锁上争用，若执行器在 `wake()` 内直接内联重试 `poll`，甚至会形成同线程自死锁。如果定时线程先完成，下一次 `poll` 直接看到 `done`；如果登记先完成，线程就取走 Waker 并唤醒。在热路径实现中，还可以先用 `Waker::will_wake` 检查新的 Waker 是否与已保存实例指向同一任务，只在任务迁移或切换时才重新克隆保存[^3]。
+和[条件变量等待协议](/posts/concurrency/locks-condvars-shared-memory-sync/#条件变量等待状态满足条件)一样，检查 `done` 和登记 Waker 必须在同一把锁下。若定时线程先完成，首次轮询就会读到 `done`。若登记先完成，线程能取到最近一次轮询留下的 Waker，解锁后再发出通知[^1][^3][^4]。
 
-下面展示登记先于完成的一次执行。定时线程可能在 `poll` 释放互斥锁后、返回 Pending 前调用 `wake`。如果完成先发生，Timer 则在持锁检查时直接观察到 `done`，无需依靠补发通知。互斥锁同时保护检查、登记和完成，事件线程不能在检查与登记之间修改状态[^1][^3][^4]。
-
-```mermaid title="Timer 在 poll 返回前被唤醒" description="下图是 Timer 的一种合法时序。检查与登记位于同一临界区；定时线程在释放锁后调用 Waker。执行器保留早于 Pending 的调度请求，下一次 poll 得到结果。"
+```mermaid title="wake 可以早于 Pending 返回" description="定时线程在登记之后拿到锁，写入 done 并取走 Waker。即使 wake 赶在本次 poll 返回之前，执行器也要保留再次轮询的请求。"
 sequenceDiagram
  participant E as 执行器
  participant F as Timer Future
  participant T as 定时线程
  E->>F: poll
- F->>F: 持锁检查并登记 Waker
- F->>F: 解锁
+ F->>F: 持锁检查并登记 Waker，解锁
  T->>T: 持锁置 done，取走 Waker 并解锁
  T->>E: wake 请求重调度
  F-->>E: 此次 poll 返回 Pending
@@ -129,7 +115,7 @@ sequenceDiagram
 
 **执行器**（executor）负责调度任务和安排轮询；**任务**（task）是运行时管理的调度实体，保存外层 Future 的调度状态并处理其结果。一个任务可以在外层 Future 内嵌套多个内部 Future。I/O 或定时器通过 Waker 通知的是关联任务，这延续了第一篇的[执行层次](/posts/concurrency/parallelism-execution-units/#任务与执行单元)[^1][^3][^5]。
 
-Wake 是调度请求，内层 `Ready` 表示子计算完成，外层 `Ready` 才使该任务正常完成。把观察对象固定为外层 Future，执行器的基本轮询循环就是：新任务或收到 `wake` 的任务进入就绪队列，等待执行器安排线程 `poll` 外层 Future；返回 `Ready` 时记录结果并结束任务，返回 `Pending` 时则等待已有或后续的唤醒再次入队。即使在 `poll` 返回前就已经被唤醒，执行器也必须保留这次重新调度的请求。这个循环让执行器无需持续扫描所有等待者；它描述的是调度思路，多个唤醒可能被合并，并不保证每次 `wake` 都对应一次独立排队（完整的状态迁移见文末状态图）[^3][^5]。
+唤醒针对的是任务。内层 Future 返回 `Ready` 后，外层仍可继续计算；只有外层返回 `Ready`，任务才正常完成。外层返回 `Pending` 时，执行器根据已有或后续的唤醒再次调度，无需扫描所有等待者。同一任务的多个唤醒可能合并[^3][^5]。
 
 第一篇[协作式并发示例中的 `yield_now()`](/posts/concurrency/parallelism-execution-units/#协作式并发) 会主动请求再次调度，但不保证下一次一定运行其他任务。尤其 `join!` 的多个分支仍属于同一个任务，不能把分支让出理解成创建了新的调度单位[^6]。
 
@@ -155,25 +141,7 @@ Linux `io_uring` 用提交队列描述具体操作，用完成队列返回该操
 
 ### timeout 与 select
 
-`timeout` 在等待期间返回内部 Future 的结果 `Ok(value)`，或者报告超时 `Err(Elapsed)`。下面直接等待临时的 `Timeout`，没有另外启动后台任务；超时后包装器被丢弃，其中的 `query()` Future 随之析构。`Err(Elapsed)` 本身不是析构或停止的确认：如果包装器仍被持有，内部 Future 仍在其中[^13]：
-
-```rust
-use std::time::Duration;
-use tokio::time::{sleep, timeout};
-
-async fn query() -> &'static str {
-    sleep(Duration::from_secs(10)).await;
-    "payload"
-}
-
-#[tokio::main(flavor = "current_thread")]
-async fn main() {
-    match timeout(Duration::from_millis(20), query()).await {
-        Ok(value) => println!("finished: {value}"),
-        Err(_) => println!("timed out"),
-    }
-}
-```
+`timeout(d, query()).await` 直接等待 `query`，内部 Future 完成时得到 `Ok(value)`，期限先到时得到 `Err(Elapsed)`。这个表达式在等待结束后丢弃临时包装器，未完成的 `query` 也随之析构。把 `query` 独立 `spawn` 后，包装器里持有的对象会改变，[等句柄的实验](#abort-后等待结束)展示了区别[^13]。
 
 `tokio::select!` 则同时等待多个分支：当某个分支完成并匹配其模式时，执行对应处理代码，其余分支不再继续等待。若分支持有 Future 的所有权，退出选择时会丢弃它；若传入的是对外部 Future 的可变引用，被丢弃的是等待用的引用，外部 Future 仍可保留[^14]。
 
@@ -194,55 +162,36 @@ async fn main() {
 
 处理流式字节输入时，`AsyncReadExt::read_buf` 会把单次底层读结果追加到调用方持有的 `BufMut` 中，如果在下一次准备就绪前被 `select!` 取消，底层尚未消耗的字节也不会丢失；相比之下，`read_exact` 等组合操作往往需要多次底层读才能凑满目标切片，取消时无法回退已经读出的数据[^15]。同样地，`send(value)` 已把 value 移入发送 Future：在 `select!` 中另一个分支胜出时，没有发送消息，并不表示调用方还能取回这个 value。若取消后需要保留它以便重试，可以把 value 留在 `select!` 外层，让分支只等待 `tx.reserve()`，取得许可后再调用 `permit.send(value)`。这样被取消的是容量预约，value 仍由外层持有；但 `reserve` 被取消也会失去公平队列中的位置，重试需要重新排队[^15]。
 
-下面用完整程序区分“取消等待”与“丢掉待发送值”。先填满容量为 1 的通道，使 `reserve()` 无法立即完成，再用已经就绪的取消信号结束等待；之后分别检查成功发送与接收端关闭的路径。示例不需要用睡眠猜测任务何时到达等待点：
+在容量为 1 的通道里放入第一条消息，再尝试发送第二条。下面只给 `select!` 一个可立即完成的分支，使取消稳定发生；然后验明两条消息各在哪里。
 
 ```rust
-use std::future::{pending, ready, Future};
+use std::future::ready;
 use tokio::sync::mpsc;
-
-async fn send_or_return(
-    tx: &mpsc::Sender<String>,
-    value: String,
-    cancel: impl Future<Output = ()>,
-) -> Result<(), String> {
-    tokio::select! {
-        _ = cancel => Err(value),
-        result = tx.reserve() => match result {
-            // Reserve waits for queue capacity without moving `value` into a droppable Future.
-            Ok(permit) => {
-                permit.send(value);
-                Ok(())
-            }
-            Err(_) => Err(value),
-        },
-    }
-}
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() {
     let (tx, mut rx) = mpsc::channel(1);
-    // Fill the single slot so reserve() must wait.
-    tx.send(String::from("occupied")).await.unwrap();
+    tx.send(String::from("first")).await.unwrap();
+    let next = String::from("next");
 
-    let value = String::from("next");
-    let value = send_or_return(&tx, value, ready(())).await.unwrap_err();
-    assert_eq!(value, "next");
-    assert_eq!(rx.recv().await.as_deref(), Some("occupied"));
+    let unsent = tokio::select! {
+        _ = ready(()) => Some(next),
+        permit = tx.reserve() => {
+            permit.unwrap().send(next);
+            None
+        }
+    };
 
-    send_or_return(&tx, value, pending()).await.unwrap();
+    assert_eq!(rx.recv().await.as_deref(), Some("first"));
+    let value = unsent.expect("the full channel cannot grant a permit");
+    tx.send(value).await.unwrap();
     assert_eq!(rx.recv().await.as_deref(), Some("next"));
-
-    rx.close();
-    let value = String::from("unsent");
-    let value = send_or_return(&tx, value, pending()).await.unwrap_err();
-    assert_eq!(value, "unsent");
-    println!("cancelled and closed sends returned their values");
 }
 ```
 
-这里的 `Err(value)` 仅表示未通过此函数发送，示例将取消与通道关闭合并为同一种返回；业务接口可再区分原因。`Ok(())` 仍只表示发送成功，不保证消息一定被领取，更不表示对端已处理；这是第五篇区分[接纳、领取、完成与确认](/posts/concurrency/message-passing-workers-backpressure/#消息交付与处理完成)的理由。如果容量与取消信号同时就绪，`select!` 可能选择发送；先预约容量保护的是 value 的归属，并未让取消成为禁止发送的原子屏障。取得许可后到 `permit.send(value)` 之间没有 `.await`，也没有把消息再移入一个可能被丢弃的发送 Future[^15]。
+`reserve()` 只等待一个空位，取消分支仍能取回 `next`；若改为等待 `send(next)`，构造该 Future 时所有权就已转移。实验中的接收端始终存在，通道也保持满载直到选择结束。真实调用还要处理接收端关闭导致的预约失败；若空位和取消同时就绪，选择也可能落在预约分支。拿到许可仅说明有位置，是否已处理仍取决于[接纳、领取、完成与确认](/posts/concurrency/message-passing-workers-backpressure/#消息交付与处理完成)的协议[^15]。
 
-这个保证还依赖调用方继续等待 `send_or_return` 返回。若其父任务直接丢弃整个函数 Future，函数持有的 value 仍会随之析构；需要跨父任务取消保留消息时，应把消息或恢复责任放在生命周期更长的所有者中。
+若父任务直接丢弃整个外层 Future，保存在其中的消息仍随之析构。需要跨父任务取消保留消息时，应把消息或恢复责任放在生命周期更长的所有者中。
 
 失去排队位置与丢掉消息不同：锁或许可本来就没有拿到，反复取消再重试可能让任务在公平队列中迟迟轮不到——这正是[《并发编程（四）：死锁、活锁与并发程序的正确性》](/posts/concurrency/deadlock-livelock-correctness/#活锁与饥饿)讨论的饥饿在取消协议下的形态。这里的取消语义也不同于第五篇的[通道结束](/posts/concurrency/message-passing-workers-backpressure/#提前退出与取消)：全部发送端丢弃且缓冲已取空后，Tokio 的 `mpsc::Receiver::recv()` 返回 `None` 表示通道结束，而 select 丢弃未完成分支只是让这个等待中的 Future 消亡。
 
@@ -261,7 +210,7 @@ Go 的 context 用信号表达取消：第五篇手写的[`close(done)` 通道�
 
 Go Context 还携带期限和请求范围的值。它的退出通知更接近 Tokio 的协作式 `CancellationToken`，而 Tokio `abort` 走运行时的取消路径。三者都需要额外的退出确认，才能把取消请求与完成善后区分开[^12][^16][^17][^18]。
 
-下面让工作 goroutine 在模拟操作与超时信号之间选择。主 goroutine 始终从结果通道接收，确认它已经走到退出路径：
+用 Go 可以把“向整棵调用树发出信号”和“等一个 worker 收尾”写成两个独立操作。主 goroutine 取消父 Context，worker 只监听子 Context[^16]。
 
 ```go
 package main
@@ -269,34 +218,26 @@ package main
 import (
 	"context"
 	"fmt"
-	"time"
 )
 
-func query(ctx context.Context) error {
-	timer := time.NewTimer(10 * time.Second)
-	defer timer.Stop()
-	select {
-	case <-timer.C:
-		return nil
-	case <-ctx.Done():
-		return ctx.Err()
-	}
-}
-
 func main() {
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
-	defer cancel()
+	parent, cancelParent := context.WithCancel(context.Background())
+	child, cancelChild := context.WithCancel(parent)
+	defer cancelChild()
 
-	result := make(chan error)
+	stopped := make(chan struct{})
 	go func() {
-		// Unbuffered send is safe here only because main unconditionally receives <-result below.
-		result <- query(ctx)
+		defer close(stopped)
+		<-child.Done()
+		fmt.Println(child.Err())
 	}()
-	fmt.Println(<-result)
+
+	cancelParent()
+	<-stopped
 }
 ```
 
-通常会输出 `context deadline exceeded`；如果工作 goroutine 长时间未被调度，恢复时模拟操作与取消信号可能都已就绪，也可能选择操作分支并返回 `nil`。注意示例这里 `main` 一定会读取 `<-result`，无缓冲发送才不会阻塞；一旦上游可能在 `select` 中先监听 `<-ctx.Done()` 并提前返回、不再接收结果通道，无缓冲 `result <- err` 就会把工作 goroutine 永久卡在发送上（造成 **goroutine 泄漏**），因此工程上常将单次结果通道容量设为 1（`make(chan error, 1)`）或让发送本身也通过 `select` 监听 `<-ctx.Done()`。与先执行不可取消的 `time.Sleep` 再检查信号相比，这里在等待期间就响应取消。若两个分支同时就绪，`select` 不保证优先处理取消，因此也不应把取消信号理解为“从此绝不发生任何后续操作”[^16]。
+输出 `context canceled`。即便 worker 在父级取消后才开始等待，已关闭的 `Done()` 也能让它继续。最后的 `<-stopped` 等到 worker 完成输出；仅调用 `cancelParent()` 无法确认这一步已经完成。
 
 ## 结构化并发与任务收束
 
@@ -325,23 +266,25 @@ func main() {
 
 ### abort 后等待结束
 
-需要从外部停止 Tokio 异步任务时，可以请求 `abort()`，再等待 JoinHandle 确认结束。下面让任务保持未完成状态，避免它在取消前已经正常结束：
+用一个始终返回 `Pending` 的任务，把“等待超时”和“任务已退出”分两步观察。把句柄借给 `timeout`，即使超时，主任务仍保有它[^12][^13]。
 
 ```rust
+use std::future::pending;
+use std::time::Duration;
+use tokio::time::timeout;
+
 #[tokio::main(flavor = "current_thread")]
 async fn main() {
-    let handle = tokio::spawn(std::future::pending::<()>());
-    handle.abort();
+    let mut handle = tokio::spawn(pending::<()>());
+    assert!(timeout(Duration::from_millis(1), &mut handle).await.is_err());
+    assert!(!handle.is_finished());
 
-    let error = handle.await.unwrap_err();
-    assert!(error.is_cancelled());
-    println!("task cancelled");
+    handle.abort();
+    assert!(handle.await.unwrap_err().is_cancelled());
 }
 ```
 
-一般程序中，任务也可能在取消生效前完成，此时等待仍会得到正常结果。`abort()` 只是提交取消请求，调用返回不表示析构已经完成；等待 JoinHandle 才能确认任务结束[^12]。
-
-这个区别也影响超时：`timeout(d, query()).await` 超时后丢弃的是直接组合的 Future；把 `tokio::spawn(query())` 返回的句柄移入 `timeout`，超时后丢弃的只是句柄。要保留对独立任务的控制权，可以等待 `timeout(d, &mut handle).await`；若收到 `Err(Elapsed)`，再调用 `handle.abort()` 并 `await` 句柄，确认任务以何种状态结束[^12][^13]。
+若传入 `handle` 而非 `&mut handle`，超时后丢弃的就是唯一句柄，独立任务会继续等待。在上述代码中，`abort()` 发出请求，最后的 `await` 才确认任务已结束。换成能正常完成的任务，若最后一次轮询赶在取消生效前返回，等待句柄仍可能得到正常结果[^12]。
 
 启动多个任务时，同样需要决定成功、失败与关停三条路径如何等待所有任务。只在正常路径逐个 `await`，还不足以保证父任务被取消时自动完成结构化清理。
 
@@ -351,29 +294,21 @@ Tokio 为这些约束提供了现成接口：`try_join!` 在某个分支返回 `
 
 `tokio_util` 的 `TaskTracker` 则负责登记和等待，不主动中止任务。`close()` 只是允许 `wait()` 在 tracker 同时关闭且为空时完成；它不阻止之后继续登记任务，也不通知已有任务退出。一套完整的关停协议仍需由所有者关闭新工作入口、协调其他可能派生任务的入口，通过 `CancellationToken` 等机制通知已有任务停止并完成善后，再配合 `close()` 与 `wait().await` 等待登记任务退出。否则，某次等待完成并不表示之后不会再出现新任务[^17]。
 
-下面的教学状态图把取消请求和结束分开。正常完成与取消之间可能发生竞争，调用方要用句柄或任务集合来观察结果[^12][^21]。
+独立任务超时后的两种结果都要从同一个句柄取得。这个状态图省略了 panic 路径[^12]。
 
-```mermaid title="Tokio 异步任务的推进与结束" description="外层 Future 返回 Pending 时，若这次 poll 中已有 wake，任务可直接再次就绪；否则等待后续 wake。abort 请求与最后一次 poll 可能竞争，等待句柄才能确认任务结果。"
+```mermaid title="发出 abort 后，句柄可能报告什么" description="任务可以在中止生效前完成。等到句柄返回，调用方才能区分正常结果和已取消，并确认任务结束。"
 stateDiagram-v2
- state "就绪" as Scheduled
- state "轮询中" as Polling
- state "等待唤醒" as Pending
- state "正常完成" as Completed
- state "已请求取消" as CancelRequested
- state "中止结束" as Dropped
- [*] --> Scheduled: spawn
- Scheduled --> Polling: poll
- Polling --> Pending: 返回 Pending，尚无 wake
- Polling --> Scheduled: 返回 Pending，已有 wake
- Pending --> Scheduled: 收到 wake
- Polling --> Completed: Ready
- Scheduled --> CancelRequested: abort
- Pending --> CancelRequested: abort
- Polling --> CancelRequested: abort
- CancelRequested --> Dropped: 运行时丢弃未完成的 Future
- CancelRequested --> Completed: 当前 poll 先返回 Ready
- Completed --> [*]
- Dropped --> [*]
+ state "尚未结束" as Running
+ state "已请求取消" as Stopping
+ state "正常结果" as Finished
+ state "任务已取消" as Cancelled
+ [*] --> Running
+ Running --> Finished: 返回 Ready
+ Running --> Stopping: 调用 abort
+ Stopping --> Finished: 当前轮询先返回 Ready
+ Stopping --> Cancelled: 销毁未完成的 Future
+ Finished --> [*]: await 得到 Ok
+ Cancelled --> [*]: await 得到取消错误
 ```
 
 ### 综合示例：失败或超时后收束任务
@@ -417,8 +352,6 @@ async fn run(budget: Duration, should_fail: bool) -> Result<Vec<usize>, String> 
     let outcome = timeout(budget, async {
         let mut values = Vec::new();
         while let Some(result) = tasks.join_next().await {
-            // Unwrap task join status first, then task-level business Result;
-            // either failure exits early so shutdown() aborts remaining work.
             let value = result.map_err(|error| error.to_string())?
                 .map_err(str::to_owned)?;
             values.push(value);
@@ -426,7 +359,6 @@ async fn run(budget: Duration, should_fail: bool) -> Result<Vec<usize>, String> 
         Ok::<_, String>(values)
     }).await;
 
-    // Request cancellation and wait for every remaining task to finish dropping.
     tasks.shutdown().await;
     assert_eq!(slots.available_permits(), 2);
     outcome.map_err(|_| String::from("deadline exceeded"))?
@@ -451,49 +383,9 @@ async fn main() {
 
 ### 父任务退出后由谁收束
 
-如果父任务可能被外部中止，而调用方必须确认工作已经退出，可以让更长寿的监督者代它启动和管理子任务。下面用两个一次性通道确认子任务已持有资源、父任务已收到启动确认。随后监督者中止父任务并等待其退出，再收束子任务，最后检查许可已经归还[^12][^21]。
+设一个请求派生了占用连接许可的子任务，而请求本身可能被中止。如果请求独占 `JoinSet`，它退出时集合只能发起中止，此时无法再执行 `shutdown().await`。要确认许可已经归还，应让寿命更长的监督者持有集合并登记子任务，请求只借用结果[^12][^21]。
 
-```rust
-use std::future::pending;
-use std::sync::Arc;
-use tokio::sync::{oneshot, Semaphore};
-use tokio::task::JoinSet;
-
-#[tokio::main(flavor = "current_thread")]
-async fn main() {
-    let slots = Arc::new(Semaphore::new(1));
-    let mut children = JoinSet::new();
-    let (started_tx, started_rx) = oneshot::channel();
-    let child_slots = Arc::clone(&slots);
-
-    children.spawn(async move {
-        let _permit = child_slots.acquire_owned().await.unwrap();
-        // Signal the supervisor chain only after acquiring the permit.
-        started_tx.send(()).unwrap();
-        pending::<()>().await;
-    });
-
-    let (parent_ready_tx, parent_ready_rx) = oneshot::channel();
-    let parent = tokio::spawn(async move {
-        started_rx.await.unwrap();
-        parent_ready_tx.send(()).unwrap();
-        pending::<()>().await;
-    });
-
-    parent_ready_rx.await.unwrap();
-    assert_eq!(slots.available_permits(), 0);
-
-    parent.abort();
-    assert!(parent.await.unwrap_err().is_cancelled());
-    // Aborting the parent does not drop child tasks owned by the supervisor's JoinSet.
-    assert_eq!(slots.available_permits(), 0);
-
-    children.shutdown().await;
-    assert_eq!(slots.available_permits(), 1);
-}
-```
-
-这里在父任务退出时仍能观察到孩子占用许可；调用 `shutdown().await` 后才确认其析构结束。需要异步关闭连接或刷出缓冲时，监督者应先发协作式停止信号，让任务执行明确的异步善后，再等它返回。
+这样可以在两个时刻检查同一份资源。假设唯一的许可已交给子任务，子任务正在等一个未就绪的操作。先中止请求并等它退出，许可仍由子任务持有；监督者再调用 `children.shutdown().await`，子任务析构后许可才归还。如果收尾需要异步关闭连接或刷出缓冲，监督者应先发协作式停止信号，再等待任务完成这些操作。
 
 ### 多阶段期限与关停责任
 
@@ -566,7 +458,7 @@ Tokio 的阻塞线程池默认上限为 512 个线程，主要面向有限时长
 
 [^2]: [Rust `std::pin`](https://doc.rust-lang.org/std/pin/)与[`Pin`](https://doc.rust-lang.org/std/pin/struct.Pin.html)——地址敏感状态、析构前的固定保证、`async fn` 默认 `!Unpin` 与 `Future` 接口。
 
-[^3]: [Rust `Waker`](https://doc.rust-lang.org/std/task/struct.Waker.html)——`Send + Sync` 与 `Context<'_>` 的跨线程边界、`will_wake` 去重对比、后续轮询保证与唤醒合并。
+[^3]: [Rust `Waker`](https://doc.rust-lang.org/std/task/struct.Waker.html)——`Send + Sync` 与 `Context<'_>` 的跨线程边界、后续轮询保证与唤醒合并。
 
 [^4]: [Async Book: Task Wakeups with Waker](https://rust-lang.github.io/async-book/02_execution/03_wakeups.html)——定时器示例参考、共享完成状态与最新 Waker 的保存。
 

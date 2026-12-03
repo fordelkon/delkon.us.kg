@@ -178,83 +178,16 @@ TUN 只是交付 IP 包的接口，并不规定后续必须把完整内层 IP �
 
 ### 用有序规则表表示分流
 
-下面的 C 模型把精确匹配、按点号边界后缀匹配、通配兜底和传输类型检查放进有序规则表，用来演示规则顺序与后缀边界。传入的域名已按 DNS 规范转为小写且不含末尾点，尚且只有 IP 线索的流用 `NULL` 表示。规则表自上而下短路返回第一个匹配项指针；调用方须在只读查询期间保留规则表内存，查无匹配时返回 `NULL`。实际路由引擎还会在命中策略组后按 `url-test`、`fallback` 等组策略再选具体节点，并在规则带 `IP-CIDR`/`GEOIP` 时决定是否推迟 DNS 解析[^6]。
+用 Mihomo 自己的规则写这个例子。假设处于 `rule` 模式，已取得目标域名，并配置了支持 TCP 的 `Relay` 策略组。三条规则从上往下匹配[^6]。
 
-```c
-#include <stdbool.h>
-#include <stddef.h>
-#include <string.h>
-
-enum Transport { TRANSPORT_ANY, TRANSPORT_TCP, TRANSPORT_UDP };
-enum DomainMatchKind { RULE_MATCH_ALL, RULE_EXACT, RULE_SUFFIX };
-
-struct FlowMetadata {
-    enum Transport transport;
-    const char *domain;
-};
-
-enum OutboundKind { OUTBOUND_DIRECT, OUTBOUND_REJECT, OUTBOUND_GROUP };
-
-struct Outbound {
-    enum OutboundKind kind;
-    const char *group_name;  // Used only for OUTBOUND_GROUP.
-};
-
-struct Rule {
-    enum DomainMatchKind match_kind;
-    const char *domain;  // Ignored when match_kind is RULE_MATCH_ALL.
-    enum Transport transport;
-    struct Outbound outbound;
-};
-
-static bool domain_matches_suffix(const char *domain, const char *suffix) {
-    size_t domain_len = strlen(domain);
-    size_t suffix_len = strlen(suffix);
-    if (domain_len < suffix_len) {
-        return false;
-    }
-    const char *tail = domain + (domain_len - suffix_len);
-    if (strcmp(tail, suffix) != 0) {
-        return false;
-    }
-    // Require exact match or a '.' label separator so "notexample.com" does not match "example.com".
-    return domain_len == suffix_len || tail[-1] == '.';
-}
-
-static bool rule_matches_domain(const struct Rule *rule, const char *domain) {
-    if (rule->match_kind == RULE_MATCH_ALL) {
-        return true;
-    }
-    if (domain == NULL || rule->domain == NULL) {
-        return false;
-    }
-    if (rule->match_kind == RULE_EXACT) {
-        return strcmp(rule->domain, domain) == 0;
-    }
-    return domain_matches_suffix(domain, rule->domain);
-}
-
-const struct Outbound *select_outbound(const struct Rule *rules, size_t count,
-                                       const struct FlowMetadata *flow) {
-    if (rules == NULL || flow == NULL) {
-        return NULL;
-    }
-    // Evaluate top-to-bottom so the first matching rule wins (short-circuit order).
-    for (size_t i = 0; i < count; ++i) {
-        const struct Rule *rule = &rules[i];
-        if (!rule_matches_domain(rule, flow->domain)) {
-            continue;
-        }
-        if (rule->transport != TRANSPORT_ANY && rule->transport != flow->transport) {
-            continue;
-        }
-        return &rule->outbound;
-    }
-    return NULL;
-}
+```yaml
+rules:
+  - DOMAIN,tracker.example.com,REJECT
+  - AND,((DOMAIN-SUFFIX,example.com),(NETWORK,TCP)),Relay
+  - MATCH,DIRECT
 ```
 
-可以把规则依次填成“`RULE_EXACT` `tracker.example` → `OUTBOUND_REJECT`”“`RULE_SUFFIX` `example.com` 且 TCP → 策略组 `Relay`”“`RULE_MATCH_ALL` → `OUTBOUND_DIRECT`”。此时 `a.example.com` 的 TCP 流选中 `Relay`，`notexample.com` 与 UDP 流都会略过第二条并命中末尾的直连规则；而若把 `RULE_MATCH_ALL` 移到最前面，它会先截断所有后续规则。Mihomo 还支持 `GEOSITE`、`GEOIP`、`PROCESS-NAME` 等更多规则及出站协议兼容性回退[^6]。
+以 TCP 连接 `tracker.example.com` 时，前两条的条件都成立，第一条先命中，因此拒绝连接。把这两条对调，同一连接就会交给 `Relay`。对 `a.example.com`，TCP 命中第二条，UDP 落到第三条。对 `notexample.com`，即使使用 TCP 也会直连，因为后缀匹配要求完整的域名标签。
 
 策略组随后按自身配置选择节点。手选组使用当前选择，`url-test` 组使用探测结果与容差，`fallback` 组按可用性和顺序切换。测速面板上的延迟只反映探测路径和时刻。规则里名为 `Proxy` 的策略组也可以配置 `DIRECT` 成员，排查时要看到实际选中的出站[^proxy-groups]。
 
@@ -262,10 +195,23 @@ const struct Outbound *select_outbound(const struct Rule *rules, size_t count,
 
 以浏览器用本地 HTTP 代理访问 `https://example.com/` 为例。假定浏览器使用 TCP，规则选择 `Relay`，最终出站是使用 TLS 的节点 `edge.example.net:443`。这里假设本地代理把目标以域名交给节点，且节点仅中继网站 TLS 字节。
 
-1. 浏览器建立到 `127.0.0.1:7890` 的连接，发出 `CONNECT example.com:443`。核心从请求中取得目标域名和端口。
-2. 核心按规则选中 `Relay`，再由策略组决定将本次流量交给哪个节点。核心解析并连接节点地址，这是一次针对代理服务的建连。
-3. 核心通过节点会话提交 `example.com:443`。节点解析网站地址，另建到网站的 TCP 连接。核心确认 CONNECT 成功后，浏览器在隧道里与网站进行目标 TLS 握手[^1]。
-4. 网站把响应送回节点，节点把网站 TLS 字节交回核心，核心再通过本地 CONNECT 隧道交回浏览器。在这个例子里，节点可读取代理协议携带的目标，但浏览器与网站之间的 HTTP 内容仍由目标 TLS 保护。
+```mermaid title="经节点访问网站时，谁和谁建立 TLS" description="浏览器把网站名交给本地代理。本地代理与节点建立外层 TLS，节点另建到网站的 TCP 连接；隧道成功后，目标 TLS 的握手端点是浏览器和网站。"
+sequenceDiagram
+ participant B as 浏览器
+ participant P as 本地代理
+ participant N as 远端节点
+ participant W as 网站
+ B->>P: CONNECT example.com:443
+ P->>N: 连接节点，建立节点 TLS
+ P->>N: 在节点会话中提交目标域名
+ N->>W: 解析目标后建立 TCP 连接
+ N-->>P: 已连通
+ P-->>B: CONNECT 成功
+ B->>W: 经隧道发起目标 TLS 握手
+ W-->>B: 经隧道返回握手消息
+```
+
+最后两条箭头标出目标 TLS 的端点。字节仍经本地代理和节点转发；节点知道要连接的网站名，浏览器用目标 TLS 保护发给网站的 HTTP 内容[^1][^tls-endpoints]。
 
 若改用 TUN，第一步变成系统按路由把 IP 包交给核心，[Fake-IP 映射或可见协议字段](#接管后怎样补足目标域名)可能提供域名线索。后续分流仍可导向同一节点。若改用完整 IP 隧道，VPN 对端处理的是解封所得的内层 IP 包，网站 TCP 连接的握手和序号仍由浏览器与网站两端维护[^vpn-protocols]。
 

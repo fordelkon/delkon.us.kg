@@ -32,39 +32,23 @@ Go 的 Effective Go 用“不要通过共享内存来通信，而要通过通信
 
 ### 有界缓冲与正常结束
 
-下面让两个生产者提交任务，一个消费者处理。使用容量为 2 的有界通道，发送方在缓冲区满时等待：
+用 Rust 标准库把容量设为 1，就能依次观察队列满、排空和断连。用 `try_send` 检查空位，实验无需依靠线程调度[^4]。
 
 ```rust
-use std::sync::mpsc;
-use std::thread;
+use std::sync::mpsc::{sync_channel, TrySendError};
 
 fn main() {
-    let (tx, rx) = mpsc::sync_channel(2);
+    let (tx, rx) = sync_channel(1);
+    tx.send("first").unwrap();
+    assert_eq!(tx.try_send("next"), Err(TrySendError::Full("next")));
 
-    thread::scope(|scope| {
-        scope.spawn(move || {
-            for task in rx {
-                println!("handled {task}");
-            }
-        });
-
-        for producer_id in 0..2 {
-            let tx = tx.clone();
-            scope.spawn(move || {
-                for task_id in 0..5 {
-                    tx.send(producer_id * 100 + task_id).unwrap();
-                }
-            });
-        }
-        // Release the last sender owned by main so the receiver can finish draining.
-        drop(tx);
-    });
+    drop(tx);
+    assert_eq!(rx.recv().unwrap(), "first");
+    assert!(rx.recv().is_err());
 }
 ```
 
-输出应恰好包含 `handled 0`..`4` 与 `handled 100`..`104` 共十条，每项各出现一次；两个生产者的消息可以交错。最后一个发送端被丢弃后，消费者会先取完已缓冲的消息，再结束迭代。遗漏主线程中的 `drop(tx)`，消费者就会一直等待，作用域也无法结束。
-
-`mpsc::channel()` 使用无界缓冲，发送不会因为队列已满而等待；`sync_channel(n)` 的缓冲有上限，`n == 0` 时发送与接收直接会合。接收端断开后，阻塞的 `send` 会返回错误；非阻塞调用 `try_send` / `try_recv` 则会显式区分 `TrySendError::Full` 与 `Disconnected`、`TryRecvError::Empty` 与 `Disconnected`，方便生产者按队列满（背压）还是对端退出采取不同策略（示例用 `unwrap()` 简化错误处理）[^4]。
+第二条消息随 `Full` 返回，仍归发送方。最后一个发送端被丢弃后，第一条消息仍可领取；再读一次才观察到通道结束。若接收端先退出，`try_send` 会返回 `Disconnected`。普通 `send` 在满队列上等待，容量为 0 时与接收方直接会合。`mpsc::channel()` 使用无界缓冲，不因队列已满而等待[^4]。
 
 ### 消息交付与处理完成
 
@@ -81,7 +65,7 @@ fn main() {
 
 有缓冲的接口通常允许消息入队后发送就返回；直接会合可以等待接收方接手，但接手也不等于完成后续业务。这些边界要落到接口上核对：Rust 的 `Sender::send` 返回 `Ok` 不保证消息最终一定被接收，接收端可能随后断开；`SyncSender::send` 在容量为 0 时成功返回，才保证消息已被接收。Go 的无缓冲通道也明确规定接收与对应发送完成之间的同步，但这条边不包含接收后的处理步骤[^6][^5]。
 
-如果提交方必须等到处理完成才能继续，应等待与该任务对应的结果或确认，而不是把 `send` 返回当作完成凭证。多个生产者的消息可以交错；消费者领取了 A 的一条消息，也不能据此认定 B 的任务已接纳或已完成。这与前面的示例只要求十个任务各处理一次、不规定生产者之间的全局执行顺序一致。
+如果提交方必须等到处理完成，应等待对应任务的结果或确认。多个生产者的消息可以交错；消费者领取了 A 的一条消息，无法据此推断 B 的任务进度。
 
 这个区分在跨进程通信中也成立。[TCP Socket 的发送缓冲与确认边界](/posts/networking/transport-tcp-udp-socket-quic/#socket-接口与内核缓冲区契约)里，`send` 返回的字节数表示本端接受了多少数据，累计 ACK 表示对端 TCP 已经收到某个位置之前的字节。要确认对端完成了业务处理，应用协议还需要定义自己的结果。
 
@@ -93,68 +77,52 @@ fn main() {
 
 **任务池**（worker pool）让一组执行单元反复领取任务，而不是每来一个任务就创建一个线程；池里被复用的是执行单元，不是任务。线程池用线程作为 worker，异步任务池也可以用固定数量的异步 worker。[执行单元与任务](/posts/concurrency/parallelism-execution-units/#任务与执行单元)的生命周期由此分开；Oracle 的线程池教程用内部任务队列解释了这种复用方式[^7]。
 
-前面的 Rust 示例只有一个消费者。下面仍用标准库，让两个 worker 分摊八个任务；任务与结果通道的容量都设为 2。`Receiver` 不能直接复制给多个 worker，因此用 `Arc<Mutex<Receiver<T>>>` 串行化领取，在锁外计算。这是共享接收端的适配方式，没有把标准库通道变成原生 MPMC 接口[^4]。此任务池示例仅依赖标准库，采用默认的 panic 展开行为。
+Go 允许多个 worker 直接从同一个通道领取工作，代码里可以看清是谁结束了哪一段发送。下面用 Go 1.25 或更新版本运行：两个 worker 给八个数求平方，任务队列和结果队列的容量都是 2[^11][^wg]。
 
-```rust
-use std::sync::{mpsc, Arc, Mutex};
-use std::thread;
+```go
+package main
 
-fn main() {
-    let (task_tx, task_rx) = mpsc::sync_channel::<usize>(2);
-    let (result_tx, result_rx) = mpsc::sync_channel(2);
-    let task_rx = Arc::new(Mutex::new(task_rx));
+import (
+	"fmt"
+	"slices"
+	"sync"
+)
 
-    thread::scope(|scope| {
-        let workers: Vec<_> = (0..2)
-            .map(|_| {
-                let task_rx = Arc::clone(&task_rx);
-                let result_tx = result_tx.clone();
-                scope.spawn(move || loop {
-                    let task = {
-                        let receiver = task_rx.lock().unwrap();
-                        receiver.recv()
-                    }; // Release the lock before computing or sending.
-                    let Ok(id) = task else { break };
-                    result_tx.send((id, id * id)).unwrap();
-                })
-            })
-            .collect();
-        // Only workers should retain ownership of the task receiver.
-        drop(task_rx);
-        // Drop main's copy of result_tx so result_rx stops iterating once all workers exit.
-        drop(result_tx);
+func main() {
+	jobs := make(chan int, 2)
+	results := make(chan int, 2)
+	var workers sync.WaitGroup
+	for range 2 {
+		workers.Go(func() {
+			for n := range jobs {
+				results <- n * n
+			}
+		})
+	}
 
-        let producer = scope.spawn(move || {
-            for id in 0..8 {
-                task_tx.send(id).unwrap();
-            }
-            drop(task_tx);
-        });
+	go func() {
+		for n := range 8 {
+			jobs <- n
+		}
+		close(jobs)
+		workers.Wait()
+		close(results)
+	}()
 
-        // Drain results while the producer is still submitting tasks.
-        let mut results: Vec<_> = result_rx.into_iter().collect();
-        producer.join().unwrap();
-        for worker in workers {
-            worker.join().unwrap();
-        }
-        results.sort_unstable();
-        assert_eq!(
-            results,
-            vec![(0, 0), (1, 1), (2, 4), (3, 9), (4, 16), (5, 25), (6, 36), (7, 49)]
-        );
-    });
+	var squares []int
+	for square := range results {
+		squares = append(squares, square)
+	}
+	slices.Sort(squares)
+	fmt.Println(squares)
 }
 ```
 
-显式块让接收锁只覆盖 `recv()`；等待任务时会持锁，但取到任务后就释放，另一个 worker 可以领取下一项并在锁外计算。结果顺序不固定，排序后与完整预期列表比较，检查八项结果各出现一次；它不保证两个 worker 恰好均分任务，也不证明某次运行发生了并行执行。
-
-提交与收集应同时推进：本例的任务队列（$Q=2$）、两个 worker 槽（$W=2$）和结果队列（$R=2$）一共最多暂存 $2 + 2 + 2 = 6$ 项工作；如果主线程先按顺序提交全部 8 项任务、再收集结果，前 6 项填满[两条有界通道与 worker](#背压与队列容量)后，负责收集的主线程就会在第 7 次 `send` 处阻塞，谁也无法消费结果。这里单独启动提交线程，主线程持续取结果，解除这条等待环。提交结束时丢弃任务发送端，worker 排空任务后退出并丢弃各自的结果发送端；主线程提前丢弃原始 `result_tx`，所以结果迭代最终也能结束。最后显式 `join` 提交线程和全部 worker，确认这些线程都已退出。
-
-worker 创建完毕后，主线程也丢弃原始 `task_rx`，只让 worker 持有任务接收端。若其中某一个 worker 在锁外处理中提前 panic，只要仍有其他 worker 存活并持有 `task_rx`，`Arc` 引用计数尚未归零，通道就不会立刻断连（故障会在随后 `worker.join()` 时暴露）；只有当全部 worker 都退出并释放各自的 `task_rx` 后，阻塞于满队列的生产者才会从 `send` 收到断连错误，避免卡在 `producer.join()`[^6]。示例用 `unwrap()` 让意外断连或线程 panic 暴露为失败；`unwrap()` 本身无法解除阻塞，退出还依赖上述所有权释放。这里讨论默认的 panic 展开行为；`panic=abort` 会直接终止进程。若 worker 一直阻塞在业务操作中而没有退出，释放主线程的引用也不能强行取消它。
+排序后得到 `[0 1 4 9 16 25 36 49]`。两个 worker 可以先后取走不同任务，谁先交出结果由调度决定。提交者关闭 `jobs` 后，worker 各自排空剩余工作并返回；`Wait` 返回后已无 worker 发送，提交者才关闭 `results`。主 goroutine 在提交期间就开始收结果，否则会形成[反向等待环](#背压与队列容量)。
 
 还需防备另一类拓扑陷阱——**任务池自我提交死锁**：固定 $W$ 个 worker 在处理父任务时，又把子任务投递回同一个任务池并阻塞等待子任务结果。一旦并发父任务占满全部 $W$ 个 worker 槽都在等子任务完成，即便任务队列本身无界，也没有空闲执行单元来消费队列里的子任务，整个池子仍会互锁卡死，这正是上一篇[跨资源等待依赖](/posts/concurrency/deadlock-livelock-correctness/#等待不只发生在锁上)在消息池里的常见翻版。解决方式通常是拆分为层级隔离的不同任务池、使用支持工作窃取的异步/Fork-Join 调度，或让工作本身不阻塞等待同一池里的后续派发。
 
-正常结果与预期业务失败可以作为 `Result` 经同一结果通道交回。Worker 在领取后 panic 时，原示例通过 `join` 暴露故障，该任务可能没有结果；如果允许重试，所有者需要记录已领取的任务及其业务标识。调用方提前退出时，结果发送失败应走明确的停止或回收路径；丢弃通道端可解除对应的通信等待，已经在执行的工作仍需自己的停止协议。
+需要报告业务失败时，结果消息可以同时携带任务编号和值或错误。若 worker 领取后失去响应，提交方还需要按编号核对任务状态。调用方提前退出时，也应让 worker 能停止发送或把结果交给其他接收方；后文的[取消示例](#提前退出与取消)演示了这条退出路径。
 
 ### 共享接收端与调度队列
 
@@ -173,19 +141,28 @@ worker 创建完毕后，主线程也丢弃原始 `task_rx`，只让 worker 持�
 
 **流水线**（pipeline）把工作拆成由通道连接的阶段。一个阶段可以有多个 worker：它们从同一输入领取工作，称为 **fan-out**；把多个输出合并为一个输出，称为 **fan-in**。这里的 fan-out 是分摊任务，每条消息由一个接收者取走，并非广播[^11]。
 
-前面的 Rust 任务池已经体现了分摊与汇总：两个 worker 领取同一输入，再把结果发送到同一结果通道。Go 官方[流水线示例](https://go.dev/blog/pipelines)采用另一种拓扑：`gen` 产生数据，两个 `sq` 从同一输入分摊计算，各自输出到独立通道，再由 `merge` 汇总。任务池强调执行单元复用，fan-out / fan-in 强调数据怎样分流与合流，两种视角可以描述同一个系统[^11]。
+前面的任务池已经体现了分摊与汇总：两个 worker 领取同一输入，再把结果发送到同一结果通道。Go 官方[流水线示例](https://go.dev/blog/pipelines)采用另一种拓扑：`gen` 产生数据，两个 `sq` 从同一输入分摊计算，各自输出到独立通道，再由 `merge` 汇总。任务池强调执行单元复用，fan-out / fan-in 强调数据怎样分流与合流，两种视角可以描述同一个系统[^11]。
 
-先领取不等于先完成，先完成也不等于先被接收：哪个结果先到还取决于发送与转发的调度。Go 示例的 `merge` 不按输入编号排序，所以 `gen(2, 3)` 的结果既可能是 `4, 9`，也可能是 `9, 4`[^11]。若调用方需要按输入顺序逐项输出，可以在分发前编号，汇总端暂存提前到达的结果，直到缺少的编号补齐。这会增加缓存占用；较慢的首项还会拖住已经就绪的后续结果。长流水线若要求重排缓存有界，就要限制领先于最早未输出项的在途工作数，并为失败或取消的编号约定处置方式，否则汇总端可能一直等缺项。前面的 Rust 示例在整批收齐后才排序，适用于这个小批次，不提供按序流式输出。
+先领取不等于先完成，先完成也不等于先被接收：哪个结果先到还取决于发送与转发的调度。Go 示例的 `merge` 不按输入编号排序，所以 `gen(2, 3)` 的结果既可能是 `4, 9`，也可能是 `9, 4`[^11]。若调用方需要按输入顺序逐项输出，可以在分发前编号，汇总端暂存提前到达的结果，直到缺少的编号补齐。这会增加缓存占用；较慢的首项还会拖住已经就绪的后续结果。长流水线若要求重排缓存有界，就要限制领先于最早未输出项的在途工作数，并为失败或取消的编号约定处置方式，否则汇总端可能一直等缺项。上面的任务池在整批收齐后才排序，适用于这个小批次，不提供按序流式输出。
 
-这里引入 Go，是因为它允许多个接收者直接共享通道，且后面可以用 `select` 清楚展示取消信号与数据发送之间的选择。Go 的结束协议需要另行说明：向已关闭通道发送、重复关闭通道以及关闭 `nil` 通道（`close(nil)`）都会触发 panic，因此应由发送方负责关闭；多个发送者共享输出时，需由协调者确认全部发送结束后再关闭，官方 `merge` 就用 `WaitGroup` 等待所有转发结束。通道关闭且缓冲取空后，`<-ch` 不会阻塞，而是**立即不断返回零值**（`v, ok := <-ch` 得到 `ok == false`，`for range` 随之退出）；相对地，对 `nil` 通道发送与接收都会永久阻塞——在 `select` 里这会让对应分支被永久跳过，因此 Go 的 fan-in 汇总器常在观察到 `!ok` 后显式把该输入变量置为 `nil`，避免在已关闭通道上空转死循环。Rust 标准库通道通过最后一个发送端被丢弃表示不再有消息；两种机制都需要明确结束发送的责任[^4][^11][^12]。
+Go 允许多个发送者共用一个输出通道，由协调者等所有发送者退出后再关闭，例如上面的 `workers.Wait()`。向已关闭通道发送、重复关闭或关闭值为 `nil` 的通道都会 panic。已关闭通道先交付缓冲里的值，取空后接收立即返回零值与 `ok == false`，`for range` 就此结束。对 `nil` 通道的接收则永远不会就绪；在 `select` 中把已结束的输入设成 `nil`，可以停用这个分支。Rust 标准库通道在最后一个发送端被丢弃后结束发送[^4][^11][^12]。
 
 ## 背压与队列容量
 
 任务池解决了“谁来处理”，却还没解决“能积压多少”。固定 worker 数量不会自动限制队列；若提交速度长期高于处理能力，无界队列仍会不断增长。Tokio 的多线程运行时也复用 worker 线程来轮询异步任务，但 worker 线程数并不是异步任务数量的上限[^10]。
 
-**背压**（backpressure）让下游的处理压力传回上游。以前面的 Rust 任务池为例，任务队列和结果队列都是有界的，且发送等到有空位才继续。如果下游持续取结果比 worker 产出结果慢，结果队列会先填满。worker 逐个卡在发送上，不能领取下一项；若上游继续提交，任务队列也会填满，入口便要等空位才能接纳新任务[^4]。
+**背压**（backpressure）让下游的处理压力传回上游。以前面的任务池为例，假设主 goroutine 自己依次提交八项，打算第八次发送返回后才开始收结果。如果它始终不收，已接纳工作最多只有六项。图中的箭头从等待者指向能解除等待的一方。
 
-下游恢复取结果后，结果队列空出位置，worker 才能交出结果并重新领取，进而给入口腾出任务队列空间。这种逐级反压只适用于等待型发送：Rust 的 `SyncSender::send` 阻塞线程，Tokio 有界 `mpsc` 的 `send().await` 挂起任务等待容量；同一 Tokio 通道的 `try_send` 在满时立即返回错误，入口可以用它拒绝提交，而不是继续等[^4][^13]。
+```mermaid title="谁能为第七次提交腾出空位" description="两项结果占满结果队列，两个 worker 各持一项发不出去，任务队列另有两项。提交和收集若在同一 goroutine 顺序执行，第七次发送就会使三方互等。"
+flowchart TB
+ submit["主 goroutine<br/>等待第七项入队"] -->|要有人领取| workers["两个 worker<br/>各持一项结果"]
+ workers -->|要有人收结果| collect["主 goroutine 的收集循环<br/>尚未开始"]
+ collect -->|排在全部提交之后| submit
+ class workers actor
+ class submit,collect risk
+```
+
+代码让主 goroutine 始终取结果。结果队列腾出空位，worker 就能继续发送并领取任务，入口才有机会提交下一项。若实际的下游只是慢，这条链会放慢生产；若改用非阻塞的 `try_send`，入口则可以立即拒绝满队列上的提交。Rust 的 `SyncSender::send` 会阻塞线程，Tokio 的有界 `send().await` 会挂起任务[^4][^13]。
 
 跨主机时也会出现[背压沿有界缓冲传导](/posts/networking/transport-tcp-udp-socket-quic/#短读短写eof-与暂不可用)的现象。TCP 通过接收窗口和发送缓冲限制字节流。这里的队列容量以离散消息计量，拒绝和等待由通道接口表达。
 
@@ -216,44 +193,36 @@ worker 创建完毕后，主线程也丢弃原始 `task_rx`，只让 worker 持�
 
 因此，观察过载要区分提交尝试、已接纳、已领取、已完成和已确认。只统计已完成任务的耗时，会漏掉入口等待和拒绝；只看瞬间队列为空，也可能漏掉 worker 已领取却阻塞在外部资源上的工作。至少应分别观察入口等待、排队、处理与结果交付，并确认结果队列和等待发送者是否也在积压。
 
-worker 数量增加后，瓶颈也可能转移到接收锁、共享结果、数据库连接或其他串行阶段。前面的标准库任务池在锁外计算，但领取任务仍需串行通过同一接收锁；当业务计算很短时，这种协调成本就可能占据较大比例。这与第一篇的[任务粒度与负载均衡](/posts/concurrency/parallelism-execution-units/#任务粒度与负载均衡)是同一个问题：更多 worker 和更多排队空间都不是吞吐提升的充分条件。
+worker 数量增加后，瓶颈也可能转移到共享结果、数据库连接或其他串行阶段。例如用互斥锁包装 Rust 标准库接收端时，计算可以并行，领取任务却需串行通过同一把锁。短任务尤其需要权衡这种协调成本，见第一篇的[任务粒度与负载均衡](/posts/concurrency/parallelism-execution-units/#任务粒度与负载均衡)。
 
 ## 信号量与资源并发数
 
 队列容量限制了等待领取的消息，但处理任务还可能占用数据库连接、GPU 执行槽等有限资源。这些资源需要单独限制并发使用数量。第二篇把管理资源许可的[信号量](/posts/concurrency/locks-condvars-shared-memory-sync/#semaphore许可决定能否进入)（Semaphore）留到本篇：它用许可数量约束同时占用资源的任务数，进入前获取许可，离开时归还。下面用 Tokio 展示[^15][^10]：此处只需理解 `tokio::spawn` 创建可并发推进的任务、`.await` 等待其完成，[`.await` 的驱动机制](/posts/concurrency/async-concurrency-task-lifecycle/#future由-poll-推进的计算)留到下一篇。
 
-下面共有六个任务，最多两个任务同时持有许可。先获取许可再启动任务，使生产端也受到限制：
+只给一个许可，先取得它再启动任务。用一次性通道控制这个任务何时结束，就能检查第二个使用者什么时候可以进入，无需猜测睡眠时长：
 
 ```rust
 use std::sync::Arc;
-use std::time::Duration;
-use tokio::sync::Semaphore;
+use tokio::sync::{oneshot, Semaphore};
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() {
-    let slots = Arc::new(Semaphore::new(2));
-    let mut handles = Vec::new();
+    let slots = Arc::new(Semaphore::new(1));
+    let permit = Arc::clone(&slots).acquire_owned().await.unwrap();
+    let (finish, finished) = oneshot::channel::<()>();
+    let worker = tokio::spawn(async move {
+        finished.await.unwrap();
+        drop(permit);
+    });
 
-    for id in 0..6 {
-        // Acquire before spawning so waiting for a permit applies backpressure to the loop
-        // instead of creating unbounded suspended tasks up front.
-        let permit = Arc::clone(&slots).acquire_owned().await.unwrap();
-        handles.push(tokio::spawn(async move {
-            // Bind to `_permit` (not `_`) so the OwnedSemaphorePermit drops only when this
-            // async task finishes.
-            let _permit = permit;
-            tokio::time::sleep(Duration::from_millis(10)).await;
-            id
-        }));
-    }
-
-    for handle in handles {
-        println!("finished {}", handle.await.unwrap());
-    }
+    assert!(slots.try_acquire().is_err());
+    finish.send(()).unwrap();
+    worker.await.unwrap();
+    assert!(slots.try_acquire().is_ok());
 }
 ```
 
-`acquire_owned` 返回的许可可以移入新任务；注意要用具名变量（如 `_permit`）持有到作用域末尾，若写成 `let _ = permit;` 则会立刻丢弃并归还许可。许可的作用域必须覆盖完整的资源使用过程，而不能刚开始请求就提前释放；与有界通道结合时，也可以用类似的容量预约再入队模式与[失败或超时后收束任务](/posts/concurrency/async-concurrency-task-lifecycle/#综合示例失败或超时后收束任务)配合使用[^15]。
+工作期间，许可由 worker 独占。收到结束信号后它释放许可，主任务等待句柄再检查，已有位置可用。如果把这段逻辑放进生产循环，在 `spawn` 前等待许可还能阻止入口无限制地创建等待中的任务[^15]。
 
 有界通道与信号量限制的是不同位置：
 
@@ -267,7 +236,7 @@ async fn main() {
 
 ## 提前退出与取消
 
-限制队列和资源占用后，还要处理下游不再需要结果的情况。前面的 Rust 任务池持续收集到结果通道断连，并等待全部线程结束。这里转向 Go 官方流水线讨论的另一种情形：下游只取一个结果就停止接收，又没有通知上游退出，上游便可能永远卡在发送上。goroutine 无法推进也不会自动被回收，这类问题称为 **goroutine 泄漏**（goroutine leak）。扩大缓冲只对已知的剩余消息量有效，不能替代退出协议[^11]。
+限制队列和资源占用后，还要处理下游不再需要结果的情况。前面的任务池持续接收直到结果通道关闭。Go 官方流水线还讨论了另一种情形：下游只取一个结果就停止接收，又没有通知上游退出，上游便可能永远卡在发送上。goroutine 无法推进也不会自动被回收，这类问题称为 **goroutine 泄漏**（goroutine leak）。扩大缓冲只对已知的剩余消息量有效，不能替代退出协议[^11]。
 
 Go 可以关闭一个独立的 `done` 通道广播取消，让发送者同时等待“可以发送”或“下游已退出”。这个“同时等待”由 `select` 语句实现：没有 `default` 分支时，它阻塞到某个分支可以执行；多个分支同时就绪时伪随机选择一个，避免固定偏序；存在 `default` 分支时不再阻塞，没有就绪分支就执行 `default`[^12]。标准库还提供 `time.After` 等以通道形式出现的定时信号，常与 `select` 搭配实现超时，[超时的系统讨论](/posts/concurrency/async-concurrency-task-lifecycle/#timeout-与-select)留到下一篇。下面用单阶段示例保留这个机制，并等待生产者确认退出：
 
@@ -312,7 +281,7 @@ Rust 标准库通道可以利用接收端断开，让正在发送或之后发送
 
 Tokio 的有界 `mpsc` 提供 `Receiver::close()`：接收端保留队列，拒绝新的普通发送，并可继续 `recv()` 排空。但关闭前已经取得的 `Permit` / `OwnedPermit` 仍能发送；要确认通道结束，需读到 `None`，此前已有许可都必须被使用或释放。直接丢弃接收端会丢弃未读消息，并不是排空[^16]。
 
-- **排空**：不再有新任务入队后，worker 继续领取、处理已接纳的任务，结果端也继续接收，否则 worker 可能卡在发送上，无法排空输入。对于同构 worker 共享单条队列的场景，关闭发送端比手工投递“毒丸消息”（poison pill）更稳妥：每个 worker 取一份哨兵立即退出时，发少了，仍在等任务的 worker 就无法退出；发多了，结果取决于投递和等待方式。容量为 2 的队列可以收下两个哨兵，即使唯一存活的 worker 只取走一个，等待它退出仍会成功。若队列已满且无人再取，继续投递会阻塞；若还要求每个哨兵都收到确认，剩余哨兵也会让等待持续。前面的 Rust 示例释放全部任务发送端，同时收集结果，最后 `join` 提交线程和 worker，走的就是正常排空路径。
+- **排空**：关闭入口后，worker 继续处理已接纳任务，结果端持续领取，直到发送者全部退出。例如上面的 Go 提交者关闭 `jobs` 并等齐 worker，再关闭 `results`。若改为发送哨兵值通知退出，必须知道还有几个 worker；少发可能留下等待者，多发则可能在无人领取时卡住。
 - **取消**：为已接纳但未领取的任务明确退回、记录取消或移交；向执行中的工作发出取消请求，并保留处理结果或清理状态的路径。请求发出不等于取消生效：任务可能抢先完成，也可能仍在运行；已产生的外部效果需按业务协议核对。
 
 等待执行单元退出时，结果接收或回收仍须推进，不能让 `join` 挡住 worker 唯一的结果发送路径。期限届满只能说明本轮等待没有收束：报告哪些执行单元仍存活或尚未确认退出、哪些工作或结果尚待处置，由原所有者继续监督，或连同退出确认和处置责任明确移交给监督者。若排空期限已到且策略允许，也可改为取消，再继续等。只有所有执行单元都已确认退出，且每项已接纳工作的结果或处置状态都已按协议交付、记录或移交，任务池才进入关停终态。`join` 证实执行单元已退出，并不证明业务成功或提交方已收到确认。
@@ -355,6 +324,8 @@ Tokio 的有界 `mpsc` 提供 `Receiver::close()`：接收端保留队列，拒�
 [^10]: [Tokio 1.53.3 runtime](https://docs.rs/tokio/1.53.3/tokio/runtime/index.html)与[Multi threaded runtime](https://docs.rs/tokio/1.53.3/tokio/runtime/#multi-threaded-runtime-behavior-at-the-time-of-writing)——本地与全局队列、工作窃取与 `current_thread` 等运行时形态边界；示例中使用 `#[tokio::main(flavor = "current_thread")]` 仅为保证单文件自包含。
 
 [^11]: [Go Blog: Pipelines and cancellation](https://go.dev/blog/pipelines)——fan-out / fan-in 示例参考、输出关闭顺序、下游提前退出与广播取消。
+
+[^wg]: [Go `sync.WaitGroup.Go`](https://pkg.go.dev/sync#WaitGroup.Go)——Go 1.25 起可用；函数返回时对应任务结束，传入的函数不得 panic。
 
 [^12]: [Go 规范：Channel types](https://go.dev/ref/spec#Channel_types)、[Close](https://go.dev/ref/spec#Close)与[Select statements](https://go.dev/ref/spec#Select_statements)——关闭 `nil` 或已关闭通道会 panic；已关闭通道先交付缓冲里的值，缓冲取空后接收立即返回元素零值；`nil` 通道的发送与接收永远不能就绪。
 

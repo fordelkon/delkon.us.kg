@@ -49,36 +49,24 @@ Rust 用两项类型约束区分“能转移给另一线程”与“能被多个
 
 先看常规互斥锁的等待机制：当锁已被持有时，阻塞式 `Mutex` 通常通过内核等待队列（例如 Linux futex）让出 CPU 并休眠，等锁释放后再唤醒；这不同于在用户态循环空转等待的**自旋锁**（spinlock）。如果持有自旋锁的线程被操作系统抢占，其余自旋线程会白白耗尽 CPU 时间片；若高优先级线程持续自旋等待被抢占的低优先级持锁者，还会引发严重的**优先级反转**（priority inversion）。自旋锁的内存序细节见第三篇的[自旋锁实现](/posts/concurrency/atomics-memory-model/#自旋锁cas-为什么需要内存序)，优先级反转则留到第四篇的[优先级反转与优先级继承](/posts/concurrency/deadlock-livelock-correctness/#优先级反转与优先级继承)。
 
-先把上一篇的计数器改成正确的同步版本。四个线程各加 1000 次，最后必须得到 4000：
+四个线程各加 1000 次。用 Rust 的 `thread::scope` 借用同一个计数器，作用域返回时所有工作线程都已结束[^scope]：
 
 ```rust
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
 use std::thread;
 
 fn main() {
-    let counter = Arc::new(Mutex::new(0));
-    let mut handles = Vec::new();
-
-    for _ in 0..4 {
-        let counter = Arc::clone(&counter);
-        handles.push(thread::spawn(move || {
-            for _ in 0..1000 {
-                // Keep the entire read-modify-write operation under one lock.
-                let mut value = counter.lock().unwrap();
-                *value += 1;
-                // Dropping the guard here lets another thread acquire the lock.
-                // The same thread may also acquire it on its next iteration.
-            }
-        }));
-    }
-
-    for handle in handles {
-        handle.join().unwrap();
-    }
-
-    let result = *counter.lock().unwrap();
-    assert_eq!(result, 4000);
-    println!("{result}");
+    let counter = Mutex::new(0);
+    thread::scope(|scope| {
+        for _ in 0..4 {
+            scope.spawn(|| {
+                for _ in 0..1000 {
+                    *counter.lock().unwrap() += 1;
+                }
+            });
+        }
+    });
+    assert_eq!(*counter.lock().unwrap(), 4000);
 }
 ```
 
@@ -92,43 +80,21 @@ fn main() {
 
 如果多个线程经常只读，可以考虑**读写锁**（reader-writer lock, RwLock）：多个读锁可以同时持有，写锁则与所有读锁、其他写锁互斥[^6]。由于多个读者会同时拿到 `&T`，Rust 的 `RwLock<T>` 只有在 `T: Send + Sync` 时才实现 `Sync`[^6][^2]；同样地，`RwLock` 在写锁期间 panic 会导致锁中毒（可配合 `clear_poison()` 清理），读锁期间 panic 则不会中毒。
 
-下面让三个读者读取配置，一个写者更新配置。先启动所有线程，再统一等待结束，让读写有机会发生竞争；读者只在复制所需值时持锁，输出放到锁外：
+配置只需保存一个超时时间。读取时把数值复制出来，返回后读锁已经释放；写入时取得同一对象的独占锁：
 
 ```rust
-use std::collections::HashMap;
-use std::sync::{Arc, RwLock};
-use std::thread;
+use std::sync::RwLock;
 
-fn main() {
-    let config = Arc::new(RwLock::new(HashMap::from([("timeout", 30_u64)])));
-    let mut handles = Vec::new();
+fn timeout(config: &RwLock<u64>) -> u64 {
+    *config.read().unwrap()
+}
 
-    for _ in 0..3 {
-        let config = Arc::clone(&config);
-        handles.push(thread::spawn(move || {
-            let timeout = {
-                let guard = config.read().unwrap();
-                guard["timeout"]
-            }; // Release the read lock before printing.
-            println!("timeout = {timeout}");
-        }));
-    }
-
-    let writer_config = Arc::clone(&config);
-    handles.push(thread::spawn(move || {
-        // A writer excludes both readers and other writers.
-        let mut guard = writer_config.write().unwrap();
-        guard.insert("timeout", 60);
-    }));
-
-    for handle in handles {
-        handle.join().unwrap();
-    }
-    assert_eq!(config.read().unwrap()["timeout"], 60);
+fn set_timeout(config: &RwLock<u64>, seconds: u64) {
+    *config.write().unwrap() = seconds;
 }
 ```
 
-读者可能打印 30，也可能打印 60，取决于何时获取读锁；最终配置必须是 60。这段程序展示访问协议，不保证某次运行一定出现读写争用，也不能用输出顺序证明几个读者同时持锁。
+初值为 30 时，两个读者可以同时持有读锁。一旦写者取得写锁并把值改成 60，之后取得读锁的读者就会复制到 60。已经从 `timeout` 返回的调用方仍可使用自己拿到的旧值。
 
 RwLock 背后是经典的**读者-写者问题**（readers/writers）：读与读可以并发，写必须独占。Courtois、Heymans 和 Parnas 在 1971 年的论文中讨论了这一问题，并给出分别偏向读者、偏向写者的解法[^7]。优先策略会影响两类安全边界：若偏向读者且新读者源源不断进入，等待中的写者就可能长期饥饿；反过来，若底层采用写者优先或公平队列实现，当线程 A 已持有 `read()` 锁时，如果中途又有写者 B 排队等待，此时线程 A 若在释放前同一线程再次调用 `read()`，就会排在写者 B 后面形成自死锁（同样地，试图把已有读锁直接原位升级为写锁也极易与另一名读者互相卡死）。Rust 标准库与 C++ 的共享互斥锁要求都不固定特定读写优先策略，因此不应假设读锁可以安全重入[^6][^8]。
 
@@ -140,18 +106,18 @@ RwLock 背后是经典的**读者-写者问题**（readers/writers）：读与�
 
 **时间维度：缩短持锁时间，但保留完整操作**。OSTEP 把锁保护下的临界区描述为近似一条原子指令的执行：对于遵守同一加锁协议的线程，它们不会看到这段操作执行到一半的状态[^10]。与不变量无关的工作，例如日志、网络 I/O、耗时计算，应尽量移到锁外。但不能把必须整体完成的检查和更新拆成两个临界区，否则即使每次访问都加了锁，组合起来仍可能出错。
 
-例如，银行里 Alice 有 1000 分，Bob 有 500 分，要从 Alice 向 Bob 转账。这里用整数表示分，只讨论内存中的余额更新：成功时不能透支，两个账户的总额保持不变；失败时两边都不修改。先用一把锁保护整个银行状态，启动两个线程，各向 Bob 转账 200 分。与前面的计数器一样，`Arc` 负责在线程间共享所有权，`Mutex` 负责互斥访问：
+Alice 有 1000 分，Bob 有 500 分。两个线程各从 Alice 转给 Bob 600 分，余额只够一笔成功。用一把锁保护两份余额，观察两个调用的返回值和最终余额：
 
 ```rust
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
 use std::thread;
 
-struct Bank {
+struct Balances {
     alice: u64,
     bob: u64,
 }
 
-fn transfer(bank: &Mutex<Bank>, amount: u64) -> bool {
+fn transfer(bank: &Mutex<Balances>, amount: u64) -> bool {
     let mut state = bank.lock().unwrap();
     if amount == 0 || state.alice < amount {
         return false;
@@ -159,39 +125,24 @@ fn transfer(bank: &Mutex<Bank>, amount: u64) -> bool {
     let Some(bob_after) = state.bob.checked_add(amount) else {
         return false;
     };
-
-    // Validate both balances before changing either one.
     state.alice -= amount;
     state.bob = bob_after;
     true
 }
 
 fn main() {
-    let bank = Arc::new(Mutex::new(Bank {
-        alice: 1000,
-        bob: 500,
-    }));
-    let mut handles = Vec::new();
-
-    for _ in 0..2 {
-        let bank = Arc::clone(&bank);
-        handles.push(thread::spawn(move || {
-            assert!(transfer(&bank, 200));
-        }));
-    }
-
-    for handle in handles {
-        handle.join().unwrap();
-    }
-
-    let state = bank.lock().unwrap();
-    assert_eq!((state.alice, state.bob), (600, 900));
-    assert_eq!(state.alice + state.bob, 1500);
-    println!("Alice = {}, Bob = {}", state.alice, state.bob);
+    let bank = Mutex::new(Balances { alice: 1000, bob: 500 });
+    thread::scope(|scope| {
+        let first = scope.spawn(|| transfer(&bank, 600));
+        let second = scope.spawn(|| transfer(&bank, 600));
+        assert_ne!(first.join().unwrap(), second.join().unwrap());
+    });
+    let state = bank.into_inner().unwrap();
+    assert_eq!((state.alice, state.bob), (400, 1100));
 }
 ```
 
-两个线程都结束后，程序必须输出 `Alice = 600, Bob = 900`，总额仍为 1500 分；不要求哪个线程先完成，也不保证某次运行一定发生锁争用。余额检查、扣款和入账都在同一个 guard 的生命周期内；`checked_add` 也在修改前排除收款余额溢出。读取这两个余额的线程只要同样持有银行锁，就只能看到转账前或转账后的状态。这里的原子性是相对于遵守锁协议的访问而言，锁并不提供持久化或故障回滚。
+先取得锁的调用扣款后，Alice 还剩 400 分。后一个调用在同一把锁下检查余额，直接返回失败。两次余额写入都发生在检查之后，收款溢出也会在扣款前被拒绝。遵守锁协议的读取者只能看见转账前或转账后的余额，总额始终为 1500 分。
 
 如果先加锁检查余额，解锁后再加锁扣款，其他转账就可能在间隙里花掉已经检查过的钱；如果扣款后解锁，再加锁入账，读取者又可能看到“钱已扣、尚未到账”的中间状态。两种拆法都可能没有数据竞争，却破坏完整操作的要求。日志可以放到函数返回以后，决定转账能否成功的检查则必须留在临界区里。
 
@@ -199,61 +150,7 @@ fn main() {
 
 **空间维度：选择合适的锁粒度**。一把大锁保护多份状态是**粗粒度锁**（coarse-grained locking），协议简单，但无关操作也会互相等待；按数据划分多把锁是**细粒度锁**（fine-grained locking），允许更多操作并行，却增加了维护跨数据不变量的难度[^10]。一个操作需要多把锁时，一致的获取顺序是避免循环等待的常用办法。
 
-把银行改成每个账户一把锁，转账仍然需要同时保护付款和收款账户。下面保留相同的初始余额和两个转账线程，给出可单独运行的完整版本，固定先锁 Alice，再锁 Bob：
-
-```rust
-use std::sync::{Arc, Mutex};
-use std::thread;
-
-struct Bank {
-    alice: Mutex<u64>,
-    bob: Mutex<u64>,
-}
-
-fn transfer(bank: &Bank, amount: u64) -> bool {
-    let mut alice = bank.alice.lock().unwrap();
-    let mut bob = bank.bob.lock().unwrap();
-    if amount == 0 || *alice < amount {
-        return false;
-    }
-    let Some(bob_after) = bob.checked_add(amount) else {
-        return false;
-    };
-
-    // Hold both guards until both balances have been updated.
-    *alice -= amount;
-    *bob = bob_after;
-    true
-}
-
-fn main() {
-    let bank = Arc::new(Bank {
-        alice: Mutex::new(1000),
-        bob: Mutex::new(500),
-    });
-    let mut handles = Vec::new();
-
-    for _ in 0..2 {
-        let bank = Arc::clone(&bank);
-        handles.push(thread::spawn(move || {
-            assert!(transfer(&bank, 200));
-        }));
-    }
-
-    for handle in handles {
-        handle.join().unwrap();
-    }
-
-    // Use the same lock order when reading a consistent snapshot.
-    let alice = bank.alice.lock().unwrap();
-    let bob = bank.bob.lock().unwrap();
-    assert_eq!((*alice, *bob), (600, 900));
-    assert_eq!(*alice + *bob, 1500);
-    println!("Alice = {}, Bob = {}", *alice, *bob);
-}
-```
-
-这个版本也必须输出 `Alice = 600, Bob = 900`。`Arc<Bank>` 共享银行对象，两个账户各自由内部的 Mutex 保护。这里有两把锁，但扣款和入账发生在两个持锁区间重叠的部分，不能按“每个账户各加一次锁”就把转账拆开。读取两账户总额也必须先锁 Alice、再锁 Bob，同时持有两把锁后读取；分别加锁读取再相加，可能拼出来自转账前后两个时刻的余额，得不到一致快照。反向转账同样应先锁 Alice、再锁 Bob，而不是跟着转账方向改变顺序，否则可能形成循环等待；第四篇的[固定加锁顺序](/posts/concurrency/deadlock-livelock-correctness/#固定加锁顺序)会给出完整示例。
+若每个账户各有一把锁，扣款与入账必须在同时持有两把锁时完成。读取总额也要同时持有两把锁，否则可能用 Alice 的旧余额加上 Bob 的新余额，算出 2100 分。反向转账仍须按同一顺序取得两把锁。第四篇的[固定加锁顺序](/posts/concurrency/deadlock-livelock-correctness/#固定加锁顺序)给出双向转账的完整程序。
 
 如果只有这两个账户，而且每次操作都要同时访问它们，两把锁没有增加这类操作的并发机会，反而多了一次加解锁。细化的收益要看是否存在互不冲突的访问：例如银行再有 Charlie 和 David，Alice 向 Bob 转账时，Charlie 向 David 转账只需另外两把账户锁，两笔操作便不必因同一把银行锁而互相等待。推广到多个账户时，可以按稳定且唯一的账户 ID 从小到大获取所需的锁，并单独处理付款与收款为同一账户的情况，避免重复锁住同一个 Mutex。同时要注意内存排布成本：若把多个 `Mutex<u64>` 紧密排列在同一结构体或相邻数组槽位中，即使各线程只访问彼此无关的锁，底层原子锁字仍可能落在同一条 CPU 缓存行上造成**伪共享**（false sharing），第三篇的[缓存一致性与伪共享](/posts/concurrency/atomics-memory-model/#缓存一致性与伪共享)会继续讨论这一开销。
 
@@ -267,30 +164,25 @@ fn main() {
 
 **条件变量**（condition variable）用于实现这套等待协议。它配合互斥锁使用：锁保护状态，`wait` **原子地释放锁并进入等待**，返回前重新获取锁。Rust 的类型名是 `Condvar`；C++ 的 `std::condition_variable` 则通过 `std::unique_lock` 管理等待前后的锁所有权[^11]。
 
-先看一个生产者、一个消费者的**丢失唤醒**（lost wakeup）。即使所有队列读写都持有同一把锁，消费者若在持锁检查为空之后、进入 `wait` 之前先解锁，生产者就可能在这段空窗内持锁入队并调用 `notify_one()`；由于 C++ 的 `notify_one()` 不会为之后才开始等待的线程保留通知，消费者随后重新加锁并不复查谓词就直接 `wait` 时，即使队列已有任务也可能一直等下去[^11][^12]。
+**丢失唤醒**（lost wakeup）会发生在检查和等待之间。假设只有一位消费者，它已经持锁看见了空队列。接下来的两种走法中，只有第一种会让生产者把唯一的通知发给一个空的等待集合[^11][^12]。
 
-正确时序不在检查与调用 `wait` 之间解锁。若生产者先入队，消费者持锁检查时会看到任务，根本不用等；若消费者先看到空队列，生产者只能在消费者原子地解锁并进入等待后拿到同一把锁。`wait` 返回时已重新持锁，但唤醒可能是虚假的，任务也可能已被另一个消费者领走，因此仍要复查谓词[^11]。
-
-```mermaid title="条件变量的等待、通知与复查" description="消费者持锁发现空队列。wait 原子地解锁并进入等待；生产者持同一把锁入队，解锁后通知。消费者醒来后重新竞争并取得锁，wait 才返回。复查谓词成立后才领取任务并解锁。"
+```mermaid title="队列已有任务，消费者为什么还会睡下？" description="比较消费者先发现空队列的两种交错。先解锁再等待会给生产者留下提前通知的空窗；持锁调用 wait 会把解锁和进入等待合成一步。"
 sequenceDiagram
  participant C as 消费者
- participant M as Mutex
- participant V as 条件变量
  participant P as 生产者
- C->>M: 获得锁
- C->>C: 检查谓词为假
- C->>V: wait：原子解锁并等待
- P->>M: 获得同一把锁
- P->>P: 入队
- P->>M: 解锁
- P->>V: notify_one
- V-->>C: 唤醒
- C->>M: 重新竞争并取得锁
- C->>C: 复查并取任务
- C->>M: 解锁
+ alt 检查后单独解锁
+     C->>C: 看见空队列，解锁
+     P->>P: 持锁入队，解锁并通知
+     C->>C: 重新持锁，未复查便等待
+ else 持锁调用 wait
+     C->>C: 看见空队列，原子解锁并等待
+     P->>P: 持锁入队，解锁
+     P-->>C: 通知等待者
+     C->>C: 重新持锁，复查队列
+ end
 ```
 
-这里用 C++ 展示完整的生产与退出流程，示例参考 Modern C++ 的条件变量一节[^13]：
+下面用 C++ 的谓词版 `wait`。主线程提交两项任务后关闭队列，两个消费者各自等待「有任务」或「生产已结束」[^11][^13]。
 
 ```cpp
 #include <condition_variable>
@@ -298,84 +190,53 @@ sequenceDiagram
 #include <mutex>
 #include <queue>
 #include <thread>
-#include <vector>
 
 std::mutex mutex;
-std::condition_variable condition;
-// Both the queue and the shutdown flag are protected by mutex.
+std::condition_variable changed;
 std::queue<int> tasks;
 bool done = false;
 
-void producer(int id) {
-    for (int i = 0; i < 5; ++i) {
-        {
-            std::lock_guard<std::mutex> lock(mutex);
-            tasks.push(id * 100 + i);
-        }
-        condition.notify_one();
-    }
-}
-
-void consumer(int id) {
-    while (true) {
-        std::unique_lock<std::mutex> lock(mutex);
-
-        // Proceed when work is available or all producers have finished.
-        while (tasks.empty() && !done) {
-            // Atomically unlock and wait; return with the lock held again.
-            condition.wait(lock);
-        }
-
-        // Finish only after production has ended and the queue is drained.
-        if (tasks.empty() && done) {
-            break;
-        }
+void consume() {
+    for (;;) {
+        std::unique_lock lock(mutex);
+        changed.wait(lock, [] { return !tasks.empty() || done; });
+        if (tasks.empty()) return;
 
         int task = tasks.front();
         tasks.pop();
         lock.unlock();
-
-        // Handle the task without holding the queue mutex.
-        std::printf("consumer %d handles %d\n", id, task);
+        std::printf("%d\n", task);
     }
 }
 
 int main() {
-    std::vector<std::thread> producers;
-    std::vector<std::thread> consumers;
-    for (int i = 0; i < 2; ++i) {
-        producers.emplace_back(producer, i);
-        consumers.emplace_back(consumer, i);
+    std::thread first(consume), second(consume);
+    for (int task = 1; task <= 2; ++task) {
+        {
+            std::lock_guard lock(mutex);
+            tasks.push(task);
+        }
+        changed.notify_one();
     }
-
-    for (auto& thread : producers) {
-        thread.join();
-    }
-
     {
-        std::lock_guard<std::mutex> lock(mutex);
-        // No producer can enqueue more work after this point.
+        std::lock_guard lock(mutex);
         done = true;
     }
-    condition.notify_all();
-
-    for (auto& thread : consumers) {
-        thread.join();
-    }
+    changed.notify_all();
+    first.join();
+    second.join();
 }
 ```
 
-两位生产者分别提交 0–4 和 100–104，总共十个任务；输出中的消费者编号和处理顺序可以不同，每个任务应恰好出现一次。每条日志使用一次 `printf` 完成：POSIX 保证单次 stdio 调用内部加锁，而连续多个 `<<` 拼接对应多次调用，输出可能交错；若偏好 C++ iostream 写法，C++20 的 `std::osyncstream` 可将一整条缓冲流原子刷新到 `std::cout`[^14]。
+用 C++17 或更高版本运行，输出中的 1 和 2 各出现一次。领取任务时仍持锁；打印在解锁后进行，所以两行可以交换顺序。
 
-读懂这段代码，关键是三个约束：
-
-1. **条件存在于状态里**。消费者持锁检查 `tasks` 和 `done`，生产者入队、主线程设置退出标记也必须持有同一把锁；哪怕把 `done` 改成原子布尔并在锁外修改，只要在“消费者检查后、尚未进入 `wait` 前”修改并通知，图中的丢失唤醒窗口就会重新打开。消费者从检查到调用 `wait` 之间也不能自行解锁。
-2. **唤醒后必须重新检查**。线程可能虚假唤醒，也可能在重新获得锁之前被其他消费者取走任务。`while` 检查的是能否继续的谓词：队列非空，或者生产已经结束。C++ 的 `condition.wait(lock, predicate)` 在谓词为假时等待，本例的谓词是 `!tasks.empty() || done`。Rust 的 `Condvar::wait_while(guard, predicate)` 则在谓词为真时继续等待：若状态含有相同的 `tasks` 和 `done` 字段，闭包应检查 `state.tasks.is_empty() && !state.done`。两者表达同一等待协议时，谓词方向相反[^11]。还要注意，如果同一把条件变量上挂着等待**不同谓词**的多类线程，使用 `notify_one()` 可能唤醒条件尚未满足的那一类，导致本可推进的一方一直错过唤醒；这类场景应拆分条件变量或改用 `notify_all()`。
-3. **结束不等于立即退出**。主线程先等待全部生产者结束，再设置 `done` 并唤醒所有消费者。消费者只有在生产结束且队列已空时退出。设想两位消费者都因队列为空而等待：主线程持锁设置 `done = true` 并解锁，`notify_all()` 让两位等待者都能重新竞争锁。两者分别在持锁时检查到队列已空且生产结束，随后退出，主线程才能依次 join。若只通知一位，另一位可能一直等下去。
+1. `tasks` 和 `done` 共用一把锁。若生产者先入队，消费者随后持锁就能看到任务；若消费者先发现队列为空，`wait` 会原子地解锁并进入等待。把 `done` 改为原子变量、移到锁外更新，会重新打开图中的空窗。
+2. 谓词版 `wait` 会在重新持锁后复查条件。一次唤醒可能是虚假的，也可能有另一位消费者抢先取走了任务。C++ 谓词给出可以继续的条件 `!tasks.empty() || done`，Rust 的 `wait_while` 则要写出继续等待的条件 `state.tasks.is_empty() && !state.done`[^11]。若不同类型的等待者使用不同谓词，`notify_one()` 可能选中仍不能推进的一方，可按谓词拆分条件变量或唤醒全部等待者。
+3. `done` 为真时，消费者仍会领取剩余任务。只有当 `wait` 已返回且队列为空，才能推出生产结束、可以退出。关闭时要用 `notify_all()`，因为此后再无入队通知，所有空等的消费者都需要检查退出条件。
 
 这里还要区分唤醒与数据发布：队列写入在生产者解锁之前，消费者的队列读取在重新获得同一把锁之后，数据可见性由这条锁同步链保证；`notify_one()` 只通知等待者，不允许绕过锁访问队列。`wait` 还可能虚假返回，因此不能把任意一次通知与任意一次返回直接当成配对的数据发布。第三篇集中说明[同步边的来源与条件](/posts/concurrency/atomics-memory-model/#同步边不只来自原子操作)[^11]。
 
-示例中生产者与主线程先解锁再通知：如果改为持锁通知，刚醒来的消费者可能立刻撞上尚未释放的锁而再次休眠（除非实现具备 wait morphing 优化）。但解锁后通知也有生命周期边界：一旦释放锁，醒来的消费者就已经能看到条件变化并继续运行；如果消费者随后就负责销毁 `condition`，则必须把通知放在持锁期间，或者确保通知线程结束后才销毁条件变量[^11][^12]。实际工程也常配合超时或非阻塞尝试避免无限期挂起（如 C++ 的 `wait_for`/`wait_until`、Rust 的 `Condvar::wait_timeout` 与 `Mutex::try_lock`）。
+示例中主线程先解锁再通知：如果改为持锁通知，刚醒来的消费者可能立刻撞上尚未释放的锁而再次休眠（除非实现具备 wait morphing 优化）。但解锁后通知也有生命周期边界：一旦释放锁，醒来的消费者就已经能看到条件变化并继续运行；如果消费者随后就负责销毁 `changed`，则必须把通知放在持锁期间，或者确保通知线程结束后才销毁条件变量[^11][^12]。实际工程也常配合超时或非阻塞尝试避免无限期挂起（如 C++ 的 `wait_for`/`wait_until`、Rust 的 `Condvar::wait_timeout` 与 `Mutex::try_lock`）。
 
 :::note[Monitor：封装状态、互斥与条件等待]
 上面的互斥锁与条件变量，是构造**管程**（monitor）的基础。monitor 把受保护的状态、操作入口和条件等待封装起来，让调用者通过约定的接口访问状态。Java 的内置 monitor 可重入，`Object.wait()` 释放接收对象的 monitor（包括当前线程对它的重入层数），返回前恢复持有，线程持有的其他锁则保持不变[^15]。
@@ -388,31 +249,20 @@ Java 的显式 `ReentrantLock` 可通过 `newCondition()` 创建不同的条件�
 条件变量等待的是“状态满足某个谓词”，**屏障**（barrier）等待的是“约定数量的参与者都已到达”。它适合阶段同步：各线程完成本阶段的工作后会合，人数到齐，才允许通过同步点进入下一阶段[^18]。C++20 在标准库中也提供了专门的阶段同步工具：可重复使用的 `std::barrier`，以及只需一次计数的轻量 `std::latch`[^19]。
 
 ```rust
-use std::sync::{Arc, Barrier};
+use std::sync::Barrier;
 use std::thread;
 
 fn main() {
-    let barrier = Arc::new(Barrier::new(3));
-    let mut handles = Vec::new();
-
-    for worker_id in 0..3 {
-        let barrier = Arc::clone(&barrier);
-        handles.push(thread::spawn(move || {
-            println!("worker {worker_id} finished phase 1");
-
-            // No worker passes until all three have arrived.
-            let wait_result = barrier.wait();
-            if wait_result.is_leader() {
-                println!("worker {worker_id} leads phase 2 transition");
-            }
-
-            println!("worker {worker_id} starts phase 2");
-        }));
-    }
-
-    for handle in handles {
-        handle.join().unwrap();
-    }
+    let barrier = &Barrier::new(3);
+    thread::scope(|scope| {
+        for id in 0..3 {
+            scope.spawn(move || {
+                println!("worker {id} finished phase 1");
+                barrier.wait();
+                println!("worker {id} starts phase 2");
+            });
+        }
+    });
 }
 ```
 
@@ -452,6 +302,8 @@ Rust 的所有权与借用规则提供了另一种约束：默认情况下，共
 - [Is Parallel Programming Hard, And, If So, What Can You Do About It?](https://mirrors.edge.kernel.org/pub/linux/kernel/people/paulmck/perfbook/perfbook.html)——从缓存一致性、锁竞争到无锁同步的系统工程读本
 - 不想在本机配置环境的话，Rust 代码可以放到 [Rust Playground](https://play.rust-lang.org) 运行，C++ 代码可以放到 [C++ Playground](https://programiz.pro/ide/cpp) 运行
 
+[^scope]: [Rust `thread::scope`](https://doc.rust-lang.org/std/thread/fn.scope.html)——作用域线程可以借用外部数据，作用域返回前自动等待这些线程的主函数结束。
+
 [^guard]: [Rust `MutexGuard`](https://doc.rust-lang.org/std/sync/struct.MutexGuard.html)——标准库 guard 不实现 `Send`，以适应要求在加锁线程上解锁的平台。
 
 [^1]: [Rust `Send`](https://doc.rust-lang.org/std/marker/trait.Send.html)与[`Sync`](https://doc.rust-lang.org/std/marker/trait.Sync.html)——跨线程所有权与引用的安全条件、自动实现与手工实现的责任。
@@ -479,8 +331,6 @@ Rust 的所有权与借用规则提供了另一种约束：默认情况下，共
 [^12]: [OSTEP ch30: Condition Variables](https://pages.cs.wisc.edu/~remzi/OSTEP/threads-cv.pdf)——状态变量、错过通知的风险，以及生产者-消费者协议中重新检查条件的必要性。
 
 [^13]: [Modern C++：7.4 条件变量](https://changkun.de/modern-cpp/zh-cn/07-thread/#7-4-条件变量)——C++ 生产者-消费者示例的参考资料。
-
-[^14]: [C++ 标准草案：`syncstream.osyncstream`](https://eel.is/c++draft/syncstream.osyncstream)——在多输出拼接场景下将缓冲内容原子刷新到底层流，避免交错。
 
 [^15]: [Java Language Specification §17.1–17.2](https://docs.oracle.com/javase/specs/jls/se25/html/jls-17.html)——monitor、同步方法与代码块，以及 wait 释放并重新获取 monitor 的语义。
 

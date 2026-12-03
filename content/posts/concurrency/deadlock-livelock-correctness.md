@@ -45,11 +45,19 @@ Lu 等人分析了 MySQL、Apache、Mozilla 与 OpenOffice 的 105 个并发缺�
 
 **线性化**（linearizability）检查的是对象的**操作历史**（history）：按观察到的顺序记录每次调用（invocation）和对应的返回（response），包括参数与结果。要从中找出一个符合对象顺序规格的串行解释，并保留不重叠调用的实际先后：如果 A 已返回，B 才调用，解释中就必须是 A 在 B 之前。调用区间重叠时，调用顺序和返回顺序都不单独决定谁先生效；所选顺序仍要能解释实际返回值。操作在其调用与返回之间看起来生效的瞬间，称为**线性化点**（linearization point）[^1]。
 
-仍从余额 100 出发，A、B 各调用一次 `withdraw(80)`。它的顺序规格是：余额足够就扣 80 并返回成功；否则不改余额并返回失败。下图区间的 `[` 表示调用，`]` 表示返回，`*` 表示选定的线性化点；从左到右只看事件先后，不比较间隔长短。
+仍从余额 100 出发，A、B 各调用一次 `withdraw(80)`。它的顺序规格是：余额足够就扣 80 并返回成功；否则不改余额并返回失败。下图从上到下记录事件，两个请求都在对方返回前发起。
 
-```text
-A  [-------*-----------] ok
-B      [-------*---] fail
+```mermaid title="先返回的请求也可以后生效" description="A、B 两个扣款调用重叠。A 先扣成 20，B 读到 20 后先返回失败，A 最后返回成功。"
+sequenceDiagram
+ participant A as 请求 A
+ participant S as 余额
+ participant B as 请求 B
+ A->>S: 调用 withdraw(80)
+ B->>S: 调用 withdraw(80)
+ S->>S: A 生效：100 扣到 20
+ S->>S: B 生效：20 不足
+ S-->>B: 失败
+ S-->>A: 成功
 ```
 
 两个调用重叠，B 先返回，但可以把 A 的线性化点放在 B 的前面：A 先扣到 20 并成功，B 随后因余额不足而失败。下面两个例子也各自从余额 100 开始，却都没有合法的顺序解释：
@@ -77,7 +85,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
 
 fn withdraw(balance: &AtomicU64, amount: u64) -> bool {
-    // Relaxed suffices: this CAS retries from the latest observed balance and publishes no external state.
     let mut current = balance.load(Ordering::Relaxed);
     loop {
         let Some(next) = current.checked_sub(amount) else {
@@ -95,7 +102,6 @@ fn main() {
     thread::scope(|scope| {
         let first = scope.spawn(|| withdraw(&balance, 80));
         let second = scope.spawn(|| withdraw(&balance, 80));
-        // Exactly one of the two concurrent 80 withdrawals can succeed from balance 100.
         assert_ne!(first.join().unwrap(), second.join().unwrap());
     });
     assert_eq!(balance.load(Ordering::Relaxed), 20);
@@ -154,7 +160,7 @@ fn main() {
 
 下图是**资源分配图**（resource-allocation graph，RAG）：线程和资源是两类节点。请求边从线程指向它正在等的锁，分配边从锁指向当前持有者[^7]。
 
-```mermaid mobile-direction="TB" title="两把独占锁的资源分配图" description="圆角节点是各只有一个实例的独占锁，矩形是线程。线程 1 请求锁 B，锁 B 分配给线程 2；线程 2 请求锁 A，锁 A 分配给线程 1。请求是虚线，分配是实线；没有外部解锁或取消路径，两个线程都在环中阻塞。"
+```mermaid mobile-direction="TB" title="两把独占锁的资源分配图" description="两把独占锁各有一个持有者。沿虚线请求边和实线分配边会回到起点，两个线程都要等对方先解锁。"
 flowchart LR
  first["线程 1"]
  second["线程 2"]
@@ -187,48 +193,42 @@ flowchart LR
 
 ### 固定加锁顺序
 
-为锁规定一致的获取顺序，可以打破循环等待。如果两把锁总在相同位置静态可见，按约定先后获取即可；更常见的情况是对象作为参数由调用方动态传入，此时必须先做**同一对象短路检查**，再按唯一编号或指针地址确定全局顺序：
+把账户存进固定数组，索引就是稳定且唯一的账户编号。即使第二个线程从 1 转给 0，两笔转账也都先锁 0 再锁 1；拿齐两把锁后，再按付款方向选择要扣减的余额。
 
 ```rust
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
 use std::thread;
 
-fn transfer(from: &Arc<Mutex<i32>>, to: &Arc<Mutex<i32>>, amount: i32) {
-    // Short-circuit self-transfers so we never try to acquire the same Mutex twice.
-    if Arc::ptr_eq(from, to) {
-        return;
+fn transfer(accounts: &[Mutex<u64>], from: usize, to: usize, amount: u64) -> bool {
+    if from == to || amount == 0 {
+        return false;
     }
-
-    // Order acquisition by stable object identity (pointer address), not transfer direction.
-    if Arc::as_ptr(from).addr() < Arc::as_ptr(to).addr() {
-        let mut src = from.lock().unwrap();
-        let mut dst = to.lock().unwrap();
-        *src -= amount;
-        *dst += amount;
+    let mut low = accounts[from.min(to)].lock().unwrap();
+    let mut high = accounts[from.max(to)].lock().unwrap();
+    let (src, dst) = if from < to {
+        (&mut *low, &mut *high)
     } else {
-        let mut dst = to.lock().unwrap();
-        let mut src = from.lock().unwrap();
-        *src -= amount;
-        *dst += amount;
-    }
+        (&mut *high, &mut *low)
+    };
+    let (Some(debit), Some(credit)) = (src.checked_sub(amount), dst.checked_add(amount)) else {
+        return false;
+    };
+    *src = debit;
+    *dst = credit;
+    true
 }
 
 fn main() {
-    let a = Arc::new(Mutex::new(100));
-    let b = Arc::new(Mutex::new(100));
-
+    let accounts = [Mutex::new(100), Mutex::new(100)];
     thread::scope(|scope| {
-        scope.spawn(|| transfer(&a, &b, 30));
-        scope.spawn(|| transfer(&b, &a, 50));
+        scope.spawn(|| assert!(transfer(&accounts, 0, 1, 30)));
+        scope.spawn(|| assert!(transfer(&accounts, 1, 0, 50)));
     });
-
-    let balances = (*a.lock().unwrap(), *b.lock().unwrap());
-    assert_eq!(balances, (120, 80));
-    println!("{balances:?}");
+    assert_eq!(accounts.map(|lock| lock.into_inner().unwrap()), [120, 80]);
 }
 ```
 
-这里按对象内存地址排序并只演示加锁顺序；如果对象存在稳定的业务主键，按唯一 ID 排序通常更易于跨日志排查，实际转账还需处理余额不足与溢出，锁中毒也按示例惯例用 `unwrap()` 简化。尤其不要漏掉 `Arc::ptr_eq(from, to)` 判等：一旦调用方传入同一个账户的两份引用，排序逻辑仍然会把两把锁排成同一个对象，导致同线程重复加锁死锁（或 panic）。
+例子只传入有效账户编号，同一账户间的转账直接拒绝，以免重复锁住同一个 Mutex。两笔转账顺序任意，最终余额都是 120 和 80。图中造成环的那条反向申请路径已经消失：两个线程都只会在持有小编号锁时等待大编号锁。
 
 锁很多时，可以维护无环的获取偏序，不必让所有无关锁都参与同一个全序。关键是每条访问路径都遵守约定，而不是只有某个函数内部顺序一致[^5]。
 
@@ -280,7 +280,21 @@ fn main() {
 
 火星探路者的故障记录区分了阻塞者和报错者：低优先级的气象任务 ASI/MET 持有 VxWorks `select()` 保护文件描述符等待列表的互斥信号量，中优先级任务随后抢占了它。总线数据分发任务 `bc_dist` 向管道写入时被同一信号量阻塞；下一周期，优先级更高的 `bc_sched` 检测到 `bc_dist` 未按期完成，报告错误并触发复位。工程团队随后为相关互斥信号量启用优先级继承[^13]。
 
-**优先级继承**（priority inheritance）让持锁者临时获得等待者的较高优先级，使它有机会运行并解锁；Linux 实时互斥锁还支持沿依赖链传播继承优先级。继承本身不能解除循环等待。**优先级天花板协议**（priority ceiling protocol）进一步按资源使用者的最高优先级设置天花板，并以系统天花板约束资源获取；其阻塞上界和避免死锁的结论依赖论文所分析的任务与锁协议[^12][^ceiling]。
+**优先级继承**（priority inheritance）让持锁者临时获得等待者的较高优先级，使它有机会运行并解锁；Linux 实时互斥锁还支持沿依赖链传播继承优先级。继承本身不能解除循环等待。
+
+```mermaid title="高优先级任务的等待怎样被中优先级任务延长" description="单核固定优先级调度下，低优先级 L 已持锁，高优先级 H 随后阻塞，中优先级 M 就绪。两条路径从同一状态比较接下来谁能获得 CPU。"
+flowchart TB
+ start["H 等待 L 的锁<br/>M 与 L 都可运行"]
+ start -->|普通互斥锁| mid["M 优先于 L 运行"]
+ mid --> wait["M 持续就绪时<br/>L 无法运行，H 继续等待"]
+ start -->|优先级继承| boosted["L 继承 H 的优先级<br/>先于 M 运行"]
+ boosted --> done["L 解锁，H 可继续竞争锁"]
+ class mid,boosted actor
+ class wait risk
+ class done result
+```
+
+**优先级天花板协议**（priority ceiling protocol）进一步按资源使用者的最高优先级设置天花板，并以系统天花板约束资源获取；其阻塞上界和避免死锁的结论依赖论文所分析的任务与锁协议[^12][^ceiling]。
 
 ## 并发缺陷的排查
 
@@ -304,44 +318,35 @@ use loom::sync::atomic::{AtomicUsize, Ordering::SeqCst};
 use loom::sync::Arc;
 use loom::thread;
 
+fn increment(count: &AtomicUsize) {
+    let value = count.load(SeqCst);
+    count.store(value + 1, SeqCst);
+}
+
 #[test]
 fn two_increments_preserve_both_updates() {
     loom::model(|| {
         let count = Arc::new(AtomicUsize::new(0));
-        let handles: Vec<_> = (0..2)
-            .map(|_| {
-                let count = Arc::clone(&count);
-                thread::spawn(move || {
-                    // BUG: reading and writing in two separate atomic operations leaves an
-                    // interleaving window where both threads observe 0 and overwrite to 1.
-                    let value = count.load(SeqCst);
-                    count.store(value + 1, SeqCst);
-                })
-            })
-            .collect();
-
-        for handle in handles {
-            handle.join().unwrap();
-        }
+        let shared = Arc::clone(&count);
+        let worker = thread::spawn(move || increment(&shared));
+        increment(&count);
+        worker.join().unwrap();
         assert_eq!(count.load(SeqCst), 2);
     });
 }
 ```
 
-loom 可以探索到这样的交错：A 读到 0，B 也读到 0，A 写入 1，B 再写入 1；两个线程都结束后，断言看到的是 1。所有访问都使用 `SeqCst`，没有数据竞争，但两次访问之间仍能插入另一线程的操作。修复是把加一变成一次不可拆分的读—改—写：
+一次失败交错是主线程和工作线程先后读到 0，再各自写回 1。修复只须把加一合并为一次读改写，保持测试和内存序不变：
 
 ```diff lang="rust"
--                    // BUG: reading and writing in two separate atomic operations leaves an
--                    // interleaving window where both threads observe 0 and overwrite to 1.
--                    let value = count.load(SeqCst);
--                    count.store(value + 1, SeqCst);
-+                    // Keep the entire increment in one atomic operation.
-+                    count.fetch_add(1, SeqCst);
+ fn increment(count: &AtomicUsize) {
+-    let value = count.load(SeqCst);
+-    count.store(value + 1, SeqCst);
++    count.fetch_add(1, SeqCst);
+ }
 ```
 
-应用上面的替换后，再运行同一条测试命令，预期通过。
-
-修复后，同一测试检查两个更新都被保留；`SeqCst` 无需改变，错误来自操作拆分。余额不能为负、任务不能重复领取、退出后不能继续提交，也都需要写成相应检查。工具无法替开发者决定哪些交错结果才算正确。
+再次运行同一条命令，最终计数为 2 的断言应通过。余额不能为负、任务不能重复领取等业务要求，也需要各自的断言。
 
 ### 从模型断言到完整协议
 
@@ -384,12 +389,11 @@ fn close_preserves_accepted_work() {
         let input = Arc::clone(&mailbox);
         let sender = thread::spawn(move || submit(&input, 7));
 
-        let mut state = mailbox.lock().unwrap();
-        state.closed = true;
-        let claimed = state.slot.take();
-        // Release the lock before joining sender; otherwise join blocks while sender
-        // may still be waiting to lock Mailbox.
-        drop(state);
+        let claimed = {
+            let mut state = mailbox.lock().unwrap();
+            state.closed = true;
+            state.slot.take()
+        };
 
         assert_eq!(claimed, sender.join().unwrap().then_some(7));
         assert!(!submit(&mailbox, 8));

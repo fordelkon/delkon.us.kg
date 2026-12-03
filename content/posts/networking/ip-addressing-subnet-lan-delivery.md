@@ -126,93 +126,26 @@ Broadcast  192.168.10.63   001 | 11111
 
 `.64` 不在本机直连子网内，不等于它必然不可达；应由网关及后续路由继续决定交付。不过在把 `192.168.10.64/27` 配成另一个常规子网的网络中，`.64` 本身是网络地址，不能当作普通主机地址；下一子网的常规主机范围是 `.65` 至 `.94`。同一交换机上的设备也可能配置在不同 IP 子网，物理上接在一起并不等于会直接解析对方 MAC。
 
-再固定本机地址为 `192.168.10.37`，只改变前缀长度，并始终比较 `.62` 和 `.64`：
+固定本机地址和两个目标，只改变前缀长度，哪一次会改变交付方式？用 Python 标准库 `ipaddress` 可以直接从接口地址取出网络，再判断目标是否落在其中[^py-ip]。
 
-| 本机与前缀         | 网络地址与广播地址 | `.62` 在本机前缀内？ | `.64` 在本机前缀内？ |
-| ------------------ | ------------------ | -------------------- | -------------------- |
-| `192.168.10.37/24` | `.0` 与 `.255`     | 是                   | 是                   |
-| `192.168.10.37/26` | `.0` 与 `.63`      | 是                   | 否                   |
-| `192.168.10.37/27` | `.32` 与 `.63`     | 是                   | 否                   |
-| `192.168.10.37/28` | `.32` 与 `.47`     | 否                   | 否                   |
+```python
+from ipaddress import IPv4Address, IPv4Interface
 
-两个 IP 的数字相近并不能说明它们属于同一子网，必须结合前缀长度；前缀越长，固定的网络位越多，包含的地址越少。
-
-下面的 POSIX C 程序把接口配置抽象成 `Ipv4Prefix`：一个 IPv4 地址和一个前缀长度。地址和掩码采用无符号 32 位整数 `uint32_t`，以保证按位与、取反和左移不涉及有符号符号位溢出。用 `inet_pton` 把文本读入 `struct in_addr`，再用 `ntohl` 转为主机字节序的整数做掩码运算。打印时走相反方向，用 `htonl` 和 `inet_ntop` 转回文本[^beej-ip]。
-
-```c
-#define _POSIX_C_SOURCE 200809L
-
-#include <arpa/inet.h>
-#include <stdint.h>
-#include <stdio.h>
-#include <stdlib.h>
-
-struct Ipv4Prefix {
-    uint32_t address;
-    unsigned length;
-};
-
-static void print_ipv4(uint32_t address) {
-    // Convert host-order integer back to network byte order for inet_ntop.
-    struct in_addr wire = {.s_addr = htonl(address)};
-    char text[INET_ADDRSTRLEN];
-    if (inet_ntop(AF_INET, &wire, text, sizeof text) == NULL) {
-        exit(EXIT_FAILURE);
-    }
-    fputs(text, stdout);
-}
-
-int main(void) {
-    struct in_addr local;
-    // inet_pton returns 1 on success, 0 on invalid input, -1 on unsupported family.
-    if (inet_pton(AF_INET, "192.168.10.37", &local) != 1) {
-        return EXIT_FAILURE;
-    }
-    struct Ipv4Prefix prefix = {.address = ntohl(local.s_addr), .length = 27};
-    if (prefix.length > 32) {
-        return EXIT_FAILURE;
-    }
-
-    // Guard length == 0 because shifting a 32-bit uint32_t by 32 bits is UB in C17.
-    uint32_t mask = prefix.length == 0 ? 0 : UINT32_MAX << (32 - prefix.length);
-    uint32_t network = prefix.address & mask;
-
-    fputs("mask=", stdout);
-    print_ipv4(mask);
-    fputs("\nnetwork=", stdout);
-    print_ipv4(network);
-    printf("/%u\nlast_address=", prefix.length);
-    // Setting all host bits gives the upper endpoint for every prefix length.
-    print_ipv4(network | ~mask);
-    putchar('\n');
-
-    const char *targets[] = {"192.168.10.62", "192.168.10.64"};
-    for (size_t i = 0; i < sizeof targets / sizeof targets[0]; ++i) {
-        struct in_addr target;
-        if (inet_pton(AF_INET, targets[i], &target) != 1) {
-            return EXIT_FAILURE;
-        }
-        uint32_t target_network = ntohl(target.s_addr) & mask;
-        printf("target=%s same_prefix=%s\n", targets[i],
-               target_network == network ? "true" : "false");
-    }
-    return EXIT_SUCCESS;
-}
+near = IPv4Address("192.168.10.62")
+far = IPv4Address("192.168.10.64")
+for length in (24, 26, 27, 28):
+    network = IPv4Interface(f"192.168.10.37/{length}").network
+    print(network, near in network, far in network)
 ```
-
-把代码保存为 `ipv4_prefix.c`，在 macOS 或 Linux 用 `cc -std=c17 ipv4_prefix.c -o ipv4_prefix` 编译，再运行 `./ipv4_prefix`。`/0` 单独返回零掩码，避免把 32 位整数左移 32 位。`last_address` 在本例常规 `/27` 子网上也是广播地址，`/31` 与 `/32` 的地址用途见下一节。
-
-预期输出如下。
 
 ```text
-mask=255.255.255.224
-network=192.168.10.32/27
-last_address=192.168.10.63
-target=192.168.10.62 same_prefix=true
-target=192.168.10.64 same_prefix=false
+192.168.10.0/24 True True
+192.168.10.0/26 True False
+192.168.10.32/27 True False
+192.168.10.32/28 False False
 ```
 
-`same_prefix=true` 表示目标地址经掩码计算后落在同一前缀。地址能否分配给普通主机取决于子网的地址规则，实际下一跳仍由路由决定。
+从 `/26` 改到 `/27` 时，网络起点从 `.0` 移到 `.32`，两个目标的归属都没变。再收窄一位，子网的最后一个地址变成 `.47`，连 `.62` 也要经默认网关交付。这里仍假设只有直连与默认两条路由。
 
 ### IPv4 子网地址计数与 /31、/32 的用法
 
@@ -288,9 +221,25 @@ A 准备向同链路的 B 发送 IPv4 包时，先广播询问谁拥有 `192.168
 
 #### ARP 请求与应答的时序
 
-交换机记录 A 的源 MAC 与入端口，并在同一 VLAN 内泛洪广播。B 单播回复自己的 MAC，C 忽略查询。交换机从回复学到 B 的端口，A 则缓存 B 的 IP 与 MAC。
+三个端口在同一 VLAN 内。交换机什么时候学到 B 的端口，A 又在什么时候学到 B 的 MAC？
 
-这里有两张用途不同的表：主机的**邻居表**（Neighbor Table）关联下一跳 IP 与 MAC，交换机的 **MAC 地址表**（MAC Address Table）关联 MAC 与端口。交换机转发 ARP 请求不需要理解其中的目标 IPv4，也不会代替 B 回答；它只根据帧头完成当前 VLAN 内的交付。
+```mermaid title="一次 ARP 查询怎样填入两种表" description="广播请求让交换机学到 A 的端口。只有 B 发出单播应答，沿返回路径先更新交换机的 MAC 表，再更新 A 的邻居表。"
+sequenceDiagram
+ participant A as 主机 A
+ participant S as 交换机
+ participant B as 主机 B
+ participant C as 主机 C
+ A->>S: 广播：谁有 192.168.1.11？
+ Note over S: 从源 MAC 学到 A 的端口
+ S->>B: 转发广播
+ S->>C: 转发广播
+ B->>S: 单播给 A：.11 使用 B 的 MAC
+ Note over S: 从源 MAC 学到 B 的端口
+ S->>A: 按已知端口转发应答
+ Note over A: 缓存 .11 → B 的 MAC
+```
+
+两份广播副本的到达顺序无关紧要。B 按 ARP 消息里的目标 IPv4 决定应答，C 忽略查询。主机的**邻居表**（Neighbor Table）关联下一跳 IP 与 MAC，交换机的 **MAC 地址表**（MAC Address Table）关联 MAC 与端口。
 
 本例网关为 `192.168.1.1`，MAC 地址为 `00:00:5e:00:53:02`。
 
@@ -525,4 +474,4 @@ sudo tcpdump -i en0 -nn -e icmp6
 
 [^privacy]: 〔RFC〕[RFC 8981 §3、§4](https://www.rfc-editor.org/rfc/rfc8981.html#section-3)——临时地址的生成、更换、生命周期和隐私限制。
 
-[^beej-ip]: 〔编程指南〕[Beej’s Guide to Network Programming §3.2–3.4](https://beej.us/guide/bgnet/html/split/ip-addresses-structs-and-data-munging.html)——字节序转换、`in_addr`、`inet_pton` 与 `inet_ntop`。
+[^py-ip]: [Python `ipaddress` 文档](https://docs.python.org/3/library/ipaddress.html#interface-objects)说明接口的 `network` 属性及网络对象的地址归属判定。

@@ -20,35 +20,25 @@ tags: ["concurrency", "synchronization", "rust"]
 把第二篇的[锁保护的计数器](/posts/concurrency/locks-condvars-shared-memory-sync/#mutex独占访问)换成 `AtomicUsize`，仍然让四个线程各加 1000 次：
 
 ```rust
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use std::thread;
 
-static REQUESTS: AtomicUsize = AtomicUsize::new(0);
-
 fn main() {
-    let mut handles = Vec::new();
-    for _ in 0..4 {
-        handles.push(thread::spawn(|| {
-            for _ in 0..1000 {
-                // Relaxed suffices here because we only need atomic increments
-                // without publishing other data.
-                REQUESTS.fetch_add(1, Ordering::Relaxed);
-            }
-        }));
-    }
-
-    // Joining establishes happens-before with every worker before reading the final total.
-    for handle in handles {
-        handle.join().unwrap();
-    }
-
-    let total = REQUESTS.load(Ordering::Relaxed);
-    assert_eq!(total, 4000);
-    println!("{total}");
+    let requests = AtomicUsize::new(0);
+    thread::scope(|scope| {
+        for _ in 0..4 {
+            scope.spawn(|| {
+                for _ in 0..1000 {
+                    requests.fetch_add(1, Relaxed);
+                }
+            });
+        }
+    });
+    assert_eq!(requests.load(Relaxed), 4000);
 }
 ```
 
-这里不需要保护一整段临界区，只需要加一不丢失更新。代码里的 `Relaxed` 是一种**内存序**（memory ordering），决定原子操作在原子性之外还提供哪些顺序保证；它的含义稍后展开，先记住它保留了原子性。最后的精确值还依赖 `join`：主线程在所有工作线程结束之后读取，线程完成与 `join` 返回之间建立了同步关系[^2]。不过要分清保证的边界：工作线程仍在运行时，一次 `load` 既不保证得到最终值，也不能把计数值当成“其他结果已经可读”的凭证。
+`Relaxed` 是一种**内存序**（memory ordering）。它保留了加一的原子性，四个线程的更新都算数。读到精确的 4000 还有一个条件：主线程在 `scope` 返回、所有工作线程都被 join 之后才读计数[^2]。在此之前读取，既可能看到中间计数，也不能凭计数判定其他结果已经可读。
 
 ### 单次操作与组合操作
 
@@ -102,49 +92,28 @@ fn main() {
         PAYLOAD.store(42, Ordering::Relaxed);
         READY.store(true, Ordering::Relaxed);
     });
-
-    let consumer = thread::spawn(|| {
-        while !READY.load(Ordering::Relaxed) {
-            std::hint::spin_loop();
-        }
-        // Exiting the loop does not, by itself, order this load
-        // after the payload write.
-        assert_eq!(PAYLOAD.load(Ordering::Relaxed), 42);
-    });
-
+    while !READY.load(Ordering::Relaxed) {
+        std::hint::spin_loop();
+    }
+    assert_eq!(PAYLOAD.load(Ordering::Relaxed), 42);
     producer.join().unwrap();
-    consumer.join().unwrap();
 }
 ```
 
-这段程序经常能通过测试。但测试通过不是证明：内存模型允许消费者退出循环之后仍然读到 0。`READY` 上的读取与 `PAYLOAD` 上的写入属于不同对象，两个对象各自的原子性不会自动合成跨对象的顺序；断言是否成立，需要另外的依据。
-
-这里没有数据竞争：所有访问都是原子的，但消费者退出循环后仍可能读到旧值 0。缺的不是原子性，而是跨对象的顺序。若被发布的是普通非原子数据，同样的写法就不只是读到旧值——生产者写数据与消费者读数据之间没有 happens-before，这两次冲突访问构成数据竞争，行为未定义[^3]。Release/Acquire 要补的正是这个缺口。**没有数据竞争，是正确性的基础，不是完整证明**。`spin_loop()` 只是忙等提示，不会让线程睡眠，也不提供同步保证；实际需要长时间等待时，应考虑[条件变量](/posts/concurrency/locks-condvars-shared-memory-sync/#条件变量等待状态满足条件)等阻塞工具[^5]。
+即使这次运行通过了断言，内存模型仍允许另一种结果：主线程读到 `READY == true`，随后却读到初始值 0。这里的两次读取发生在 `join` **之前**；所有访问都是原子的，两个对象之间却缺少发布顺序。若把 `PAYLOAD` 换成普通非原子数据，缺少 happens-before 的冲突读写会构成数据竞争，行为未定义[^3]。`spin_loop()` 只提示处理器正在忙等，长时间等待可用[条件变量](/posts/concurrency/locks-condvars-shared-memory-sync/#条件变量等待状态满足条件)[^5]。
 
 ### Release / Acquire：发布与接收的边界
 
 只改 `READY` 的两处内存序，让设置标志的一方用 `Release`、读取标志的一方用 `Acquire`：
 
 ```diff lang="rust"
- fn main() {
-     let producer = thread::spawn(|| {
          PAYLOAD.store(42, Ordering::Relaxed);
 -        READY.store(true, Ordering::Relaxed);
-+        // Release publishes the preceding PAYLOAD write to an Acquire load observing true.
 +        READY.store(true, Ordering::Release);
      });
-
-     let consumer = thread::spawn(|| {
--        while !READY.load(Ordering::Relaxed) {
-+        // Acquire pairs with the Release store above once true is read.
-+        while !READY.load(Ordering::Acquire) {
-             std::hint::spin_loop();
-         }
--        // Exiting the loop does not, by itself, order this load
--        // after the payload write.
-+        // Ordered after PAYLOAD = 42 via the Release/Acquire synchronizes-with edge.
-         assert_eq!(PAYLOAD.load(Ordering::Relaxed), 42);
-     });
+-    while !READY.load(Ordering::Relaxed) {
++    while !READY.load(Ordering::Acquire) {
+         std::hint::spin_loop();
 ```
 
 现在结论变了：只要消费者走出循环，断言就必须成立。由 `Release` 写与读到它的 `Acquire` 读构成的这条协议，就是后文反复提到的**发布协议**。这个保证从哪里来？需要先给“先后”一个可以推理的定义。
@@ -156,7 +125,7 @@ fn main() {
 
 每条 `sb` 或 `sw` 边都给出 happens-before（hb）关系；顺着这些边走，就能推出两端的 `hb`。Mutex 的解锁与后续成功加锁、线程完成与 `join` 返回也可以接入这种链条；配对条件由各自的[同步协议](#同步边不只来自原子操作)决定[^3][^2][^7]。
 
-```mermaid mobile-direction="TB" title="Release/Acquire 发布链" description="实线 sb 表示 A 先写 PAYLOAD 再发布 READY，B 先读 READY 再读 PAYLOAD。只有 B 的 Acquire 读到 A 本次 Release 写入才有虚线 sw。粗箭头 hb 是沿 sb、sw、sb 推出的数据访问顺序，不是额外的同步边，也不表示经过了多久。"
+```mermaid mobile-direction="TB" title="Release/Acquire 发布链" description="沿两段线程内顺序和中间的同步边，写入 42 先发生于最终读取。中间的边要求 Acquire 读到本次 Release 发布的 true。"
 flowchart LR
  subgraph writer["线程 A"]
   write["写 PAYLOAD = 42<br/>Relaxed"] -->|sb| release["写 READY = true<br/>Release"]
@@ -165,7 +134,6 @@ flowchart LR
   acquire["读 READY<br/>Acquire"] -->|sb| read["读 PAYLOAD<br/>Relaxed"]
  end
  release -.->|sw：读到这次写入| acquire
- write ==>|推出 hb| read
  class release,acquire state
  class read result
 ```
@@ -176,7 +144,7 @@ flowchart LR
 
 沿着图中的同步链，`PAYLOAD` 的写入 happens-before 消费者对它的读取。为什么最后这次读取用 `Relaxed` 也必须得到 42？原子对象的写—读一致性要求：如果一次写入 happens-before 一次读取，读取必须取得该次写入的值，或该对象修改顺序中更晚的写入值。本例在写入 42 后没有其他写入，因此只能读到 42，初始值 0 已被排除[^3]。
 
-这个协议只发布一次。反复重置 `READY`、覆盖 `PAYLOAD`，需要另外解决轮次识别与读写重叠，不能照搬本例。消费者的保证来自标志位本身；主线程的 `join` 只是等待两个线程结束，消费者并不是先等生产者结束再启动消费。
+这个协议只发布一次。反复重置 `READY`、覆盖 `PAYLOAD`，需要另外解决轮次识别与读写重叠，不能照搬本例。主线程读完 `PAYLOAD` 才调用 `join`，断言的保证来自标志位建立的同步边。
 
 ## 内存序的选择
 
@@ -184,26 +152,13 @@ flowchart LR
 
 ### CAS 与 AcqRel：成功和失败是不同路径
 
-再看前面提到的 CAS。它把检查与替换合成一次不可分割的操作，下面用“谁先认领”演示：
+假设两个线程争抢一个初值为 `false` 的标志，谁先改写成功谁取得资格。一次 `claimed.compare_exchange(false, true, Relaxed, Relaxed)` 就能完成检查与替换。
 
-```rust
-use std::sync::atomic::{AtomicBool, Ordering};
+`compare_exchange` 成功返回 `Ok(旧值)`，失败返回 `Err(读到的值)`；两个内存序参数分别约束成功时的读改写与失败时的读取。成功路径是一次完整的读改写，可选五种内存序（`Relaxed`、`Acquire`、`Release`、`AcqRel` 或 `SeqCst`），可以按所选内存序接收先前的发布，或发布此前的访问；失败路径只读取，只能选用 `Relaxed`、`Acquire` 或 `SeqCst`，不能使用 `Release` 或 `AcqRel`[^9][^8]。
 
-static CLAIMED: AtomicBool = AtomicBool::new(false);
+如果只需认领标志，没有其他数据要发布或接收，两个参数都用 `Relaxed` 就够了。
 
-fn try_claim() -> bool {
-    // Only claims ownership of the slot; no dependent payload is published or read.
-    CLAIMED
-        .compare_exchange(false, true, Ordering::Relaxed, Ordering::Relaxed)
-        .is_ok()
-}
-```
-
-`compare_exchange` 成功返回 `Ok(旧值)`，失败返回 `Err(读到的值)`；两个内存序参数分别约束成功时的读改写与失败时的读取。成功路径是一次完整的读改写，可选五种内存序（`Relaxed`、`Acquire`、`Release`、`AcqRel` 或 `SeqCst`），可以按所选内存序接收先前的发布，或发布此前的访问；失败路径只读取，只能选用 `Relaxed`、`Acquire` 或 `SeqCst`，不能使用 `Release` 或 `AcqRel`，且弱 CAS 即使比较值相等也可以走失败分支[^9][^8]。
-
-两条路径按各自需要选择：`try_claim` 没有要发布的数据，也没有要接收的发布，两个参数都用 `Relaxed` 就够了。
-
-如果成功认领后才初始化数据，还需要在初始化完成后另行发布完成状态；认领 CAS 即使用 Release，也不能发布发生在它之后的写入。失败参数是否需要 Acquire，则取决于读到的状态是否代表一次发布，以及失败后需要访问什么数据。
+如果成功认领后才初始化数据，还需要在初始化完成后另行发布完成状态，见后面的 [OnceLock](#oncelock把认领与完成封装在一起)。认领 CAS 即使用 Release，也不能发布发生在它之后的写入。失败参数是否需要 Acquire，则取决于读到的状态是否代表一次发布，以及失败后需要访问什么数据。
 
 读改写两端的这种组合有专门的名字：`AcqRel` 对读的一半提供 `Acquire`、写的一半提供 `Release`。仅使用 `Acquire` 时，写的一半是 `Relaxed`；仅使用 `Release` 时，读的一半是 `Relaxed`[^8]。
 
@@ -213,11 +168,9 @@ fn try_claim() -> bool {
 
 `compare_exchange_weak` 还允许虚假失败，通常用于能够重试的循环[^9]。
 
-这里的成功只表示取得了资格。如果后面还要初始化数据，其他线程不能把 `CLAIMED == true` 当成“初始化完成”。认领与完成是两个状态——后文的 OnceLock 正是为这个缺口准备的接口。
-
 ### 自旋锁：CAS 为什么需要内存序
 
-把场景从 `try_claim` 的认领标志换成第二篇的[互斥锁](/posts/concurrency/locks-condvars-shared-memory-sync/#mutex独占访问)：锁保护的正是共享状态，获取锁就意味着要接收上一任持有者发布的修改。下面只实现锁标志与 guard，省略受保护数据的容器。调用方把 guard 保留到临界区末尾，由 `Drop` 解锁。
+把认领标志换成第二篇的[互斥锁](/posts/concurrency/locks-condvars-shared-memory-sync/#mutex独占访问)：锁保护的正是共享状态，获取锁就意味着要接收上一任持有者发布的修改。下面只实现锁标志与 guard，省略受保护数据的容器。调用方把 guard 保留到临界区末尾，由 `Drop` 解锁。
 
 ```rust
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -228,23 +181,16 @@ struct Guard;
 
 impl Drop for Guard {
     fn drop(&mut self) {
-        // Release publishes critical-section writes to the next lock acquirer.
         LOCKED.store(false, Ordering::Release);
     }
 }
 
 fn lock() -> Guard {
-    let mut attempts = 1;
-    // After the first acquisition, success reads false from a Release unlock.
-    // A failed attempt enters no critical section and needs only Relaxed.
     while LOCKED
         .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
         .is_err()
     {
-        for _ in 0..attempts {
-            std::hint::spin_loop();
-        }
-        attempts = (attempts * 2).min(64);
+        std::hint::spin_loop();
     }
     Guard
 }
@@ -261,14 +207,39 @@ fn lock() -> Guard {
 如果 `lock` 与 `unlock` 都改成 `Relaxed`，锁标志上的 CAS 仍能控制同一时刻只有一个持有者，但不再为前后两段临界区建立所需的 happens-before。若临界区访问普通非原子数据，且没有其他同步关系，这些冲突访问就构成数据竞争，在 Rust/C++ 中属于未定义行为，不能只理解为“可能读到旧值”。若相关数据本身也是原子的，则没有这类数据竞争，但仍需另外证明跨对象的访问顺序。这与前面的[数据发布失败](#原子标志与数据发布)是同一种协议缺口。
 
 :::note[自旋锁用于演示，不是使用建议]
-这个例子把等待画成自旋，是为了让 CAS 上的内存序可见。长时间等待应当让出 CPU：第二篇的[条件变量](/posts/concurrency/locks-condvars-shared-memory-sync/#条件变量等待状态满足条件)在锁的保护下阻塞等待，`std::hint::spin_loop` 只是忙等提示[^5]。示例将两次 CAS 之间的自旋提示次数逐步增加，最多 64 次，仍可能无限等待。若持锁线程被抢占，其他线程可能白白消耗 CPU；普通共享状态优先用标准库 Mutex，把等待和唤醒交给有完整协议的实现。
+这个例子把等待画成自旋，是为了让 CAS 上的内存序可见。长时间等待应当让出 CPU：第二篇的[条件变量](/posts/concurrency/locks-condvars-shared-memory-sync/#条件变量等待状态满足条件)在锁的保护下阻塞等待，`std::hint::spin_loop` 只是忙等提示[^5]。若持锁线程被抢占，其他线程可能白白消耗 CPU；普通共享状态优先用标准库 Mutex，把等待和唤醒交给有完整协议的实现。
 :::
 
-回到 `AcqRel`：获取锁只需要接收，释放锁只需要发布，两侧各自的单向内存序恰好够用。只有当同一次读改写既要接收先前的发布、又要发布自己的写入时，才轮到 `AcqRel`——它是按需拼装的结果，不是比 `Relaxed` 更安全的默认值。
+自旋锁能把发布和接收分给解锁与加锁两个操作。若线程要在同一次原子读改写中承担两种角色，可以用 `AcqRel`。例如两位工作者各填一个槽，再向同一个计数器报到。最后到的那位负责读取对方的结果，但启动前谁也不知道自己第几个到[^8]。
+
+```rust
+use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::Ordering::{AcqRel, Relaxed};
+use std::thread;
+
+static SLOTS: [AtomicUsize; 2] = [AtomicUsize::new(0), AtomicUsize::new(0)];
+static ARRIVED: AtomicUsize = AtomicUsize::new(0);
+
+fn arrive(id: usize) {
+    SLOTS[id].store(id + 1, Relaxed);
+    if ARRIVED.fetch_add(1, AcqRel) == 1 {
+        let other = 1 - id;
+        assert_eq!(SLOTS[other].load(Relaxed), other + 1);
+    }
+}
+
+fn main() {
+    let worker = thread::spawn(|| arrive(0));
+    arrive(1);
+    worker.join().unwrap();
+}
+```
+
+第一次 `fetch_add` 把计数从 0 改成 1，它的 Release 一端发布自己的槽。第二次 `fetch_add` 读到这个 1，它的 Acquire 一端接收发布，随后读取对方的槽必定得到已填的值。只用 `Release` 会缺少接收一端，只用 `Acquire` 则缺少发布一端。
 
 ### 内存栅栏：把顺序从单次读写分离
 
-前面的发布协议把 `Release`/`Acquire` 绑在单次原子读改写上，有时则只需在极少触发的分支补上同步。Rust 的 `std::sync::atomic::fence`（对应 C++20 的 `std::atomic_thread_fence`）允许在**不附带新数据读写**的情况下放置屏障：如果线程 A 先执行 `Release` 栅栏再以 `Relaxed` 写入原子对象 `M`，线程 B 以 `Relaxed` 读到 `M` 的该次写入（或后续读改写链上的值）后再执行 `Acquire` 栅栏，那么这两个栅栏之间建立 synchronizes-with；即使只在一端使用栅栏、另一端用对应的 `Acquire` 读或 `Release` 写，同样满足配对规则[^10]。
+前面的发布协议把 `Release`/`Acquire` 分别放在标志位的写与读上，有时则只需在极少触发的分支补上同步。Rust 的 `std::sync::atomic::fence`（对应 C++20 的 `std::atomic_thread_fence`）允许在**不附带新数据读写**的情况下放置屏障：如果线程 A 先执行 `Release` 栅栏再以 `Relaxed` 写入原子对象 `M`，线程 B 以 `Relaxed` 读到 `M` 的该次写入（或后续读改写链上的值）后再执行 `Acquire` 栅栏，那么这两个栅栏之间建立 synchronizes-with；即使只在一端使用栅栏、另一端用对应的 `Acquire` 读或 `Release` 写，同样满足配对规则[^10]。
 
 这在“多数时候轮询失败、只在退出时接收发布”或“先做局部原子计数、只有凑够条件后才集中获取”时很实用——失败轮询保持 `Relaxed`，只有读到最终就绪值那一次才执行 `Acquire` 栅栏。但务必记住：**独立的 `fence` 自身不构成同步**；若没有中间那个原子对象提供“写入并被后续读取取到”的数据交接，`fence` 不会凭空连接两个线程[^10]。
 
@@ -355,7 +326,7 @@ flowchart TB
 
 ## OnceLock：把认领与完成封装在一起
 
-回看前面的 `try_claim`：把标志设为 `true`，并不代表后续初始化已经完成。实际需求若是“只初始化一次，并让调用者拿到完成后的值”，可以直接使用 `OnceLock`：
+回看前面的认领标志：把标志设为 `true`，并不代表后续初始化已经完成。实际需求若是“只初始化一次，并让调用者拿到完成后的值”，可以直接使用 `OnceLock`：
 
 ```rust
 use std::sync::OnceLock;
@@ -363,8 +334,6 @@ use std::sync::OnceLock;
 static CONFIG: OnceLock<String> = OnceLock::new();
 
 fn config() -> &'static str {
-    // Concurrent callers block while initialization runs; once finished, every caller
-    // receives the same initialized &'static str without manual memory orderings.
     CONFIG.get_or_init(|| String::from("production"))
 }
 ```
@@ -422,7 +391,7 @@ Same line:       [ X | Y | · ]
 Separate lines:  [ X | · ] [ Y | · ]
 ```
 
-它与开头四个线程更新同一个 `REQUESTS` 不同：那里各线程都在修改同一个值，分离字段不能消除争用。伪共享只改变访问成本，不改变内存模型允许的结果；把 `SeqCst` 降到 `Relaxed` 也不会改变两个变量是否在同一缓存行[^8][^20]。
+它与开头四个线程更新同一个 `requests` 不同：那里各线程都在修改同一个值，分离字段不能消除争用。伪共享只改变访问成本，不改变内存模型允许的结果；把 `SeqCst` 降到 `Relaxed` 也不会改变两个变量是否在同一缓存行[^8][^20]。
 
 排查时，先在目标机器和代表性负载下确认热点，再核对频繁访问的地址是否处在同一缓存行。例如 Linux 的 `perf c2c` 可以帮助定位有核间争用的行，再用字段偏移区分是同一个值被争用，还是不同字段碰巧挨在一起。若只需最终总数，优先考虑每线程局部计数，在线程结束后汇总；若必须保留各线程计数的实时读取，再考虑将热点字段按破坏性干扰边界对齐隔离——例如 C++17 的 `std::hardware_destructive_interference_size` 或 Rust 生态中的 `#[repr(align(...))]` 与 `CachePadded`[^21]。分隔会增加空间占用，不同架构上的实际缓存行或硬件预取窗口也并不相同，不能假定某个固定填充大小处处适用，应在目标负载下复测吞吐量和缓存争用[^20][^21]。
 
@@ -478,7 +447,7 @@ Rust/C++ 则允许程序显式使用弱内存序。一个便于使用的充分�
 
 [^1]: [Rust `std::sync::atomic`](https://doc.rust-lang.org/std/sync/atomic/)——原子访问与内存模型、目标平台支持，以及 lock-free 不等于 wait-free 的保证。
 
-[^2]: [Rust `JoinHandle::join`](https://doc.rust-lang.org/std/thread/struct.JoinHandle.html#method.join)——线程完成与 `join` 返回之间的同步关系。
+[^2]: [Rust `thread::scope`](https://doc.rust-lang.org/std/thread/fn.scope.html) 与 [`JoinHandle::join`](https://doc.rust-lang.org/std/thread/struct.JoinHandle.html#method.join)——作用域自动等待工作线程，以及线程完成与 `join` 返回之间的同步关系。
 
 [^3]: [C++20 工作草案 N4868 `[intro.races]`](https://timsong-cpp.github.io/cppwp/n4868/intro.races)与[Rust Reference：未定义行为](https://doc.rust-lang.org/reference/behavior-considered-undefined.html)——happens-before、逐对象修改顺序、逐对象一致性（coherence）、释放序列的定义与数据竞争判定，以及 Rust 对数据竞争的禁止。
 

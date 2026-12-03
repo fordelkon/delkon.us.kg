@@ -42,52 +42,33 @@ tags: ["networking"]
 
 ### 用路由条目实现单表查找
 
-在这个 C 模型中，每个 `Route` 保存一个 IPv4 前缀、可选网关和出接口。`Ipv4` 沿用上一篇的[主机字节序整数](/posts/networking/ip-addressing-subnet-lan-delivery/#算清一个-27-子网)，例如 `192.168.1.99` 写作 `0xc0a80163`。前缀等长时，示例保留表中第一条匹配；内核的度量值、多路径与策略路由由下一小节解释。
+沿用上一篇的[前缀归属判断](/posts/networking/ip-addressing-subnet-lan-delivery/#算清一个-27-子网)。先筛出包含目的地址的条目，再按前缀长度取最大值。下面只放入三条从 `en0` 发出的单播路由，将默认路由排在第一条，便于检验选路是否依赖表中顺序。
 
-```c
-#include <stdbool.h>
-#include <stddef.h>
-#include <stdint.h>
+```python
+from ipaddress import IPv4Address, IPv4Network
 
-typedef uint32_t Ipv4;  // Host-byte-order IPv4 address.
-
-struct Route {
-    Ipv4 network;
-    unsigned prefix_length;  // Valid range: 0..32.
-    bool has_gateway;        // True for indirect via gateway; false for on-link.
-    Ipv4 gateway;            // Valid only when has_gateway is true.
-    const char *interface_name;
-};
-
-const struct Route *longest_match(const struct Route *routes, size_t count,
-                                  Ipv4 destination) {
-    if (routes == NULL) {
-        return NULL;
-    }
-
-    const struct Route *best = NULL;
-    for (size_t i = 0; i < count; ++i) {
-        const struct Route *route = &routes[i];
-        if (route->prefix_length > 32) {
-            continue;
-        }
-
-        // Shifting a 32-bit unsigned integer by 32 bits is UB in C17.
-        Ipv4 mask = route->prefix_length == 0
-            ? 0
-            : UINT32_MAX << (32 - route->prefix_length);
-        // Mask both sides in case a route entry carries non-zero host bits.
-        // Strict > keeps the first matching entry on equal prefix lengths.
-        if ((destination & mask) == (route->network & mask) &&
-            (best == NULL || route->prefix_length > best->prefix_length)) {
-            best = route;
-        }
-    }
-    return best;
+routes = {
+    IPv4Network("0.0.0.0/0"): "192.168.1.1",
+    IPv4Network("192.168.1.0/24"): None,
+    IPv4Network("192.168.1.99/32"): "192.168.1.254",
 }
+
+for target in ("192.168.1.99", "192.168.1.98", "198.51.100.20"):
+    address = IPv4Address(target)
+    matches = (net for net in routes if address in net)
+    best = max(matches, key=lambda net: net.prefixlen)
+    print(target, best, routes[best] or target)
 ```
 
-把前几节的 `/0`、`/24`、`/32` 条目放进数组，查 `192.168.1.99` 得到 `/32`，查 `198.51.100.20` 得到 `/0`。空表或没有匹配项时返回空指针；成功时返回的指针借用原表。对本例的单播转发条目，`has_gateway` 为真时解析 `gateway` 的链路地址，否则解析目标。回环等本地交付另有路由类型。
+输出每行依次是目的 IP、命中前缀、需要解析 MAC 的下一跳 IP。
+
+```text
+192.168.1.99 192.168.1.99/32 192.168.1.254
+192.168.1.98 192.168.1.0/24 192.168.1.98
+198.51.100.20 0.0.0.0/0 192.168.1.1
+```
+
+`None` 表示直连，本例的 `/0` 保证每次都有匹配。真实表可以没有默认路由，也可以为同一前缀配置多条候选路径。
 
 ### Linux 策略路由、RPDB 与 /1 接管
 
@@ -99,7 +80,18 @@ const struct Route *longest_match(const struct Route *routes, size_t count,
 
 为避免策略表之间出现死循环，Linux 内核要求 `goto` 的目标规则优先级数字必须严格大于当前规则（只允许向后跳），若目标未命中也会继续扫描下一条。`throw` 结束的是本次查表，不会再退回同一张表找更短前缀。**抑制**（suppression）则发生在查表成功之后，例如 `suppress_prefixlength 0` 会拒用匹配到的 `/0` 路由，但不会拒用匹配到的 `/24`；`suppress_ifgroup` 可以按出接口所属的接口组抑制结果。`blackhole` 则表示静默丢弃：不论是规则动作还是命中的路由类型，它都终止整个决策。`unreachable` 和 `prohibit` 同样终止，而差错含义不同[^policy][^iproute][^rpdb-kernel]。
 
-因此，若优先级较高的规则查到一条未被抑制的 `/0` 单播路由，后面规则所查表里的 `/32` 不会参与竞争。要验证实际选择，应按[路由查询实验](#实验一查看完整路由表与特定目标的选路结果)检查规则、对应的表和具体目标。
+两张表分别含有同一目的地址的 `/0` 和 `/32`。先查的表返回 `/0` 时，第二张表里的主机路由还有机会生效吗？
+
+```mermaid title="先查到的默认路由何时让位给后表的主机路由" description="两条策略规则都匹配目的 192.168.1.99。第一张表只含默认路由；是否抑制这条结果决定了内核会不会查询第二张表。"
+flowchart TB
+  first["规则 100 查表 A<br/>命中 /0"] -->|接受结果| gateway["经 A 的默认网关"]
+  first -->|suppress_prefixlength 0| second["继续到规则 200<br/>查表 B"]
+  second -->|命中 192.168.1.99/32| host["经 B 的主机路由"]
+  class first,second state
+  class gateway,host result
+```
+
+接受第一张表的结果就结束选路。按[路由查询实验](#实验一查看完整路由表与特定目标的选路结果)排查时，要把规则的先后和各自指向的表一起看。
 
 :::note[两条 /1 路由与环路预防]
 `0.0.0.0/1` 与 `128.0.0.0/1` 共同覆盖 IPv4 地址空间，并优先于原有 `/0` 默认路由。因此，把它们指向虚拟接口，可以接管原本依赖默认路由的 IPv4 流量；`/24`、`/32` 等更具体路由仍可能优先命中，策略规则也可能选择其他表。但全量 `/1` 接管也会把 VPN 对端或远端代理节点的 IP 吸进隧道从而形成转发环路，因此实际部署必须用更具体的 `/32` 旁路路由、Linux `fwmark` 配合 RPDB 独立路由表、`suppress_prefixlength 0` 或按出接口绑定套接字（如 `SO_BINDTODEVICE` / `IP_BOUND_IF`）让外层出站流量绕开虚拟接口。IPv6 的选路独立于这两条 IPv4 路由。
@@ -243,60 +235,9 @@ ICMP 差错报文之所以能被发送端关联到具体连接或 `traceroute` �
 2. 转换与刷新：映射仍有效且过滤允许时，发往 `203.0.113.5:61001` 的回包会被还原为发往 `192.168.1.10:50001`。对 UDP，RFC 4787 要求出站流量刷新计时，入站流量不一定刷新。对 TCP，设备可以按观察到的连接阶段采用不同的空闲计时；只看到单向 FIN 不代表两个方向都已结束[^nat-lifetime]。
 3. 过期后移除：旧映射不再提供回包的还原路径。之后的出站流量若建立新映射，外部地址或端口可能不同；分配新映射不等于恢复 TCP 连接。实际超时由协议、设备实现和配置决定[^nat-lifetime]。
 
-用一个 C 内存模型追踪表中第一条 TCP 转换：除保存转换前后的源端点与本例对端外，分别提供出站与入站改写函数，端口与 IPv4 整数均采用主机字节序。
+同一公网 IP 上，来自 `198.51.100.20:443` 的 TCP 回包分别以 `61001`、`61002` 为目的端口，网关据此区分两台内网主机。若第二台也分到 `61001`，两个连接在公网侧就有相同的端点对，回包无法区分。远端端点不同时，能区分回包的实现可以复用外部源端口（[RFC 9293 §3.4.1](https://www.rfc-editor.org/rfc/rfc9293.html#section-3.4.1)）。
 
-```c
-#include <stdbool.h>
-#include <stddef.h>
-#include <stdint.h>
-
-struct Ipv4Endpoint {
-    uint32_t address;  // Host byte order.
-    uint16_t port;     // Host byte order.
-};
-
-struct TcpNatMapping {
-    struct Ipv4Endpoint inside;   // 192.168.1.10:50001
-    struct Ipv4Endpoint outside;  // 203.0.113.5:61001
-    struct Ipv4Endpoint peer;     // 198.51.100.20:443
-};
-
-static bool endpoint_equal(struct Ipv4Endpoint a, struct Ipv4Endpoint b) {
-    return a.address == b.address && a.port == b.port;
-}
-
-// Rewrites outbound source endpoint if both inside and peer match this entry.
-bool nat_rewrite_outbound(const struct TcpNatMapping *mapping,
-                          struct Ipv4Endpoint *src,
-                          struct Ipv4Endpoint dst) {
-    if (mapping == NULL || src == NULL) {
-        return false;
-    }
-    if (!endpoint_equal(*src, mapping->inside) ||
-        !endpoint_equal(dst, mapping->peer)) {
-        return false;
-    }
-    *src = mapping->outside;
-    return true;
-}
-
-// Restores inbound destination endpoint when traffic returns from the same peer.
-bool nat_rewrite_inbound(const struct TcpNatMapping *mapping,
-                         struct Ipv4Endpoint src,
-                         struct Ipv4Endpoint *dst) {
-    if (mapping == NULL || dst == NULL) {
-        return false;
-    }
-    if (!endpoint_equal(src, mapping->peer) ||
-        !endpoint_equal(*dst, mapping->outside)) {
-        return false;
-    }
-    *dst = mapping->inside;
-    return true;
-}
-```
-
-出站方向把匹配记录的源端点从 `inside` 改为 `outside`；入站回包则把目的端点从 `outside` 改回 `inside`。真实网关的 NAT 表远不止单条记录：一是要为内网索引和公网回包索引建立双向查找表，二是要分配外部源端口。固定同一远端 IP 与端口时，每条并存的 TCP 连接都需要不同的外部源 IP 或源端口；一个公网 IP 最多提供端口池中可分配的端口数。增加公网 IP 可以提高这个上限。远端端点不同时，能区分回包的实现可以复用同一外部源端口，但这只增加跨多个远端的总连接数（[RFC 9293 §3.4.1](https://www.rfc-editor.org/rfc/rfc9293.html#section-3.4.1)）。三是要维护单调时钟到期淘汰，四是改写包头后需按 RFC 3022 / RFC 1624 对 IPv4 首部及 TCP/UDP 校验和做一补码增量更新（IPv4 中原本禁用、值为 `0` 的 UDP 校验和不得改写为非零，计算结果为 `0x0000` 时须编码为 `0xFFFF`）[^4][^checksum-inc]。
+设备可按改动的字段增量更新校验和。IPv4 UDP 原本禁用校验和时保留零值，启用时计算出的零则编码为 `0xffff`[^4][^checksum-inc]。
 
 ### 映射、过滤与连接跟踪
 

@@ -1,13 +1,13 @@
 ---
 title: "计算机网络（四）：TCP、UDP、QUIC 与 Socket 接口"
-description: "对比 TCP 字节流与 UDP 数据报，解释连接状态、重传、窗口控制与 Socket 读写契约，用可运行的 C 程序演示分次读取、EOF 和半关闭，并界定 QUIC 多流与连接迁移的保证。"
+description: "对比 TCP 字节流、UDP 数据报和 QUIC 多流，追踪连接状态、重传与窗口，用本机回环实验观察分次读取、EOF 和发送结束后仍能接收响应的原因。"
 publishDate: "21 Nov 2026"
 tags: ["networking"]
 ---
 
 上一篇[《计算机网络（三）：路由转发、NAT 与虚拟网络接口》](/posts/networking/routing-forwarding-nat-virtual-interfaces/)追踪了 [IP 包的逐跳交付](/posts/networking/routing-forwarding-nat-virtual-interfaces/#逐跳转发时哪些字段会变)。IP 尽力把包送到目标主机：包可能丢失、乱序或重复；目的 IP 也不说明该把载荷交给哪个应用。本篇从传输层端点接着看。
 
-本篇先比较 TCP 字节流与**用户数据报协议**（User Datagram Protocol，UDP）数据报，接着看 TCP 如何管理连接、确认、重传与窗口，以及这些机制如何反映在 Socket 的读写结果里。QUIC 一节再对照这些机制怎样用于 UDP 之上的可靠传输。示例用 POSIX Socket 演示 C 程序的分次读取、**文件结束**（End of File，EOF）与半关闭，连接状态观察以 macOS 与 Linux 为例。
+本篇先比较 TCP 字节流与**用户数据报协议**（User Datagram Protocol，UDP）数据报，再看 TCP 如何管理连接、确认、重传与窗口，以及这些机制如何反映在 Socket 的读写结果里。回环实验用 Python 演示分次读取、**文件结束**（End of File，EOF）与半关闭。QUIC 一节再对照这些机制怎样用于 UDP 之上的可靠传输。
 
 ## 传输层端点：端口、TCP 字节流与 UDP 数据报
 
@@ -51,9 +51,21 @@ TCP 在两端为每条连接维护状态：本地与对端的地址和端口、�
 
 TCP 的两个方向可以分别结束。调用 `shutdown(fd, SHUT_WR)` 会关闭写方向。**结束标志**（Finish，`FIN`）在该方向先前排队的字节之后占据一个序号，表示发送方已无后续数据。对端应用先读完此前的字节，再用非空缓冲区读取时会读到 EOF[^shutdown][^1]。本端仍可以接收对方的响应，这称为**半关闭**（Half-Close）。正常关闭常画成四段报文，但 ACK 与 FIN 可以合并，也存在同时关闭，不能要求每次抓包都恰好出现四个包。
 
-在通常的非同时关闭流程中，先发 FIN 的主动关闭端等待自己的 FIN 被确认，再接收对方 FIN 并发出最终 ACK，进入 `TIME-WAIT`。这取决于关闭顺序，客户端与服务端都可能成为这一端；同时关闭时也可能两端都进入该状态。规范中的等待为**最大报文段生存时间**（Maximum Segment Lifetime，MSL）的两倍，用于在对方重传 FIN 时重新确认，并让旧连接的残留报文在网络中失效；具体系统的计时与连接复用策略应按实现理解，不能从“等待几十秒”倒推所有平台的统一常量[^1]。
+以 A 先关闭写方向为例。B 的 TCP 收到 FIN 就可以确认，无需等 B 的应用读到 EOF。下文的[半关闭程序](#运行一次半关闭发送结束后继续接收)让 B 读完请求才发响应，对应图中两个 FIN 之间的那一段[^tcp-lifecycle]。
 
-例如 A 先关闭写方向。B 的 TCP 可以确认 A 的 FIN，无需等 B 的应用读到 EOF。此时 `FIN-WAIT-2` 表示 A 自己的 FIN 已获确认，仍等待 B 的 FIN；`CLOSE-WAIT` 表示 B 已收到 A 的 FIN，自己的写方向仍然开放。B 可以在这段时间继续写响应；等它也发出 FIN 才进入 `LAST-ACK`。下文的[半关闭程序](#运行一次半关闭发送结束后继续接收)正是先读到 EOF、再写回响应[^tcp-lifecycle]。
+```mermaid title="A 发完 FIN 后，B 的响应还能走哪个方向？" description="A 的 FIN 获确认后进入 FIN-WAIT-2，B 仍处在 CLOSE-WAIT，可以继续发送响应。B 关闭写方向后才发送自己的 FIN。图中把 ACK 和 FIN 分开发送。"
+sequenceDiagram
+ participant A as 主动关闭端 A
+ participant B as 响应端 B
+ A->>B: FIN · A 进入 FIN-WAIT-1
+ B-->>A: ACK · B 已进入 CLOSE-WAIT
+ Note over A: FIN-WAIT-2
+ B->>A: 响应数据
+ B->>A: FIN · B 进入 LAST-ACK
+ A-->>B: 最终 ACK · A 进入 TIME-WAIT
+```
+
+主动关闭端可以是客户端，也可以是服务端。规范规定 `TIME-WAIT` 持续两个**最大报文段生存时间**（Maximum Segment Lifetime，MSL），以便重发对末尾 FIN 的确认，并让旧报文在网络中失效。具体计时与连接复用策略随实现而异[^1]。
 
 若两端同时关闭，`FIN-WAIT-1` 收到尚未确认本端 FIN 的对端 FIN 时可进入 `CLOSING`，等本端 FIN 获确认再进入 `TIME-WAIT`。其他状态转换见 RFC 9293 的连接状态图[^tcp-lifecycle]。
 
@@ -80,25 +92,16 @@ TCP 为字节流分配序号，并通过确认与计时器判断传输进度：
 
 ### 用 TCB 的字段追踪发送进度
 
-下例截取 RFC 9293 定义的三个 TCB 变量。假设 A 已收到对首段的 `Ack=1101`，随后发出的 60 字节段在途中丢失。这个时刻的发送状态可以写成[^tcb]：
+继续跟踪 A 的发送状态。最早未获确认的字节是 `SND.UNA`，下一个可分配给新数据的序号是 `SND.NXT`。本例中 B 只回纯 ACK，因此 A 期望从 B 收到的下一个序号 `RCV.NXT` 始终为 `7001`[^tcb]。
 
-```c
-#include <stdint.h>
+| A 观察到的事件 | `SND.UNA` | `SND.NXT` | 尚未确认的字节数 |
+| --- | ---: | ---: | ---: |
+| 首段已确认，第二段还没发 | 1101 | 1101 | 0 |
+| 发出第二段的 60 字节 | 1101 | 1161 | 60 |
+| 超时，按原序号重传第二段 | 1101 | 1161 | 60 |
+| 收到 `Ack=1161` | 1161 | 1161 | 0 |
 
-struct TcpSequenceState {
-    uint32_t snd_una;  // Oldest unacknowledged sequence number.
-    uint32_t snd_nxt;  // Next sequence number for new data.
-    uint32_t rcv_nxt;  // Next expected sequence number from the peer.
-};
-
-const struct TcpSequenceState sender_after_loss = {
-    .snd_una = 1101,  // The first byte not yet acknowledged.
-    .snd_nxt = 1161,  // The next new byte follows the 60 already sent.
-    .rcv_nxt = 7001,  // The peer has sent only ACKs since the handshake.
-};
-```
-
-重传从 `1101` 开始，沿用原序号；收到 `Ack=1161` 才把 `snd_una` 推进到 `1161`。两端各有一份 TCB，连接状态、窗口和重传队列还要另行保存。示例取值未跨越序号回绕点；实际 32 位模 $2^{32}$ 空间采用半空间比较（即有符号差 `(int32_t)(b - a) > 0` 或无符号距离小于 $2^{31}$）判断先后，并在高速链路下借助 RFC 7323 时间戳与 **PAWS**（Protection Against Wrapped Sequences）防止旧回绕报文被误认[^1][^window]。
+这里的序号没有跨过回绕点。TCP 序号按模 $2^{32}$ 循环，在高速链路上还可以借助时间戳和 **PAWS**（Protection Against Wrapped Sequences）识别来自上一轮序号空间的旧段[^1][^window]。
 
 ## TCP 的流量控制与拥塞控制
 
@@ -130,57 +133,7 @@ const struct TcpSequenceState sender_after_loss = {
 
 Beej 的 Socket 指南把三个角色分开：`getaddrinfo` 通过 `struct addrinfo` 返回候选地址链表，`sockaddr_in` 和 `sockaddr_in6` 存各自地址族的字段，`sockaddr_storage` 提供容纳不同地址族的通用空间[^beej-socket]。`struct sockaddr *` 是部分 Socket API 接收地址的通用指针类型，仍要配合长度使用。
 
-```c
-#define _POSIX_C_SOURCE 200809L
-
-#include <netdb.h>
-#include <netinet/in.h>
-#include <string.h>
-#include <sys/socket.h>
-
-struct SocketEndpoint {
-    struct sockaddr_storage address;
-    socklen_t length;
-};
-
-// Select the first IPv4/IPv6 TCP candidate. Returns 0 or a getaddrinfo error code.
-int first_tcp_endpoint(const char *host, const char *service,
-                       struct SocketEndpoint *endpoint) {
-    if (endpoint == NULL) {
-        return EAI_FAIL;
-    }
-
-    // Query both IPv4 and IPv6 stream endpoints while avoiding duplicate socktypes.
-    struct addrinfo hints = {
-        .ai_family = AF_UNSPEC,
-        .ai_socktype = SOCK_STREAM,
-        .ai_protocol = IPPROTO_TCP,
-    };
-    struct addrinfo *results = NULL;
-    int status = getaddrinfo(host, service, &hints, &results);
-    if (status != 0) {
-        return status;
-    }
-
-    status = EAI_FAMILY;
-    for (const struct addrinfo *entry = results; entry; entry = entry->ai_next) {
-        if ((entry->ai_family == AF_INET || entry->ai_family == AF_INET6) &&
-            entry->ai_addr != NULL &&
-            entry->ai_addrlen <= sizeof endpoint->address) {
-            // Zero padding bytes and copy out so the endpoint outlives freeaddrinfo().
-            *endpoint = (struct SocketEndpoint){0};
-            memcpy(&endpoint->address, entry->ai_addr, entry->ai_addrlen);
-            endpoint->length = entry->ai_addrlen;
-            status = 0;
-            break;
-        }
-    }
-    freeaddrinfo(results);
-    return status;
-}
-```
-
-例如传入 `"127.0.0.1", "443"` 得到 IPv4 地址，传入 `"::1", "443"` 得到 IPv6 地址。这里复制地址和实际长度，使结果能在释放候选链表之后继续使用。地址结构内的端口已经是网络字节序。此函数只选一个候选供检查；实际连接应按候选的地址族、套接字类型和协议创建 Socket，并在连接失败时尝试合适的其他候选[^beej-socket]。
+实际建连时，按候选项的地址族、套接字类型和协议创建 Socket，向其 `ai_addr` 和 `ai_addrlen` 指定的端点尝试连接。失败后可以换下一个候选。若要在 `freeaddrinfo()` 后保留某个地址，先将地址复制到 `sockaddr_storage` 并保存其实际长度[^beej-socket]。
 
 ### 短读、短写、EOF 与暂不可用
 
@@ -206,138 +159,41 @@ TCP 以字节和窗口为单位传递这种压力。进程内的[有界任务通
 
 ### 运行一次半关闭：发送结束后继续接收
 
-下面的 C 程序连接本机 IPv4 回环地址。客户端和服务端在同一进程中各有一个 Socket，轮流读写。`listen(listener, 1)` 让内核维护等待三次握手完成的**半连接队列**（SYN queue）与已完成握手的**全连接队列**（accept queue，上限受 `min(backlog, somaxconn)` 约束），因此 `connect()` 在 `accept()` 之前即可在队列中完成三次握手而不死锁；两个方向的消息都很短，远小于内核套接字缓冲，因而可以先写入缓冲区再从另一端读取。接收端每次最多接收 5 字节，24 字节的请求至少要分五次读取。前四次都可能读满缓冲区，最后一次再读 4 字节；只有返回值小于本次请求长度且大于零才是短读。读到 EOF 后才结束校验；客户端用 `shutdown(fd, SHUT_WR)` 发送 FIN 并保留接收方向[^shutdown]。
+服务端读到 EOF 后，还能给客户端发回应吗？实验在本机建立一条 IPv4 TCP 连接。两端轮流读写少量数据，端口由系统分配。这里用 Python 3.8+ 的 `socket` 标准库，`sendall` 负责把短写后剩余的字节继续送出，代码中可以直接看到两个方向各自在什么时候关闭[^python-socket][^shutdown]。
 
-```c frame="code"
-#define _POSIX_C_SOURCE 200809L
+```python title="tcp_half_close.py"
+import socket
 
-#include <arpa/inet.h>
-#include <errno.h>
-#include <signal.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
-#include <sys/socket.h>
-#include <unistd.h>
 
-static void require_success(int result, const char *operation) {
-    if (result < 0) {
-        perror(operation);
-        exit(EXIT_FAILURE);
-    }
-}
+def read_until_eof(peer):
+    data = bytearray()
+    while chunk := peer.recv(5):
+        data.extend(chunk)
+    return bytes(data)
 
-static void send_all(int fd, const char *data, size_t length) {
-    while (length > 0) {
-        ssize_t written = send(fd, data, length, 0);
-        // EINTR occurs only before any byte is copied into the kernel buffer.
-        if (written < 0 && errno == EINTR) {
-            continue;
-        }
-        if (written < 0) {
-            perror("send");
-            exit(EXIT_FAILURE);
-        }
-        if (written == 0) {
-            fputs("send made no progress\n", stderr);
-            exit(EXIT_FAILURE);
-        }
-        data += written;
-        length -= (size_t)written;
-    }
-}
 
-static void receive_until_eof(int fd, const char *expected) {
-    size_t remaining = strlen(expected);
-    // The small buffer requires multiple recv calls; an individual call can fill it.
-    char buffer[5];
-    for (;;) {
-        ssize_t received = recv(fd, buffer, sizeof buffer, 0);
-        if (received < 0 && errno == EINTR) {
-            continue;
-        }
-        if (received < 0) {
-            perror("recv");
-            exit(EXIT_FAILURE);
-        }
-        if (received == 0 && remaining == 0) {
-            return;
-        }
-        if (received == 0 || (size_t)received > remaining ||
-            memcmp(buffer, expected, (size_t)received) != 0) {
-            fputs("unexpected message or early EOF\n", stderr);
-            exit(EXIT_FAILURE);
-        }
-        expected += received;
-        remaining -= (size_t)received;
-    }
-}
+with socket.create_server(("127.0.0.1", 0)) as listener:
+    address = listener.getsockname()
+    print(f"server listening on {address[0]}:{address[1]}")
+    with socket.create_connection(address, timeout=5) as client:
+        server, _ = listener.accept()
+        with server:
+            server.settimeout(5)
+            client.sendall(b"first-frame|")
+            client.sendall(b"second-frame")
+            client.shutdown(socket.SHUT_WR)
 
-int main(void) {
-    // Bound the single-process demo so a blocking bug cannot hang indefinitely.
-    alarm(5);
-    // Convert writes to a closed/reset peer into EPIPE instead of killing the process.
-    if (signal(SIGPIPE, SIG_IGN) == SIG_ERR) {
-        perror("signal");
-        return EXIT_FAILURE;
-    }
+            request = read_until_eof(server)
+            print(f"server received {len(request)} bytes, then EOF")
+            assert request == b"first-frame|second-frame"
+            server.sendall(b"response after EOF")
+            server.shutdown(socket.SHUT_WR)
 
-    int listener = socket(AF_INET, SOCK_STREAM, 0);
-    require_success(listener, "socket");
-    // Leaving sin_port as 0 lets bind() assign an available ephemeral loopback port.
-    struct sockaddr_in address = {.sin_family = AF_INET};
-    if (inet_pton(AF_INET, "127.0.0.1", &address.sin_addr) != 1) {
-        fputs("invalid loopback address\n", stderr);
-        close(listener);
-        return EXIT_FAILURE;
-    }
-    require_success(bind(listener, (struct sockaddr *)&address, sizeof address), "bind");
-    require_success(listen(listener, 1), "listen");
-
-    socklen_t address_length = sizeof address;
-    require_success(getsockname(listener, (struct sockaddr *)&address, &address_length),
-                    "getsockname");
-    printf("server listening on 127.0.0.1:%u\n", (unsigned)ntohs(address.sin_port));
-
-    int client = socket(AF_INET, SOCK_STREAM, 0);
-    require_success(client, "socket");
-    // Completes handshake inside the kernel accept queue before accept() runs.
-    require_success(connect(client, (struct sockaddr *)&address, address_length), "connect");
-    int server = accept(listener, NULL, NULL);
-    require_success(server, "accept");
-    close(listener);
-
-    // Small payloads fit inside kernel socket buffers; large streams require concurrent I/O.
-    const char first[] = "first-frame|";
-    const char second[] = "second-frame";
-    send_all(client, first, sizeof first - 1);
-    send_all(client, second, sizeof second - 1);
-    // Emit FIN while keeping the read half open to receive the server's reply.
-    require_success(shutdown(client, SHUT_WR), "client shutdown");
-    const char request[] = "first-frame|second-frame";
-    receive_until_eof(server, request);
-    printf("server received %zu bytes, then EOF\n", sizeof request - 1);
-
-    const char reply[] = "response after EOF";
-    send_all(server, reply, sizeof reply - 1);
-    require_success(shutdown(server, SHUT_WR), "server shutdown");
-    receive_until_eof(client, reply);
-    printf("client received: %s\n", reply);
-
-    close(server);
-    close(client);
-    return EXIT_SUCCESS;
-}
+            reply = read_until_eof(client)
+            print("client received:", reply.decode("ascii"))
 ```
 
-在 macOS 或 Linux 上把代码保存为 `tcp_half_close.c`，编译后运行：
-
-```bash frame="code"
-cc -std=c17 -Wall -Wextra tcp_half_close.c -o tcp_half_close
-./tcp_half_close
-```
-
-程序先打印系统分配的回环监听端口（端口随每次运行变化），随后输出完整结果：
+保存后运行 `python3 tcp_half_close.py`。第一行的端口随运行变化，其余两行可以直接对照：
 
 ```text
 server listening on 127.0.0.1:54321
@@ -345,7 +201,7 @@ server received 24 bytes, then EOF
 client received: response after EOF
 ```
 
-服务端每次最多收 5 字节，读完 24 字节至少需要五次成功读取。它在读到 EOF 后仍能发送响应，客户端关闭发送方向后也仍能接收。单次读取的长度由当前可读数据和缓冲区容量决定，与应用写入次数或 TCP 分段没有固定对应关系。程序用 5 秒进程级闹钟限制整个实验的等待；第八篇的 [Wireshark 实验](/posts/networking/network-diagnostics-performance-troubleshooting/#wireshark-实验从一条连接验证阶段边界)会直接复用这段回环程序对照抓包报文。
+每次 `recv(5)` 最多返回 5 字节，24 字节的请求至少要读五次。读满 5 字节也可能只取到一次写入的一部分。服务端读到空字节串，说明客户端的写方向已经结束；随后发出的响应仍可沿反方向到达客户端。第八篇的 [Wireshark 实验](/posts/networking/network-diagnostics-performance-troubleshooting/#wireshark-实验从一条连接验证阶段边界)复用这条连接，对照应用输出和报文。
 
 ## QUIC：为什么在 UDP 之上重建可靠传输
 
@@ -468,7 +324,9 @@ Linux 可用 `ss -tan state time-wait`。程序中的客户端先关闭写方向
 
 [^send-man]: 〔平台与实现〕[Linux `send(2)`](https://man7.org/linux/man-pages/man2/send.2.html)与 [POSIX `send(3p)`](https://pubs.opengroup.org/onlinepubs/9699919799/functions/send.html)——`send`/`write` 成功返回仅表示数据已写入内核发送缓冲区，并说明 `MSG_NOSIGNAL`；macOS 使用 `SO_NOSIGPIPE` 套接字选项。
 
-[^shutdown]: 〔平台与实现〕[Linux `shutdown(2)`](https://man7.org/linux/man-pages/man2/shutdown.2.html)与 [POSIX `shutdown(3p)`](https://pubs.opengroup.org/onlinepubs/9699919799/functions/shutdown.html)——`SHUT_WR` 触发 FIN 发送以关闭写方向同时保留读方向（半关闭），与 `close(2)` 递减描述符引用计数的区别。
+[^python-socket]: 〔标准库〕[Python `socket` 文档](https://docs.python.org/3/library/socket.html)——回环监听、`sendall`、`recv` 的 EOF 返回值与 `shutdown` 的方向参数。
+
+[^shutdown]: 〔平台与实现〕[Linux `shutdown(2)`](https://man7.org/linux/man-pages/man2/shutdown.2.html)与 [POSIX `shutdown(3p)`](https://pubs.opengroup.org/onlinepubs/9699919799/functions/shutdown.html)——关闭写方向同时保留读方向的语义。
 
 [^tcp-lifecycle]: 〔RFC〕[RFC 9293 图 5](https://www.rfc-editor.org/rfc/rfc9293.html#figure-5)给出状态机，[图 6](https://www.rfc-editor.org/rfc/rfc9293.html#figure-6)和[图 12–13](https://www.rfc-editor.org/rfc/rfc9293.html#figure-12)分别展示建连、正常关闭与同时关闭的报文交换。
 

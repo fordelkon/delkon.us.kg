@@ -57,26 +57,26 @@ DNS 查询按**资源记录**（Resource Record，RR）类型返回不同用途�
 
 这里沿用第一篇冷启动示例中的[客户端与解析器](/posts/networking/layered-architecture-packet-journey/#冷启动时客户端会发哪些报文)，再补上递归器到权威服务器的一次查询。假设递归器已有委派信息，且实验网络已配置无 NAT 的往返路由，这次只需向权威服务器补查 `example.com. A`。权威地址 `203.0.113.53` 与答案 `198.51.100.20` 都使用文档地址。
 
-本例选用 UDP，客户端源端口分别为 `53001` 和 `54002`，DNS 服务端口为 `53`。DNS 头中的 `ID` 标识一次查询，`QR=0` 表示查询、`QR=1` 表示响应；响应复制对应查询的 ID，问题段说明在查哪个名字、哪种记录[^dns-message]：
+存根（`192.168.1.10`）和递归器（`192.168.1.53`）分别用临时 UDP 端口发起查询。两次都查 `example.com. IN A`，响应中的 `QR=1` 和事务 ID 分别与各自的查询对应[^dns-message]。
 
-表中 `S` 是存根（`192.168.1.10`），`R` 是递归解析器（`192.168.1.53`），`A` 是权威服务器（`203.0.113.53`）。
+```mermaid title="同一条 A 记录经过哪两次 DNS 交换？" description="递归器已有权威服务器地址。A 记录未命中时，它用自己的端口发起上游查询；若记录仍新鲜，只有存根与递归器之间的两条消息。"
+sequenceDiagram
+ participant S as 存根
+ participant R as 递归解析器
+ participant A as 权威服务器
+ S->>R: 53001 → 53 · ID 0x1201 · RD=1
+ R->>A: 54002 → 53 · ID 0x8a30 · RD=0
+ A-->>R: 53 → 54002 · ID 0x8a30
+ R-->>S: 53 → 53001 · ID 0x1201
+```
 
-| 顺序 | UDP 源 → 目的 | DNS 头 |
-| --- | --- | --- |
-| 1. 存根查询 | `S:53001 → R:53` | `ID=0x1201`，`QR=0, RD=1` |
-| 2. 递归器查询 | `R:54002 → A:53` | `ID=0x8a30`，`QR=0, RD=0` |
-| 3. 权威应答 | `A:53 → R:54002` | `ID=0x8a30`，`QR=1` |
-| 4. 递归器应答 | `R:53 → S:53001` | `ID=0x1201`，`QR=1` |
-
-两次查询都是 `example.com. IN A`。本例的两次应答都给出 `198.51.100.20`，记录 TTL 为 300 秒。
-
-递归器在这里接收并解释 DNS 消息，再用自己的地址、源端口与事务 ID 发起上游查询；它没有把存根的原 IP 包原样送到权威端。本例为便于区分选了两个不同 ID，协议并不要求两段 ID 必须不同。缓存命中时，中间这对上游报文可以完全不出现；返回的记录 TTL 还会受缓存剩余期限等条件影响。
+本例权威服务器返回 `198.51.100.20`，TTL 为 300 秒。递归器根据这份答案组装自己的响应。两段事务 ID 碰巧相同也合法，各段仍须分别匹配应答。若下一次查询命中缓存，存根会收到该记录的剩余 TTL。
 
 ## DNS 查询的报文与传输
 
 ### UDP DNS 查询的报文布局
 
-把上表第 1 行展开成客户端在以太网口发出的帧。本例是一条无 EDNS 的 `example.com. IN A` 查询。UDP 头里的端口用于交付数据报，DNS 头里的事务 ID 用于把应答对应到查询[^dns-message]。
+把图中的第一条查询展开成客户端在以太网口发出的帧。本例是一条无 EDNS 的 `example.com. IN A` 查询。UDP 头里的端口用于交付数据报，DNS 头里的事务 ID 用于把应答对应到查询[^dns-message]。
 
 本例用 Ethernet II 的 `EtherType=0x0800` 标识 IPv4，IPv4 的 `Protocol=17` 标识 UDP。目的端口是 `53`，UDP 载荷里 DNS 头的 `QDCOUNT=1`，随后是问题名 `example.com.`、类型 `A` 与类别 `IN`[^dns-message]。
 
@@ -94,54 +94,36 @@ DoH 是服务入口，递归是逻辑职责，两者可以属于同一服务。�
 
 DNS 记录的 TTL 以秒计，用于约束缓存使用时间。IPv4 的 TTL 用来限制数据报的生存时间，[路由器在逐跳转发时递减该字段](/posts/networking/routing-forwarding-nat-virtual-interfaces/#路由器如何处理收到的包)。重复命中同一份尚未刷新的缓存时，通常能观察到剩余 TTL 下降。预取刷新、公共解析服务的不同缓存后端会改变观察结果；标准还允许在规定条件下暂时提供过期数据（serve stale），因此不能把“TTL 到零”理解成所有实现都必须在这一刻同步查询上游[^stale]。
 
-一条解析路径还可能涉及多个 TTL：别名的 `CNAME`、目标名的 `A` / `AAAA`、单独查询的 `HTTPS` 记录集都有各自的缓存期限。**资源记录集**（Resource Record Set，RRset）由名称（按 RFC 4343 规范化比较）、类型和类别都相同的一组记录构成。按 RFC 2181 §5.2，同一 RRset 内所有记录必须拥有相同的 TTL；缓存应把整个 RRset 作为整体同时过期，若权威应答异常混入了不同 TTL，接收方应取其中的最小值，避免半组过期[^rfc2181][^rfc4343]。某个地址记录到期，并不自动使相关的全部记录同时到期。下面仅示意同一名字下三类正向记录，不表示客户端必定查询全部类型：
-
-| `example.com.` 的记录类型 | 缓存内容 | 示例剩余 TTL |
-| --- | --- | ---: |
-| `A` | IPv4 地址 | 60 秒 |
-| `AAAA` | IPv6 地址 | 120 秒 |
-| `HTTPS` | 服务绑定信息 | 300 秒 |
+一条解析路径还可能涉及多个 TTL。别名的 `CNAME`、目标名的 `A` / `AAAA`、单独查询的 `HTTPS` 记录都有各自的缓存期限。**资源记录集**（Resource Record Set，RRset）由名称、类型和类别都相同的一组记录构成，域名按 DNS 的大小写规则比较。同一 RRset 内所有记录应有相同的 TTL，一起过期；权威应答异常混入不同 TTL 时，按最小值处理[^rfc2181][^rfc4343]。
 
 ### 用 RRset 和过期时间表示正向缓存
 
-下面用 C 表示一条已解码的正向缓存项。键由规范化后的记录所有者名称（如统一转成小写后的标准名字）、类型和类别组成。值用数组及元素数量表示同一 RRset 的数据，每条记录携带 RDATA 的指针和字节数。例如 A 记录的 RDATA 是四个地址字节 `{198, 51, 100, 20}`。含压缩域名的记录需要先展开域名，再单独保存。缓存在使用指针期间须保留名字、记录数组与各段数据。
+设单调时钟读数为 1000 秒时，缓存同时收到两个 A 地址（TTL 60 秒）和一个 AAAA 地址（TTL 120 秒）。用 Python 字典按规范化的名字、类型和类别查找，可以直接检查第 1060 秒还能返回哪些地址。示例只处理已规范化的正向记录，按正常到期规则读取。
 
-```c
-#include <stdbool.h>
-#include <stddef.h>
-#include <stdint.h>
-
-struct DnsCacheKey {
-    // Canonicalized lowercase FQDN so comparison follows RFC 4343.
-    const char *name;
-    uint16_t type;
-    uint16_t dns_class;
-};
-
-struct DnsRecordData {
-    const uint8_t *bytes;
-    size_t size;
-};
-
-struct PositiveDnsEntry {
-    struct DnsCacheKey key;
-    // Caller retains backing storage for `name`, `records`, and `bytes` for cache lifetime.
-    const struct DnsRecordData *records;
-    size_t record_count;
-    uint64_t expires_at_seconds;
-};
-
-bool dns_entry_is_fresh(const struct PositiveDnsEntry *entry,
-                        uint64_t now_seconds) {
-    if (entry == NULL || entry->record_count == 0) {
-        return false;
-    }
-    // Strictly less than: when monotonic clock reaches expiry, TTL has elapsed.
-    return now_seconds < entry->expires_at_seconds;
+```python title="rrset_cache.py"
+name = "example.com."
+cache = {
+    (name, "A", "IN"): (1060, ("198.51.100.20", "198.51.100.21")),
+    (name, "AAAA", "IN"): (1120, ("2001:db8::20",)),
 }
+
+
+def lookup(key, now):
+    entry = cache.get(key)
+    if entry is None:
+        return None
+    expires_at, addresses = entry
+    if now < expires_at:
+        return addresses, expires_at - now
+    return None
+
+
+assert lookup((name, "A", "IN"), 1059) == (("198.51.100.20", "198.51.100.21"), 1)
+assert lookup((name, "A", "IN"), 1060) is None
+assert lookup((name, "AAAA", "IN"), 1060) == (("2001:db8::20",), 60)
 ```
 
-到期时间以同一个单调时钟的秒数表示。假设收到本例 A 记录集时读数为 `1000`，TTL 为 60 秒，缓存可把 `expires_at_seconds` 设为 `1060`。随后的 AAAA 查询用不同的 `type` 查找。读数达到 `1060` 时，`dns_entry_is_fresh` 返回 `false`。这个判断只回答普通正向记录是否仍新鲜，是否启用 serve stale 是额外策略[^stale]。
+两个 IPv4 地址同时失效，同名 IPv6 地址还能复用 60 秒。上游故障时能否提供过期记录，另由 serve stale 策略决定[^stale]。
 
 ### 否定应答、解析失败与超时
 
