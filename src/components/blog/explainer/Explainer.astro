@@ -16,8 +16,14 @@ const viewBox = `0 0 ${DIAGRAM_WIDTH} ${scene.diagramHeight ?? DIAGRAM_HEIGHT}`;
 const conditionAt = (index: number) => control?.options[Math.floor(index / steps)];
 ---
 
-<figure class="step-explainer not-prose" data-scene={sceneId} aria-label={scene.title} data-pagefind-ignore>
+<figure class="step-explainer not-prose" data-scene={sceneId} aria-label={scene.introduction ? undefined : scene.title} aria-labelledby={scene.introduction ? `${sceneId}-title` : undefined} data-pagefind-ignore>
 	<Canvas class="step-explainer-canvas" data-steps={interactive ? steps : undefined}>
+		{scene.introduction && (
+			<header class="px-3 pt-3 pb-2 font-serif">
+				<p id={`${sceneId}-title`} class="text-base font-semibold">{scene.title}</p>
+				<p class="mt-1 text-sm leading-relaxed">{scene.introduction}</p>
+			</header>
+		)}
 		{control && (
 			<fieldset class="explainer-choices" data-choices hidden>
 				<legend>{control.label}</legend>

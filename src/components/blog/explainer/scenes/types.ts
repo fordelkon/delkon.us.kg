@@ -33,6 +33,7 @@ export interface Scene {
 	// Each option owns the same number of consecutive frames.
 	control?: { label: string; options: string[]; kind?: "range"; stepLabel?: string };
 	title: string;
+	introduction?: string;
 	diagramHeight?: number;
 	caption: string;
 	description: string;
