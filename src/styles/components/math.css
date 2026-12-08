@@ -17,6 +17,11 @@
 /* Unmeasured formulas can scroll with JavaScript disabled. Short formulas
    recover their native math baseline once the rendered widths are known. */
 @media screen {
+	/* Leave room for closing punctuation beside a full-line inline formula. */
+	.receipt-reading-copy :where(p, li) .not-prose > .katex {
+		max-inline-size: calc(100% - 1em);
+	}
+
 	.not-prose > .katex:not([data-formula-fits]) {
 		overflow-x: auto;
 		overscroll-behavior-inline: contain;

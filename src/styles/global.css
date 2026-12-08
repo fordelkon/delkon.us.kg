@@ -234,12 +234,11 @@
 
 @media screen {
 	.receipt-reading-column {
-		/* Keep the 34-character measure. On enlarged text, bound the
-		   paper margin by available screen space so it cannot consume the line. */
+		/* Bound the paper margin by available space when readers enlarge text. */
 		--receipt-reading-inset: max(
 			0px,
 			calc(min(1.5rem, 6vi) - var(--receipt-content-inset)),
-			calc((100% - 34 * var(--receipt-reading-size)) / 2)
+			calc((100% - var(--receipt-reading-characters, 34) * var(--receipt-reading-size)) / 2)
 		);
 	}
 

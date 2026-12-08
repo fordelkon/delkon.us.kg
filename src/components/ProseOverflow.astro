@@ -5,24 +5,25 @@
 		label?: string;
 	}
 
-	let observer: ResizeObserver | undefined;
+	let stopObserving: (() => void) | undefined;
 
 	function initScrollRegions(): void {
-		observer?.disconnect();
+		stopObserving?.();
 		const regions = new Map<Element, ScrollRegion>();
+		const pending = new Set<ScrollRegion>();
+		let frame = 0;
 
-		const resize = new ResizeObserver((entries) => {
+		function updateRegions() {
+			frame = 0;
 			const changed = new Map<ScrollRegion, boolean>();
 
 			// Read every affected width before changing visibility or ARIA attributes.
-			for (const { target } of entries) {
-				const region = regions.get(target);
-
-				if (region && !changed.has(region)) {
-					const { viewport } = region;
-					changed.set(region, viewport.scrollWidth > viewport.clientWidth + 1);
-				}
+			for (const region of pending) {
+				const { viewport } = region;
+				changed.set(region, viewport.scrollWidth > viewport.clientWidth + 1);
 			}
+
+			pending.clear();
 
 			for (const [{ hint, viewport, label }, overflowing] of changed) {
 				if (hint) hint.hidden = !overflowing;
@@ -47,9 +48,23 @@
 					viewport.removeAttribute("aria-label");
 				}
 			}
+		}
+
+		const resize = new ResizeObserver((entries) => {
+			for (const { target } of entries) {
+				const region = regions.get(target);
+
+				if (region) pending.add(region);
+			}
+
+			// Showing a hint can resize an observed ancestor in the same delivery.
+			if (!frame) frame = requestAnimationFrame(updateRegions);
 		});
 
-		observer = resize;
+		stopObserving = () => {
+			resize.disconnect();
+			cancelAnimationFrame(frame);
+		};
 
 		function watch(region: ScrollRegion, contents: Iterable<Element>) {
 			for (const element of [region.viewport, ...contents]) {
@@ -104,8 +119,8 @@
 	document.addEventListener("astro:page-load", initScrollRegions);
 
 	document.addEventListener("astro:before-swap", () => {
-		observer?.disconnect();
-		observer = undefined;
+		stopObserving?.();
+		stopObserving = undefined;
 	});
 </script>
 

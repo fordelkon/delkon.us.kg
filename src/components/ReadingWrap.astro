@@ -49,7 +49,7 @@
 		if (!column) return;
 
 		const paragraphs = column.querySelectorAll(
-			".receipt-reading-copy > p:not([class], :has(*)), .receipt-reading-copy > :is(ul, ol) > li:not([class], :has(*)), [data-reading-lede]",
+			"[data-balance-copy] > p:not([class], :has(*)), [data-balance-copy] > :is(ul, ol) > li:not([class], :has(*)), [data-reading-lede]",
 		);
 
 		if (!paragraphs.length) return;

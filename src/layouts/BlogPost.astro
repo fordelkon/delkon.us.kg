@@ -139,6 +139,10 @@ const stylesheets = contentStyles(contentFrontmatter, {
 </BaseLayout>
 
 <style>
+	article {
+		--receipt-reading-characters: 36;
+	}
+
 	@media screen and (width < 28rem) {
 		/* Leave room for wide article content on the smallest receipts. */
 		:global(#main):has(> article) {
