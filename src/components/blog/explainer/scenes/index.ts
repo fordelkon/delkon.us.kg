@@ -10,17 +10,24 @@ import { scene as cacheSlotMigration } from "./cache-slot-migration.ts";
 import { scene as cacheStaleRefill } from "./cache-stale-refill.ts";
 import { scene as cacheTierInterference } from "./cache-tier-interference.ts";
 import { scene as containerShortWall } from "./container-short-wall.ts";
+import { scene as courseSchedule } from "./course-schedule.ts";
 import { scene as cumulativeAckGap } from "./cumulative-ack-gap.ts";
 import { scene as dualHeapMedian } from "./dual-heap-median.ts";
 import { scene as duplicateIndexCycle } from "./duplicate-index-cycle.ts";
 import { scene as heapSlotCompaction } from "./heap-slot-compaction.ts";
+import { scene as linkedListCycleIi } from "./linked-list-cycle-ii.ts";
+import { scene as linkedListIntersection } from "./linked-list-intersection.ts";
 import { scene as monotonicStackWindow } from "./monotonic-stack-window.ts";
 import { scene as multiSourceBfs } from "./multi-source-bfs.ts";
 import { scene as mvccOrderSnapshot } from "./mvcc-order-snapshot.ts";
+import { scene as numberOfIslands } from "./number-of-islands.ts";
 import { scene as packetJourney } from "./packet-journey.ts";
+import { scene as palindromeLinkedList } from "./palindrome-linked-list.ts";
 import { scene as recursionStack } from "./recursion-stack.ts";
+import { scene as reverseNodesInKGroup } from "./reverse-nodes-in-k-group.ts";
 import { scene as saddleSearch } from "./saddle-search.ts";
 import { scene as scheduling } from "./scheduling.ts";
+import { scene as sortList } from "./sort-list.ts";
 import { scene as subsetUpdateOrder } from "./subset-update-order.ts";
 import { scene as threeWayPartition } from "./three-way-partition.ts";
 import { scene as trappingWaterPointers } from "./trapping-water-pointers.ts";
@@ -42,17 +49,24 @@ const scenes = {
 	"cache-stale-refill": cacheStaleRefill,
 	"cache-tier-interference": cacheTierInterference,
 	"container-short-wall": containerShortWall,
+	"course-schedule": courseSchedule,
 	"cumulative-ack-gap": cumulativeAckGap,
 	"dual-heap-median": dualHeapMedian,
 	"duplicate-index-cycle": duplicateIndexCycle,
 	"heap-slot-compaction": heapSlotCompaction,
+	"linked-list-cycle-ii": linkedListCycleIi,
+	"linked-list-intersection": linkedListIntersection,
 	"monotonic-stack-window": monotonicStackWindow,
 	"multi-source-bfs": multiSourceBfs,
 	"mvcc-order-snapshot": mvccOrderSnapshot,
+	"number-of-islands": numberOfIslands,
 	"packet-journey": packetJourney,
+	"palindrome-linked-list": palindromeLinkedList,
 	"recursion-stack": recursionStack,
+	"reverse-nodes-in-k-group": reverseNodesInKGroup,
 	"saddle-search": saddleSearch,
 	scheduling,
+	"sort-list": sortList,
 	"subset-update-order": subsetUpdateOrder,
 	"three-way-partition": threeWayPartition,
 	"trapping-water-pointers": trappingWaterPointers,
