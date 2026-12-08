@@ -256,6 +256,14 @@
 		text-wrap: balance;
 	}
 
+	@media screen and (width < 40rem) {
+		/* Keep the heading aligned with the paragraph and use the space at the line end. */
+		& > h3 {
+			margin-inline-end: 0;
+			text-wrap: pretty;
+		}
+	}
+
 	/* Use the paper margin to mark a new chapter and keep the type aligned. */
 	& > h2 {
 		position: relative;

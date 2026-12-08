@@ -137,3 +137,15 @@
 	text-align: start;
 	text-wrap: pretty;
 }
+
+@media screen and (width < 40rem) {
+	/* Let wide diagrams use the paper margins before horizontal scrolling begins. */
+	.receipt-reading-column .receipt-reading-copy > .prose-diagram > .prose-diagram-viewport {
+		margin-inline: calc(-1 * var(--receipt-content-inset));
+		outline-offset: -2px;
+	}
+
+	.prose-diagram :is(figcaption, .prose-diagram-hint) {
+		text-align: center;
+	}
+}

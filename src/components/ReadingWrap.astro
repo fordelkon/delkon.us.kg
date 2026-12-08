@@ -54,6 +54,7 @@
 
 		if (!paragraphs.length) return;
 
+		const wideScreen = matchMedia("(width >= 40rem)");
 		let cache = new WeakMap<Element, Measurement>();
 
 		const observer = new ResizeObserver((entries) => {
@@ -65,7 +66,13 @@
 		});
 
 		function observeParagraphs() {
-			for (const paragraph of paragraphs) observer.observe(paragraph);
+			for (const paragraph of paragraphs) {
+				if (wideScreen.matches || paragraph.hasAttribute("data-reading-lede")) {
+					observer.observe(paragraph);
+				} else {
+					paragraph.removeAttribute("data-balance-lines");
+				}
+			}
 		}
 
 		function observeAgain() {
@@ -80,12 +87,14 @@
 		}
 
 		observeParagraphs();
+		wideScreen.addEventListener("change", observeAgain);
 		const theme = new MutationObserver(observeAgain);
 		theme.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
 		document.fonts.addEventListener("loadingdone", refreshFonts);
 		document.addEventListener("astro:before-swap", () => {
 			observer.disconnect();
 			theme.disconnect();
+			wideScreen.removeEventListener("change", observeAgain);
 			document.fonts.removeEventListener("loadingdone", refreshFonts);
 			clearCache();
 		}, { once: true });
