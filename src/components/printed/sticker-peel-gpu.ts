@@ -1,12 +1,9 @@
 import { effect, frame, init, sampler, surface, type Texture, texture } from "vgpu";
-import depthShader from "./sticker-depth.wgsl";
 import curlShader from "./sticker-peel.wgsl";
 import { type Fold, gripTravel, type Vector } from "./sticker-peel-geometry";
 
 export interface StickerRenderer {
 	loadCurl(srcset: string): Promise<Texture>;
-	loadHover(srcset: string, depthUrl: string): Promise<[Texture, Texture]>;
-	hover(artwork: Texture, relief: Texture, size: Vector, pointer: Vector): void;
 	paint(artwork: Texture, size: Vector, fold: Fold, remounted: boolean): void;
 	dispose(): void;
 }
@@ -17,9 +14,6 @@ const maxPixelRatio = 1.5;
 
 // Size cached textures for the tallest desk sticker across responsive layouts.
 const maxStickerHeight = 168;
-
-// The authored depth masks have smooth transitions, even at their sharpest edges.
-const depthHeight = 96;
 
 // For each edge perpendicular to this axis, its deepest corner moves furthest.
 // Travel is convex in depth, so the sheet between those corners cannot overshoot both.
@@ -56,10 +50,8 @@ export async function createStickerRenderer(
 
 		const imageSampler = sampler(gpu, { minFilter: "linear", magFilter: "linear" });
 		const paintCurl = effect(gpu, curlShader, { set: { imageSampler } });
-		const paintDepth = effect(gpu, depthShader, { set: { imageSampler } });
 
 		let curlReady: ReturnType<typeof paintCurl.compile> | undefined;
-		let depthReady: ReturnType<typeof paintDepth.compile> | undefined;
 
 		gpu.onError(onFailure);
 		void gpu.lost.then(() => {
@@ -108,10 +100,8 @@ export async function createStickerRenderer(
 			}
 		}
 
-		function load(
-			srcset: string,
-			height = maxStickerHeight * (window.devicePixelRatio <= 1 ? 1 : maxPixelRatio),
-		): Promise<Texture> {
+		function load(srcset: string): Promise<Texture> {
+			const height = maxStickerHeight * (window.devicePixelRatio <= 1 ? 1 : maxPixelRatio);
 			const key = `${srcset}@${height}`;
 			const existing = uploads.get(key);
 
@@ -131,27 +121,6 @@ export async function createStickerRenderer(
 				const [artwork] = await Promise.all([load(srcset), curlReady]);
 
 				return artwork;
-			},
-			async loadHover(srcset, depthUrl) {
-				depthReady ??= paintDepth.compile(target);
-
-				const [artwork, relief] = await Promise.all([
-					load(srcset),
-					load(depthUrl, depthHeight),
-					depthReady,
-				]);
-
-				return [artwork, relief];
-			},
-			hover(artwork, relief, [width, height], [x, y]): void {
-				const ratio = Math.min(window.devicePixelRatio, maxPixelRatio);
-				const w = Math.round(width * ratio);
-				const h = Math.round(height * ratio);
-
-				if (canvas.width !== w || canvas.height !== h) target.resize([w, h]);
-				targetBounds = undefined;
-				paintDepth.set({ artwork, relief, travel: [x * 0.082, y * 0.046] });
-				frame(gpu, (current) => current.pass(target, paintDepth));
 			},
 			paint(artwork, [width, height], fold, remounted): void {
 				const [nx, ny] = fold.direction;

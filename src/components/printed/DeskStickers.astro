@@ -1,4 +1,5 @@
 ---
+import { stickerLayers } from "./desk-sticker-layers";
 import { stickerOutline } from "./desk-sticker-outline";
 
 // Alternate gutters so the shorter layout shows a pair on each side.
@@ -48,7 +49,7 @@ const stickers = [
 		tilt: 10,
 		height: 140,
 	},
-];
+] as const;
 ---
 
 <desk-stickers>
@@ -74,6 +75,23 @@ const stickers = [
 					style={`--sticker-full: url('/stickers/${fallback}'); --sticker-image-set: image-set(${imageSet}); --sticker-column: ${column}; --sticker-row: ${row}; --sticker-stagger: ${stagger}px; --sticker-offset: ${offset}px; --sticker-tilt: ${tilt}deg; --sticker-height: ${height}px`}
 					type="button"
 				>
+					<span aria-hidden="true" class="desk-sticker-layers" hidden>
+						<template>
+							{stickerLayers[id].map(({ src, origin, rotate, scaleY, suspended }) => (
+								<img
+									alt=""
+									class={origin && "desk-sticker-part"}
+									data-suspended={suspended}
+									src={`/stickers/${id}/${src}.webp`}
+									style={origin && {
+										"transform-origin": `${origin[0]}% ${origin[1]}%`,
+										"--part-angle": `${rotate ?? 0}deg`,
+										"--part-scale": String(scaleY ?? 0),
+									}}
+								/>
+							))}
+						</template>
+					</span>
 					<span aria-hidden="true" class="desk-sticker-lift" />
 				</button>
 			);
@@ -196,20 +214,31 @@ const stickers = [
 		}
 
 		.desk-sticker::before,
-		.desk-sticker > :global(canvas) {
-			transform: var(--sticker-view, none);
+		.desk-sticker-layers {
 			filter: var(--sticker-ink,) drop-shadow(var(--sticker-shadow, 0 2px 2px rgb(0 0 0 / 27%)));
 			transition: filter 200ms ease-out;
 		}
 
-		.desk-sticker:has(> :global(canvas))::before {
+		.desk-sticker:has(> .desk-sticker-layers:not([hidden]))::before {
 			opacity: 0;
 		}
 
-		.desk-sticker > :global(canvas) {
+		.desk-sticker-layers,
+		.desk-sticker-layers img {
+			position: absolute;
 			inset: 0;
 			width: 100%;
 			height: 100%;
+			pointer-events: none;
+		}
+
+		.desk-sticker-part {
+			transform: rotate(calc(var(--part-angle) * var(--look-x, 0)))
+				scaleY(calc(1 + var(--part-scale) * var(--look-y, 0)));
+		}
+
+		.desk-sticker-part[data-suspended] {
+			transform: rotate(calc(var(--part-angle) * var(--swing-x, 0)));
 		}
 
 		@supports (background-image: image-set(url("") 1x)) {

@@ -210,7 +210,6 @@ export function bindDeskPeel(root: HTMLElement): () => void {
 		renderer?.dispose();
 		renderer = undefined;
 		canvas.remove();
-		clearHoverTextures();
 
 		if (flight && active?.kind === "peel" && !active.button.hasAttribute("data-restoring")) {
 			drawFallback(active, active.fold);
@@ -509,13 +508,7 @@ export function bindDeskPeel(root: HTMLElement): () => void {
 
 	const options = { signal: listeners.signal };
 
-	const clearHoverTextures = bindStickerParallax(
-		root,
-		listeners.signal,
-		canvas,
-		getRenderer,
-		() => !active,
-	);
+	bindStickerParallax(root, listeners.signal, () => !active);
 
 	reducedMotion.addEventListener("change", syncMotion, options);
 	window.addEventListener(

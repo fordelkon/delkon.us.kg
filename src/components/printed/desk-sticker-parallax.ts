@@ -1,18 +1,23 @@
-import type { Texture } from "vgpu";
-import type { StickerRenderer } from "./sticker-peel-gpu";
+async function decodeLayers(stack: HTMLElement): Promise<void> {
+	const template = stack.querySelector("template");
+
+	if (!template) return;
+
+	const layers = document.importNode(template.content, true);
+	await Promise.all(Array.from(layers.querySelectorAll("img"), (image) => image.decode()));
+	template.replaceWith(layers);
+}
 
 export function bindStickerParallax(
 	root: HTMLElement,
 	signal: AbortSignal,
-	canvas: HTMLCanvasElement,
-	getRenderer: () => Promise<StickerRenderer | undefined>,
 	canHover: () => boolean,
-): () => void {
+): void {
 	const enabled = matchMedia(
 		"(hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference)",
 	);
 
-	let button: HTMLButtonElement | undefined;
+	let activeStack: HTMLElement | undefined;
 	let rotation = new DOMMatrixReadOnly();
 	let frame = 0;
 	let hoverTimer = 0;
@@ -20,106 +25,97 @@ export function bindStickerParallax(
 	let y = 0;
 	let targetX = 0;
 	let targetY = 0;
+	let swingX = 0;
+	let hasSuspendedParts = false;
 	let lastTime = 0;
 	let leaving = false;
-	let loaded: { renderer: StickerRenderer; artwork: Texture; relief: Texture } | undefined;
 
 	function reset(): void {
 		window.clearTimeout(hoverTimer);
 		cancelAnimationFrame(frame);
 		frame = 0;
-		x = y = targetX = targetY = lastTime = 0;
+		x = y = targetX = targetY = swingX = lastTime = 0;
+		hasSuspendedParts = false;
 
-		button?.style.removeProperty("--sticker-view");
+		if (!activeStack) return;
 
-		if (button && canvas.parentElement === button) canvas.remove();
-		loaded = undefined;
-		button = undefined;
-	}
-
-	async function load(sticker: HTMLButtonElement): Promise<void> {
-		const srcset = sticker.dataset.stickerSrcset;
-		const renderer = await getRenderer();
-
-		if (!renderer || !srcset || button !== sticker) return;
-
-		try {
-			const [artwork, relief] = await renderer.loadHover(
-				srcset,
-				`/stickers/${sticker.dataset.stickerId}-depth.svg`,
-			);
-
-			if (button !== sticker || leaving || signal.aborted || !canHover()) return;
-			loaded = { renderer, artwork, relief };
-			schedule();
-		} catch {
-			// Leave the printed face visible if either texture cannot be decoded.
-		}
+		activeStack.hidden = true;
+		activeStack.style.removeProperty("--look-x");
+		activeStack.style.removeProperty("--look-y");
+		activeStack.style.removeProperty("--swing-x");
+		activeStack = undefined;
 	}
 
 	function paint(time: number): void {
 		frame = 0;
 
-		if (!button || !canHover()) return;
+		if (!activeStack || activeStack.hidden || !canHover()) return;
 
-		const blend = 1 - Math.exp(-(lastTime ? time - lastTime : 16) / 45);
+		const elapsed = lastTime ? time - lastTime : 16;
+		const blend = 1 - Math.exp(-elapsed / 85);
 		lastTime = time;
 		x += (targetX - x) * blend;
 		y += (targetY - y) * blend;
-		// Tilt only the print. Keep the hit target and peel coordinates on the desk.
-		button.style.setProperty(
-			"--sticker-view",
-			`perspective(240px) rotateX(${-y * 7}deg) rotateY(${x * 9}deg)`,
-		);
 
-		if (loaded) {
-			try {
-				loaded.renderer.hover(
-					loaded.artwork,
-					loaded.relief,
-					[button.offsetWidth, button.offsetHeight],
-					[x, y],
-				);
+		activeStack.style.setProperty("--look-x", String(x));
+		activeStack.style.setProperty("--look-y", String(y));
 
-				if (canvas.parentElement !== button) {
-					canvas.removeAttribute("style");
-					button.append(canvas);
-				}
-			} catch {
-				canvas.remove();
-				loaded = undefined;
-			}
+		let remaining = Math.max(Math.abs(targetX - x), Math.abs(targetY - y));
+
+		if (hasSuspendedParts) {
+			swingX += (targetX - swingX) * (1 - Math.exp(-elapsed / 150));
+			activeStack.style.setProperty("--swing-x", String(swingX));
+			remaining = Math.max(remaining, Math.abs(targetX - swingX));
 		}
 
-		if (Math.max(Math.abs(targetX - x), Math.abs(targetY - y)) > 0.002) schedule();
+		if (remaining > 0.002) schedule();
 		else if (leaving) reset();
 		else lastTime = 0;
 	}
 
 	function schedule(): void {
-		if (!frame) frame = requestAnimationFrame(paint);
+		if (!frame && activeStack && !activeStack.hidden) frame = requestAnimationFrame(paint);
 	}
 
 	const options = { signal };
 
 	for (const sticker of root.querySelectorAll<HTMLButtonElement>("button")) {
+		const stack = sticker.querySelector<HTMLElement>(".desk-sticker-layers");
+
+		if (!stack) continue;
+
+		let decoded: Promise<void> | undefined;
+
+		const reveal = async (): Promise<void> => {
+			const visit = hoverTimer;
+
+			try {
+				decoded ??= decodeLayers(stack);
+				await decoded;
+
+				if (visit !== hoverTimer || activeStack !== stack || !enabled.matches || !canHover())
+					return;
+				hasSuspendedParts = stack.querySelector("[data-suspended]") !== null;
+				stack.hidden = false;
+				schedule();
+			} catch {
+				// A later visit can retry while the complete printed face stays visible.
+				decoded = undefined;
+			}
+		};
+
 		sticker.addEventListener(
 			"pointermove",
 			(event) => {
 				if (!enabled.matches || event.pointerType === "touch" || event.buttons || !canHover())
 					return;
 
-				const entered = button !== sticker || leaving;
-
-				if (button !== sticker) {
+				if (activeStack !== stack) {
 					reset();
-					button = sticker;
+					activeStack = stack;
 					rotation = new DOMMatrixReadOnly(getComputedStyle(sticker).transform);
-				}
-
-				if (entered && !loaded && navigator.gpu) {
-					// A pointer crossing the desk shouldn't start the GPU and decode two textures.
-					hoverTimer = window.setTimeout(() => void load(sticker), 180);
+					// Decode extra artwork only when the pointer dwells on the sticker.
+					hoverTimer = window.setTimeout(reveal, 180);
 				}
 
 				leaving = false;
@@ -143,9 +139,14 @@ export function bindStickerParallax(
 		sticker.addEventListener(
 			"pointerleave",
 			() => {
-				if (button !== sticker) return;
+				if (activeStack !== stack) return;
 
-				window.clearTimeout(hoverTimer);
+				if (stack.hidden) {
+					reset();
+
+					return;
+				}
+
 				targetX = targetY = 0;
 				leaving = true;
 				schedule();
@@ -156,10 +157,7 @@ export function bindStickerParallax(
 
 	root.addEventListener("pointerdown", reset, options);
 	root.addEventListener("keydown", reset, options);
+	root.addEventListener("click", reset, options);
 	enabled.addEventListener("change", reset, options);
 	signal.addEventListener("abort", reset, { once: true });
-
-	return () => {
-		loaded = undefined;
-	};
 }
