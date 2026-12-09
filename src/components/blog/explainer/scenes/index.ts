@@ -12,6 +12,7 @@ import { scene as cacheTierInterference } from "./cache-tier-interference.ts";
 import { scene as containerShortWall } from "./container-short-wall.ts";
 import { scene as courseSchedule } from "./course-schedule.ts";
 import { scene as cumulativeAckGap } from "./cumulative-ack-gap.ts";
+import { scene as decodeString } from "./decode-string.ts";
 import { scene as dualHeapMedian } from "./dual-heap-median.ts";
 import { scene as duplicateIndexCycle } from "./duplicate-index-cycle.ts";
 import { scene as heapSlotCompaction } from "./heap-slot-compaction.ts";
@@ -33,6 +34,7 @@ import { scene as threeWayPartition } from "./three-way-partition.ts";
 import { scene as trappingWaterPointers } from "./trapping-water-pointers.ts";
 import { scene as traversalRootSpan } from "./traversal-root-span.ts";
 import { DIAGRAM_HEIGHT, DIAGRAM_WIDTH, NODE_HEIGHT, type Scene } from "./types.ts";
+import { scene as validParentheses } from "./valid-parentheses.ts";
 import { scene as windowDominance } from "./window-dominance.ts";
 import { scene as workerPool } from "./worker-pool.ts";
 
@@ -51,6 +53,7 @@ const scenes = {
 	"container-short-wall": containerShortWall,
 	"course-schedule": courseSchedule,
 	"cumulative-ack-gap": cumulativeAckGap,
+	"decode-string": decodeString,
 	"dual-heap-median": dualHeapMedian,
 	"duplicate-index-cycle": duplicateIndexCycle,
 	"heap-slot-compaction": heapSlotCompaction,
@@ -71,6 +74,7 @@ const scenes = {
 	"three-way-partition": threeWayPartition,
 	"trapping-water-pointers": trappingWaterPointers,
 	"traversal-root-span": traversalRootSpan,
+	"valid-parentheses": validParentheses,
 	"window-dominance": windowDominance,
 	"worker-pool": workerPool,
 };

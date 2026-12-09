@@ -56,7 +56,7 @@ class Solution:
         return "".join(curr)
 ```
 
-## C++：双栈分离上下文与预留容量拼接
+## C++：用栈保存前缀与倍率，预留容量拼接
 
 C++ 的 `std::string` 是可变连续缓冲区[^cpp-string]，可以在遇到 `']'` 时预先 `prev.reserve(prev.size() + curr.size() * repeat)`，避免循环追加重复片段时触发多次扩容，随后用 `std::move` 接管 `prev` 回到 `curr`：
 
