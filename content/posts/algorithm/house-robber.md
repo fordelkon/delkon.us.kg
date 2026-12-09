@@ -5,7 +5,7 @@ description: "LeetCode 198 打家劫舍：按选或不选当前房屋推导最�
 tags: ["algorithm", "dynamic-programming", "python", "cpp"]
 ---
 
-[LeetCode 198. 打家劫舍](https://leetcode.cn/problems/house-robber/)给定一个非负整数数组 `nums`（$1 \le \text{nums.length} \le 100$，$0 \le \text{nums}[i] \le 400$），其中每个元素表示每间房屋中存放的现金金额。相邻房屋装有联动防盗系统，若在同一晚上闯入两间相邻房屋，系统将触发警报。问题契约要求在不惊动警察的前提下，计算今晚能够盗窃到的最高总金额；例如 `[2, 7, 9, 3, 1]` 中，最优方案是选择第 0、2、4 间房屋，获得最大收益 $2 + 9 + 1 = 12$。
+[LeetCode 198. 打家劫舍](https://leetcode.cn/problems/house-robber/description/?envType=study-plan-v2&envId=top-100-liked)给定一个非负整数数组 `nums`（$1 \le \text{nums.length} \le 100$，$0 \le \text{nums}[i] \le 400$），其中每个元素表示每间房屋中存放的现金金额。相邻房屋装有联动防盗系统，若在同一晚上闯入两间相邻房屋，系统将触发警报。问题契约要求在不惊动警察的前提下，计算今晚能够盗窃到的最高总金额；例如 `[2, 7, 9, 3, 1]` 中，最优方案是选择第 0、2、4 间房屋，获得最大收益 $2 + 9 + 1 = 12$。
 
 与[《爬楼梯：状态转移矩阵与一维滚动变量》](/posts/algorithm/climbing-stairs/)对历史方案无权计数不同，本题按非负收益作“选或不选”的互斥决策，需要维护前驱状态的最大权值。
 

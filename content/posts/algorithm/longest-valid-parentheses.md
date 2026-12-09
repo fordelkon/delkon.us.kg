@@ -5,7 +5,7 @@ description: "LeetCode 32 的最长有效括号：用结尾状态连接已匹配
 tags: ["algorithm", "dynamic-programming", "python", "cpp"]
 ---
 
-[LeetCode 32. 最长有效括号](https://leetcode.cn/problems/longest-valid-parentheses/)（Hot 100）给定只含 `'('` 和 `')'` 的字符串 `s`，要求返回最长有效括号子串的长度。子串必须连续。例如 `"(()"` 的答案是 2，`")()())"` 的答案是 4；空串或全为同一种括号时返回 0。设字符串长度为 $n$。
+[LeetCode 32. 最长有效括号](https://leetcode.cn/problems/longest-valid-parentheses/description/?envType=study-plan-v2&envId=top-100-liked)（Hot 100）给定只含 `'('` 和 `')'` 的字符串 `s`，要求返回最长有效括号子串的长度。子串必须连续。例如 `"(()"` 的答案是 2，`")()())"` 的答案是 4；空串或全为同一种括号时返回 0。设字符串长度为 $n$。
 
 有效括号串需要同时满足两个条件：任意前缀的左括号数不少于右括号数，整段的左右括号总数相等。只有总数相等还不够，例如 `")("` 就不是有效括号串。
 

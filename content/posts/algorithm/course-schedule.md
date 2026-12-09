@@ -5,7 +5,7 @@ description: "LeetCode 207 课程表：将先修依赖建模为有向图判环�
 tags: ["algorithm", "graph", "python", "cpp"]
 ---
 
-[LeetCode 207. 课程表](https://leetcode.cn/problems/course-schedule/)（Hot 100）给定课程总数 `numCourses`（编号为 `0` 到 `numCourses - 1`）以及先修依赖列表 `prerequisites`，其中每项 `[a, b]` 表示修读课程 `a` 之前必须先完成课程 `b`。要求判断是否可能完成所有课程的学习。题目保证 $1 \le \text{numCourses} \le 2000$，$0 \le \lvert\text{prerequisites}\rvert \le 5000$，且 `prerequisites` 中的依赖对互不重复。
+[LeetCode 207. 课程表](https://leetcode.cn/problems/course-schedule/description/?envType=study-plan-v2&envId=top-100-liked)（Hot 100）给定课程总数 `numCourses`（编号为 `0` 到 `numCourses - 1`）以及先修依赖列表 `prerequisites`，其中每项 `[a, b]` 表示修读课程 `a` 之前必须先完成课程 `b`。要求判断是否可能完成所有课程的学习。题目保证 $1 \le \text{numCourses} \le 2000$，$0 \le \lvert\text{prerequisites}\rvert \le 5000$，且 `prerequisites` 中的依赖对互不重复。
 
 把每门课程看作顶点，把先修关系 `[a, b]` 连成一条有向边 $b \to a$（读作“`b` 指向依赖它的 `a`”）。所有课程能够修完，当且仅当这张有向图存在**拓扑排序**（topological sort）——而一个有限有向图存在拓扑排序，当且仅当它是**有向无环图**（directed acyclic graph, DAG），不包含任何有向环[^clrs-topo]。这也正是[《从调用栈理解递归》](/posts/understanding-recursion/#记忆化复用重复子问题的结果)中强调“状态依赖必须无环”在图论上的直接表述。
 

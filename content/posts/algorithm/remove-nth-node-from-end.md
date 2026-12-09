@@ -5,7 +5,7 @@ description: "LeetCode 19：用哨兵统一头节点删除，让双指针保持 
 tags: ["algorithm", "linked-list", "python", "cpp"]
 ---
 
-[LeetCode 19. 删除链表的倒数第 N 个结点](https://leetcode.cn/problems/remove-nth-node-from-end-of-list/)要求删除倒数第 $n$ 个节点并返回头节点。例如 `1 -> 2 -> 3 -> 4 -> 5`，当 `n = 2` 时得到 `1 -> 2 -> 3 -> 5`。题目保证链表非空，且 $1 \le n \le L$，其中 $L$ 是链表长度；下面的实现依赖这一输入约束。
+[LeetCode 19. 删除链表的倒数第 N 个结点](https://leetcode.cn/problems/remove-nth-node-from-end-of-list/description/?envType=study-plan-v2&envId=top-100-liked)要求删除倒数第 $n$ 个节点并返回头节点。例如 `1 -> 2 -> 3 -> 4 -> 5`，当 `n = 2` 时得到 `1 -> 2 -> 3 -> 5`。题目保证链表非空，且 $1 \le n \le L$，其中 $L$ 是链表长度；下面的实现依赖这一输入约束。
 
 ## 为什么要停在前驱
 

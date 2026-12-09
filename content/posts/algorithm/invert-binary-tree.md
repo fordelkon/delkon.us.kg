@@ -5,7 +5,7 @@ description: "LeetCode 226：对比自顶向下先序交换与自底向上后序
 tags: ["algorithm", "binary-tree", "python", "cpp"]
 ---
 
-[LeetCode 226. 翻转二叉树](https://leetcode.cn/problems/invert-binary-tree/)（Hot 100）要求将一棵二叉树变换为其自身的镜像，并返回根节点。从指针拓扑来看，每个节点只持有 `left` 和 `right` 两个局部引用。一种直接构造是：**树中每一个节点的左右孩子指针都完成一次互换**。每条根到节点路径上的左、右选择都会反向，故节点落在原位置的镜像处。这是基于树的递归结构进行局部变换的实例[^sicp-tree]；原节点被复用，返回的仍是原根节点引用，不创建新树。
+[LeetCode 226. 翻转二叉树](https://leetcode.cn/problems/invert-binary-tree/description/?envType=study-plan-v2&envId=top-100-liked)（Hot 100）要求将一棵二叉树变换为其自身的镜像，并返回根节点。从指针拓扑来看，每个节点只持有 `left` 和 `right` 两个局部引用。一种直接构造是：**树中每一个节点的左右孩子指针都完成一次互换**。每条根到节点路径上的左、右选择都会反向，故节点落在原位置的镜像处。这是基于树的递归结构进行局部变换的实例[^sicp-tree]；原节点被复用，返回的仍是原根节点引用，不创建新树。
 
 将全局变换拆解为每个节点上的局部指针交换后，紧接着的问题是交换动作应当放在递归的哪个位置。正如[《从调用栈理解递归》](/posts/understanding-recursion/#前序中序与后序是操作位置的区别)所分析的，前序、中序与后序的本质区别在于操作相对于两次递归调用的时机：
 

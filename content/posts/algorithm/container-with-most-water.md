@@ -5,7 +5,7 @@ description: "LeetCode 11 的盛最多水的容器：证明保留短板的剩余
 tags: ["algorithm", "two-pointer", "python", "cpp"]
 ---
 
-[LeetCode 11. 盛最多水的容器](https://leetcode.cn/problems/container-with-most-water/)给定非负整数数组 `height`，要求选出两条垂线与横轴构成容量最大的容器；例如 `[1, 8, 6, 2, 5, 4, 8, 3, 7]` 中选取下标 1 和 8（高度分别为 8 和 7），最大水量为 $\min(8, 7) \times (8 - 1) = 49$。[《移动零：读写双指针与稳定前缀》](/posts/algorithm/move-zeroes/)用同向双指针在单趟扫描中划分前缀，而本题要在 $\binom{n}{2}$ 个下标对中找最大值；同时，两条垂线的水平距离直接参与面积计算，因此不能像[《三数之和：排序去重与频次压缩》](/posts/algorithm/three-sum/)那样先排序——排序会改写原始下标。
+[LeetCode 11. 盛最多水的容器](https://leetcode.cn/problems/container-with-most-water/description/?envType=study-plan-v2&envId=top-100-liked)给定非负整数数组 `height`，要求选出两条垂线与横轴构成容量最大的容器；例如 `[1, 8, 6, 2, 5, 4, 8, 3, 7]` 中选取下标 1 和 8（高度分别为 8 和 7），最大水量为 $\min(8, 7) \times (8 - 1) = 49$。[《移动零：读写双指针与稳定前缀》](/posts/algorithm/move-zeroes/)用同向双指针在单趟扫描中划分前缀，而本题要在 $\binom{n}{2}$ 个下标对中找最大值；同时，两条垂线的水平距离直接参与面积计算，因此不能像[《三数之和：排序去重与频次压缩》](/posts/algorithm/three-sum/)那样先排序——排序会改写原始下标。
 
 ## Python：记录当前面积，再排除短板
 

@@ -5,7 +5,7 @@ description: "LeetCode 437：将一维连续子数组前缀和移植到树形路
 tags: ["algorithm", "binary-tree", "python", "cpp"]
 ---
 
-[LeetCode 437. 路径总和 III](https://leetcode.cn/problems/path-sum-iii/)（Hot 100）要求计算二叉树中节点值之和等于目标值 `targetSum` 的路径数目。路径不需要从根节点开始，也不需要在叶子节点结束，但方向必须向下（只能从父节点指向子节点）。树中节点总数在 $[0, 1000]$ 范围内，节点值范围为 $[-10^9, 10^9]$。
+[LeetCode 437. 路径总和 III](https://leetcode.cn/problems/path-sum-iii/description/?envType=study-plan-v2&envId=top-100-liked)（Hot 100）要求计算二叉树中节点值之和等于目标值 `targetSum` 的路径数目。路径不需要从根节点开始，也不需要在叶子节点结束，但方向必须向下（只能从父节点指向子节点）。树中节点总数在 $[0, 1000]$ 范围内，节点值范围为 $[-10^9, 10^9]$。
 
 ## 从一维前缀和到树上回溯
 

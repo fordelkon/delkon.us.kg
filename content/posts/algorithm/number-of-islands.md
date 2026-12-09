@@ -5,7 +5,7 @@ description: "LeetCode 200 岛屿数量：将二维字符网格建模为隐式�
 tags: ["algorithm", "graph", "python", "cpp"]
 ---
 
-[LeetCode 200. 岛屿数量](https://leetcode.cn/problems/number-of-islands/)（Hot 100）给定一个由 `'1'`（陆地）和 `'0'`（水）组成的 $m \times n$ 二维网格 `grid`，要求计算网格中岛屿的数量。岛屿由水平或竖直方向（四邻域）相邻的陆地连接而成，网格四条边外均视为水。题目保证 $1 \le m, n \le 300$。
+[LeetCode 200. 岛屿数量](https://leetcode.cn/problems/number-of-islands/description/?envType=study-plan-v2&envId=top-100-liked)（Hot 100）给定一个由 `'1'`（陆地）和 `'0'`（水）组成的 $m \times n$ 二维网格 `grid`，要求计算网格中岛屿的数量。岛屿由水平或竖直方向（四邻域）相邻的陆地连接而成，网格四条边外均视为水。题目保证 $1 \le m, n \le 300$。
 
 把每个值为 `'1'` 的单元格视为一个顶点，把相邻陆地之间的四邻域关系视为无向边，整个网格就构成一张无需显式建邻接表的**隐式图**（implicit graph），岛屿数量恰好等于该无向图的**连通分量**（connected component）个数[^clrs-bfs]。
 

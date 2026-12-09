@@ -5,7 +5,7 @@ description: "LeetCode 51 N 皇后：按行递归并利用列与两条对角线�
 tags: ["algorithm", "backtracking", "python", "cpp"]
 ---
 
-[LeetCode 51. N 皇后](https://leetcode.cn/problems/n-queens/)（Hot 100，困难）要求将 `n` 个皇后放置在 $n \times n$ 的棋盘上，使得任意两个皇后都不能互相攻击（即不能处于同一行、同一列或同一条斜线上），返回所有不同的棋盘布局。每一种解法包含由 `'Q'` 和 `'.'` 构成的 $n$ 行字符串。题目保证 $1 \le n \le 9$。
+[LeetCode 51. N 皇后](https://leetcode.cn/problems/n-queens/description/?envType=study-plan-v2&envId=top-100-liked)（Hot 100，困难）要求将 `n` 个皇后放置在 $n \times n$ 的棋盘上，使得任意两个皇后都不能互相攻击（即不能处于同一行、同一列或同一条斜线上），返回所有不同的棋盘布局。每一种解法包含由 `'Q'` 和 `'.'` 构成的 $n$ 行字符串。题目保证 $1 \le n \le 9$。
 
 ## 从二维枚举到按行放置与常数冲突判定
 

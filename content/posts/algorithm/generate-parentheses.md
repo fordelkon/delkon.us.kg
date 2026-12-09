@@ -5,7 +5,7 @@ description: "LeetCode 22 括号生成：用左右括号计数维持前缀合法
 tags: ["algorithm", "backtracking", "python", "cpp"]
 ---
 
-[LeetCode 22. 括号生成](https://leetcode.cn/problems/generate-parentheses/)（Hot 100）给定代表生成括号对数的整数 `n`，要求生成所有可能并且**有效**的括号组合。例如 `n = 3` 时返回 `["((()))", "(()())", "(())()", "()(())", "()()()"]`。题目保证 $1 \le n \le 8$。
+[LeetCode 22. 括号生成](https://leetcode.cn/problems/generate-parentheses/description/?envType=study-plan-v2&envId=top-100-liked)（Hot 100）给定代表生成括号对数的整数 `n`，要求生成所有可能并且**有效**的括号组合。例如 `n = 3` 时返回 `["((()))", "(()())", "(())()", "()(())", "()()()"]`。题目保证 $1 \le n \le 8$。
 
 ## 把合法性校验前置为构造不变式
 

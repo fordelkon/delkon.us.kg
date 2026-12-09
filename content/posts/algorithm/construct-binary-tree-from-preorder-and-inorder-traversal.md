@@ -5,7 +5,7 @@ description: "LeetCode 105：利用前序首元素定位根节点、中序遍历
 tags: ["algorithm", "binary-tree", "python", "cpp"]
 ---
 
-[LeetCode 105. 从前序与中序遍历序列构造二叉树](https://leetcode.cn/problems/construct-binary-tree-from-preorder-and-inorder-traversal/)（Hot 100）给定两个整数数组 `preorder` 和 `inorder`，其中 `preorder` 是二叉树的**先序遍历**（preorder traversal），`inorder` 是同一棵树的**中序遍历**（inorder traversal），要求构造二叉树并返回其根节点。题目保证树中没有重复元素。
+[LeetCode 105. 从前序与中序遍历序列构造二叉树](https://leetcode.cn/problems/construct-binary-tree-from-preorder-and-inorder-traversal/description/?envType=study-plan-v2&envId=top-100-liked)（Hot 100）给定两个整数数组 `preorder` 和 `inorder`，其中 `preorder` 是二叉树的**先序遍历**（preorder traversal），`inorder` 是同一棵树的**中序遍历**（inorder traversal），要求构造二叉树并返回其根节点。题目保证树中没有重复元素。
 
 ## 双序列互补性质与区间划分
 

@@ -5,7 +5,7 @@ description: "LeetCode 1143 的最长公共子序列：从两个前缀的末尾�
 tags: ["algorithm", "dynamic-programming", "python", "cpp"]
 ---
 
-[LeetCode 1143. 最长公共子序列](https://leetcode.cn/problems/longest-common-subsequence/)（Hot 100）给定两个非空字符串 `text1` 和 `text2`，只含小写英文字母，要求返回**最长公共子序列**（Longest Common Subsequence, LCS）的长度。设两串长度分别为 $m$ 与 $n$。例如 `text1 = "abcde"`、`text2 = "ace"` 的最长公共子序列是 `"ace"`，长度为 3；`"abc"` 与 `"def"` 没有公共字符，返回 0。
+[LeetCode 1143. 最长公共子序列](https://leetcode.cn/problems/longest-common-subsequence/description/?envType=study-plan-v2&envId=top-100-liked)（Hot 100）给定两个非空字符串 `text1` 和 `text2`，只含小写英文字母，要求返回**最长公共子序列**（Longest Common Subsequence, LCS）的长度。设两串长度分别为 $m$ 与 $n$。例如 `text1 = "abcde"`、`text2 = "ace"` 的最长公共子序列是 `"ace"`，长度为 3；`"abc"` 与 `"def"` 没有公共字符，返回 0。
 
 子序列可以跳过字符，但不能改变相对顺序；[《最长回文子串：区间长度扩展与中心扩散比对》](/posts/algorithm/longest-palindromic-substring/)中的子串则必须连续。空序列始终是公共子序列，因此答案不会小于 0。
 

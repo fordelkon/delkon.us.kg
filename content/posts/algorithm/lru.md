@@ -5,7 +5,7 @@ description: "LeetCode Hot 100 的 LRU 缓存，用 OrderedDict 实现时关于�
 tags: ["algorithm", "hash-table", "python", "cpp"]
 ---
 
-[LeetCode 146. LRU 缓存](https://leetcode.cn/problems/lru-cache/)（Hot 100）要求实现固定容量的缓存：缓存满了以后，淘汰**最近最少使用**（LRU, Least Recently Used）的键，`get` 命中、`put` 更新和 `put` 新增都算一次使用，未命中的查询不改变顺序。题目要求两个操作的平均时间复杂度均为 $O(1)$，并保证容量为正整数。
+[LeetCode 146. LRU 缓存](https://leetcode.cn/problems/lru-cache/description/?envType=study-plan-v2&envId=top-100-liked)（Hot 100）要求实现固定容量的缓存：缓存满了以后，淘汰**最近最少使用**（LRU, Least Recently Used）的键，`get` 命中、`put` 更新和 `put` 新增都算一次使用，未命中的查询不改变顺序。题目要求两个操作的平均时间复杂度均为 $O(1)$，并保证容量为正整数。
 
 经典做法是「哈希表 + 双向链表」：哈希表像[《两数之和：先查补数，再记下标》](/posts/algorithm/two-sum/)那样按键做平均 $O(1)$ 定位，双向链表维护使用顺序；拿到节点后就能在 $O(1)$ 时间内原地改写前后指针，把节点摘下并接到表头，而不必像[《回文链表：把判定拆成三个指针原语》](/posts/algorithm/palindrome-linked-list/)中的单链表那样只能顺着 `next` 单向推进。这里先用 Python 的 `collections.OrderedDict` 表达同样的顺序约定：从头到尾，由最久未使用排到最近使用。
 

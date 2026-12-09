@@ -7,8 +7,8 @@ tags: ["algorithm", "binary-search", "python", "cpp"]
 
 把一个严格升序数组在某个未知下标处旋转（例如 `[0, 1, 2, 4, 5, 6, 7]` 变为 `[4, 5, 6, 7, 0, 1, 2]`），会衍生出 Hot 100 中两道紧密耦合的二分题：
 
-- [LeetCode 153. 寻找旋转排序数组中的最小值](https://leetcode.cn/problems/find-minimum-in-rotated-sorted-array/)：给定旋转后的无重复数组 `nums`，在 $O(\log n)$ 时间内找出最小元素；
-- [LeetCode 33. 搜索旋转排序数组](https://leetcode.cn/problems/search-in-rotated-sorted-array/)：在同样的旋转数组中查找目标值 `target`，存在则返回下标，否则返回 `-1`。
+- [LeetCode 153. 寻找旋转排序数组中的最小值](https://leetcode.cn/problems/find-minimum-in-rotated-sorted-array/description/?envType=study-plan-v2&envId=top-100-liked)：给定旋转后的无重复数组 `nums`，在 $O(\log n)$ 时间内找出最小元素；
+- [LeetCode 33. 搜索旋转排序数组](https://leetcode.cn/problems/search-in-rotated-sorted-array/description/?envType=study-plan-v2&envId=top-100-liked)：在同样的旋转数组中查找目标值 `target`，存在则返回下标，否则返回 `-1`。
 
 两题都保证数组元素互不相同，长度 $n \in [1, 5000]$。理解旋转数组的**双段单调几何结构**后，两题可以在同一框架下自然推导出来。
 

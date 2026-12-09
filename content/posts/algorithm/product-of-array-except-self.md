@@ -5,7 +5,7 @@ description: "LeetCode 238 除自身以外数组的乘积：禁止使用除法�
 tags: ["algorithm", "matrix", "python", "cpp"]
 ---
 
-[LeetCode 238. 除自身以外数组的乘积](https://leetcode.cn/problems/product-of-array-except-self/)（Hot 100）给定整数数组 `nums`，要求返回一个新数组 `answer`，其中 `answer[i]` 等于 `nums` 中除 `nums[i]` 之外其余各元素的乘积。题目**禁止使用除法**，要求在 $O(n)$ 时间内完成，并进一步在 $O(1)$ 额外空间（输出数组不计入）内实现。题目保证 $2 \le n \le 10^5$；[题面的输入与输出约束](https://leetcode.com/problems/product-of-array-except-self/)分别保证每个前后缀的乘积以及每个 `answer[i]` 都能用 32 位有符号整数表示。下文的 C++ 实现按评测环境的 32 位 `int` 分析[^cpp-overflow]。下列实现均只读输入数组，不修改 `nums`。
+[LeetCode 238. 除自身以外数组的乘积](https://leetcode.cn/problems/product-of-array-except-self/description/?envType=study-plan-v2&envId=top-100-liked)（Hot 100）给定整数数组 `nums`，要求返回一个新数组 `answer`，其中 `answer[i]` 等于 `nums` 中除 `nums[i]` 之外其余各元素的乘积。题目**禁止使用除法**，要求在 $O(n)$ 时间内完成，并进一步在 $O(1)$ 额外空间（输出数组不计入）内实现。题目保证 $2 \le n \le 10^5$；[题面的输入与输出约束](https://leetcode.cn/problems/product-of-array-except-self/description/?envType=study-plan-v2&envId=top-100-liked)分别保证每个前后缀的乘积以及每个 `answer[i]` 都能用 32 位有符号整数表示。下文的 C++ 实现按评测环境的 32 位 `int` 分析[^cpp-overflow]。下列实现均只读输入数组，不修改 `nums`。
 
 ## 为什么不能用总乘积除以当前元素
 

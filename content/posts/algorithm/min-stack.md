@@ -5,7 +5,7 @@ description: "LeetCode 155 最小栈：利用栈仅在顶部增删的特性维�
 tags: ["algorithm", "stack", "python", "cpp"]
 ---
 
-[LeetCode 155. 最小栈](https://leetcode.cn/problems/min-stack/)（Hot 100）要求设计一个支持 `push(val)`、`pop()`、`top()` 操作，并能在**常数时间 $O(1)$** 内检索到栈中最小元素 `getMin()` 的栈。题目保证 `val` 在 32 位有符号整数范围内（$[-2^{31}, 2^{31} - 1]$），且 `pop`、`top`、`getMin` 仅在非空栈上调用，总操作次数不超过 $3 \times 10^4$。
+[LeetCode 155. 最小栈](https://leetcode.cn/problems/min-stack/description/?envType=study-plan-v2&envId=top-100-liked)（Hot 100）要求设计一个支持 `push(val)`、`pop()`、`top()` 操作，并能在**常数时间 $O(1)$** 内检索到栈中最小元素 `getMin()` 的栈。题目保证 `val` 在 32 位有符号整数范围内（$[-2^{31}, 2^{31} - 1]$），且 `pop`、`top`、`getMin` 仅在非空栈上调用，总操作次数不超过 $3 \times 10^4$。
 
 ## 栈前缀不变式：为什么不需要堆？
 

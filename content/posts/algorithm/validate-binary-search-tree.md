@@ -5,7 +5,7 @@ description: "LeetCode 98：剖析仅比对直接子节点的局部判定陷阱�
 tags: ["algorithm", "binary-tree", "python", "cpp"]
 ---
 
-[LeetCode 98. 验证二叉搜索树](https://leetcode.cn/problems/validate-binary-search-tree/)（Hot 100）要求判断给定的二叉树是否是一个有效的**二叉搜索树**（binary search tree, BST）。本题采用不允许重复键的严格 BST 定义；教材中的一般 BST 定义可能允许相等键，不能直接混用其不等号[^clrs-bst]：
+[LeetCode 98. 验证二叉搜索树](https://leetcode.cn/problems/validate-binary-search-tree/description/?envType=study-plan-v2&envId=top-100-liked)（Hot 100）要求判断给定的二叉树是否是一个有效的**二叉搜索树**（binary search tree, BST）。本题采用不允许重复键的严格 BST 定义；教材中的一般 BST 定义可能允许相等键，不能直接混用其不等号[^clrs-bst]：
 
 1. 节点的左子树只包含严格小于当前节点的数。
 2. 节点的右子树只包含严格大于当前节点的数。

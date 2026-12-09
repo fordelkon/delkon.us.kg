@@ -5,7 +5,7 @@ description: "LeetCode 295 数据流的中位数：用大顶堆维护较小一�
 tags: ["algorithm", "heap", "python", "cpp"]
 ---
 
-[LeetCode 295. 数据流的中位数](https://leetcode.cn/problems/find-median-from-data-stream/)（Hot 100，困难）要求设计一个支持动态添加整数并随时查询当前所有元素中位数的数据结构 `MedianFinder`：
+[LeetCode 295. 数据流的中位数](https://leetcode.cn/problems/find-median-from-data-stream/description/?envType=study-plan-v2&envId=top-100-liked)（Hot 100，困难）要求设计一个支持动态添加整数并随时查询当前所有元素中位数的数据结构 `MedianFinder`：
 
 - `addNum(num)`：从数据流中添加一个整数到数据结构中；
 - `findMedian()`：返回目前所有元素的中位数。

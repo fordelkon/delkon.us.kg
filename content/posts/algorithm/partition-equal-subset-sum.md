@@ -5,7 +5,7 @@ description: "LeetCode 416 分割等和子集：把等和划分转成目标和�
 tags: ["algorithm", "dynamic-programming", "python", "cpp"]
 ---
 
-[LeetCode 416. 分割等和子集](https://leetcode.cn/problems/partition-equal-subset-sum/)给定非空正整数数组 `nums`，要求判断能否把所有元素分到两个和相等的子集中。例如 `[1, 5, 11, 5]` 可以分为 `[11]` 与 `[1, 5, 5]`，而 `[1, 2, 3, 5]` 不行。每个位置上的元素只能使用一次，数值相同的元素仍是不同的可选项。题目保证数组长度 $1\le n\le200$，每个元素至多为 100。
+[LeetCode 416. 分割等和子集](https://leetcode.cn/problems/partition-equal-subset-sum/description/?envType=study-plan-v2&envId=top-100-liked)给定非空正整数数组 `nums`，要求判断能否把所有元素分到两个和相等的子集中。例如 `[1, 5, 11, 5]` 可以分为 `[11]` 与 `[1, 5, 5]`，而 `[1, 2, 3, 5]` 不行。每个位置上的元素只能使用一次，数值相同的元素仍是不同的可选项。题目保证数组长度 $1\le n\le200$，每个元素至多为 100。
 
 [《两数之和：先查补数，再记下标》](/posts/algorithm/two-sum/)只选两个位置，本题则允许任意数量的元素。设总和为 $S$，若能均分，每个子集的和都必须是 $\text{target}=S/2$。因此问题转化为经典的**子集和问题**（subset sum problem）：能否挑出一个和为目标值的子集；剩余元素自动构成另一半[^clrs-knapsack]。
 

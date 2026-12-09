@@ -5,7 +5,7 @@ description: "LeetCode 70 爬楼梯：按最后一步推导线性递推，比较
 tags: ["algorithm", "dynamic-programming", "python", "cpp"]
 ---
 
-[LeetCode 70. 爬楼梯](https://leetcode.cn/problems/climbing-stairs/)要求计算登上具有 $n$ 阶台阶（$1 \le n \le 45$）的楼梯有多少种互不相同的走法；每次只允许向上跨越 1 阶或 2 阶。例如 $n = 3$ 时，有 $1+1+1$、$1+2$、$2+1$ 共 3 种方案。本题在组合数学上对应正整数的**有序拆分**（compositions），先跨 1 阶再跨 2 阶与先 2 后 1 属于不同方案。下面先按最后一步推导递推式，再比较记忆化、滚动变量和矩阵快速幂的计算方式。
+[LeetCode 70. 爬楼梯](https://leetcode.cn/problems/climbing-stairs/description/?envType=study-plan-v2&envId=top-100-liked)要求计算登上具有 $n$ 阶台阶（$1 \le n \le 45$）的楼梯有多少种互不相同的走法；每次只允许向上跨越 1 阶或 2 阶。例如 $n = 3$ 时，有 $1+1+1$、$1+2$、$2+1$ 共 3 种方案。本题在组合数学上对应正整数的**有序拆分**（compositions），先跨 1 阶再跨 2 阶与先 2 后 1 属于不同方案。下面先按最后一步推导递推式，再比较记忆化、滚动变量和矩阵快速幂的计算方式。
 
 ## 状态空间拓扑与无后效性
 

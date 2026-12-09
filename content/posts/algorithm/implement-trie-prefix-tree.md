@@ -5,7 +5,7 @@ description: "LeetCode 208 实现 Trie（前缀树）：将字符串集合组织
 tags: ["algorithm", "graph", "python", "cpp"]
 ---
 
-[LeetCode 208. 实现 Trie（前缀树）](https://leetcode.cn/problems/implement-trie-prefix-tree/)（Hot 100）要求设计并实现一棵**前缀树**（Trie），支持以下三个操作：
+[LeetCode 208. 实现 Trie（前缀树）](https://leetcode.cn/problems/implement-trie-prefix-tree/description/?envType=study-plan-v2&envId=top-100-liked)（Hot 100）要求设计并实现一棵**前缀树**（Trie），支持以下三个操作：
 
 - `insert(word)`：向前缀树中插入字符串 `word`；
 - `search(word)`：如果字符串 `word` 在前缀树中，返回 `true`，否则返回 `false`；

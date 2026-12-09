@@ -5,13 +5,13 @@ description: "LeetCode 23 与合并两个有序链表：用 Python 小顶堆维�
 tags: ["algorithm", "linked-list", "python", "cpp"]
 ---
 
-[LeetCode 23. 合并 K 个升序链表](https://leetcode.cn/problems/merge-k-sorted-lists/)（Hot 100）要求将多条升序链表合并为一条升序链表。设链表条数为 $k$，所有节点的总数为 $n$。每条链表已经有序，因此只需比较各条链表尚未处理的头节点，或者先两两合并，再继续合并结果。
+[LeetCode 23. 合并 K 个升序链表](https://leetcode.cn/problems/merge-k-sorted-lists/description/?envType=study-plan-v2&envId=top-100-liked)（Hot 100）要求将多条升序链表合并为一条升序链表。设链表条数为 $k$，所有节点的总数为 $n$。每条链表已经有序，因此只需比较各条链表尚未处理的头节点，或者先两两合并，再继续合并结果。
 
 合并时可以直接重连已有节点，无需复制节点值。这里的输入是节点互不共享、有限无环的升序链表，运行期间允许独占改写链接；若两条链表共享尾部，同一个节点就可能被重复接入结果。除哨兵外，两版都不新建链表节点；C++ 不释放节点或接管其所有权，调用方应按合并结果管理原有节点，不能再逐条释放原链表。
 
 ## 基础：合并两个有序链表
 
-[LeetCode 21. 合并两个有序链表](https://leetcode.cn/problems/merge-two-sorted-lists/) 是多路归并的基础。用哨兵节点记录结果入口（参见[《两数相加：统一多指针循环与进位状态》](/posts/algorithm/add-two-numbers/)），每次将较小的头节点接到末尾，再推进对应的指针。一条链表耗尽后，直接接上另一条链表的剩余部分。
+[LeetCode 21. 合并两个有序链表](https://leetcode.cn/problems/merge-two-sorted-lists/description/?envType=study-plan-v2&envId=top-100-liked) 是多路归并的基础。用哨兵节点记录结果入口（参见[《两数相加：统一多指针循环与进位状态》](/posts/algorithm/add-two-numbers/)），每次将较小的头节点接到末尾，再推进对应的指针。一条链表耗尽后，直接接上另一条链表的剩余部分。
 
 最后的挂接只需修改一次指针，耗时 $O(1)$；整个合并过程仍然需要 $O(a + b)$ 时间，其中 $a$、$b$ 是两条链表的长度。后面的 C++ 实现包含完整的双路合并函数。
 

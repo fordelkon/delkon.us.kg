@@ -5,7 +5,7 @@ description: "LeetCode 1 的两数之和，用 Python 哈希表返回原下标�
 tags: ["algorithm", "hash-table", "python", "cpp"]
 ---
 
-[LeetCode 1. 两数之和](https://leetcode.cn/problems/two-sum/)给出整数数组和目标和，要求返回一组满足条件的**两个不同下标**；题目保证恰好有一个答案。例如 `[2, 7, 11, 15]`、目标 `9` 返回 `[0, 1]`。这里不需要找出所有数值组合，不能因为两个数相等就把两个位置当成同一个元素。
+[LeetCode 1. 两数之和](https://leetcode.cn/problems/two-sum/description/?envType=study-plan-v2&envId=top-100-liked)给出整数数组和目标和，要求返回一组满足条件的**两个不同下标**；题目保证恰好有一个答案。例如 `[2, 7, 11, 15]`、目标 `9` 返回 `[0, 1]`。这里不需要找出所有数值组合，不能因为两个数相等就把两个位置当成同一个元素。
 
 ## Python：哈希表只记录已经走过的位置
 

@@ -5,7 +5,7 @@ description: "LeetCode 994 腐烂的橘子：将多个初始腐烂源合并入�
 tags: ["algorithm", "graph", "python", "cpp"]
 ---
 
-[LeetCode 994. 腐烂的橘子](https://leetcode.cn/problems/rotting-oranges/)（Hot 100）给定一个 $m \times n$ 网格 `grid`，每个单元格的值为 `0`（空格）、`1`（新鲜橘子）或 `2`（腐烂橘子）。每经过 1 分钟，任何与腐烂橘子四邻域相邻的新鲜橘子都会腐烂。要求返回直到网格中没有新鲜橘子为止所经过的**最小分钟数**；如果不可能让全部新鲜橘子腐烂，返回 `-1`。题目保证 $1 \le m, n \le 10$。
+[LeetCode 994. 腐烂的橘子](https://leetcode.cn/problems/rotting-oranges/description/?envType=study-plan-v2&envId=top-100-liked)（Hot 100）给定一个 $m \times n$ 网格 `grid`，每个单元格的值为 `0`（空格）、`1`（新鲜橘子）或 `2`（腐烂橘子）。每经过 1 分钟，任何与腐烂橘子四邻域相邻的新鲜橘子都会腐烂。要求返回直到网格中没有新鲜橘子为止所经过的**最小分钟数**；如果不可能让全部新鲜橘子腐烂，返回 `-1`。题目保证 $1 \le m, n \le 10$。
 
 ## 从单源遍历到多源同步扩散
 

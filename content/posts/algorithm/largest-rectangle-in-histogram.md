@@ -5,7 +5,7 @@ description: "LeetCode 84 柱状图中最大的矩形：用单调不减栈在弹
 tags: ["algorithm", "stack", "python", "cpp"]
 ---
 
-[LeetCode 84. 柱状图中最大的矩形](https://leetcode.cn/problems/largest-rectangle-in-histogram/)（Hot 100，困难）给定非负整数数组 `heights` 表示柱状图中各根柱子的高度，每根柱子宽度为 1 且紧密排列，要求找出柱状图中能勾勒出的最大矩形面积。例如 `[2, 1, 5, 6, 2, 3]` 的最大矩形由下标 2 和 3（高度 5、6）组成，面积为 $5 \times 2 = 10$。题目保证 $1 \le n \le 10^5$，$0 \le \text{heights}[i] \le 10^4$。
+[LeetCode 84. 柱状图中最大的矩形](https://leetcode.cn/problems/largest-rectangle-in-histogram/description/?envType=study-plan-v2&envId=top-100-liked)（Hot 100，困难）给定非负整数数组 `heights` 表示柱状图中各根柱子的高度，每根柱子宽度为 1 且紧密排列，要求找出柱状图中能勾勒出的最大矩形面积。例如 `[2, 1, 5, 6, 2, 3]` 的最大矩形由下标 2 和 3（高度 5、6）组成，面积为 $5 \times 2 = 10$。题目保证 $1 \le n \le 10^5$，$0 \le \text{heights}[i] \le 10^4$。
 
 ## 固定高度求最大宽度：两侧首个更矮边界
 

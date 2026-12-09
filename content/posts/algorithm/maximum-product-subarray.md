@@ -5,7 +5,7 @@ description: "LeetCode 152 乘积最大子数组：负数会交换乘积的大�
 tags: ["algorithm", "dynamic-programming", "python", "cpp"]
 ---
 
-[LeetCode 152. 乘积最大子数组](https://leetcode.cn/problems/maximum-product-subarray/)要求在非空整数数组 `nums`（$1 \le \text{nums.length} \le 2 \times 10^4$，$-10 \le \text{nums}[i] \le 10$）中找出乘积最大的**连续非空子数组**，并返回该乘积。例如对于 `[2, 3, -2, 4]`，最大乘积子数组为 `[2, 3]`（乘积为 6）；对于 `[-2, 0, -1]`，最大乘积为 0。题目保证任意子数组的乘积均可容纳于 32 位有符号整数范围内。
+[LeetCode 152. 乘积最大子数组](https://leetcode.cn/problems/maximum-product-subarray/description/?envType=study-plan-v2&envId=top-100-liked)要求在非空整数数组 `nums`（$1 \le \text{nums.length} \le 2 \times 10^4$，$-10 \le \text{nums}[i] \le 10$）中找出乘积最大的**连续非空子数组**，并返回该乘积。例如对于 `[2, 3, -2, 4]`，最大乘积子数组为 `[2, 3]`（乘积为 6）；对于 `[-2, 0, -1]`，最大乘积为 0。题目保证任意子数组的乘积均可容纳于 32 位有符号整数范围内。
 
 ## 单调性破坏与极值双状态模型
 

@@ -5,7 +5,7 @@ description: "LeetCode 438 题：将静态异位词判定放进定长滑动窗�
 tags: ["algorithm", "sliding-window", "python", "cpp"]
 ---
 
-[LeetCode 438. 找到字符串中所有字母异位词](https://leetcode.cn/problems/find-all-anagrams-in-a-string/)给定主串 `s` 和模式串 `p`，要求在 `s` 中找出所有作为 `p` 的**字母异位词**的连续子串，并返回这些子串的起始下标。例如 `s = "cbaebabacd", p = "abc"`，子串 `"cba"`（下标 0）与 `"bac"`（下标 6）满足条件，返回 `[0, 6]`。
+[LeetCode 438. 找到字符串中所有字母异位词](https://leetcode.cn/problems/find-all-anagrams-in-a-string/description/?envType=study-plan-v2&envId=top-100-liked)给定主串 `s` 和模式串 `p`，要求在 `s` 中找出所有作为 `p` 的**字母异位词**的连续子串，并返回这些子串的起始下标。例如 `s = "cbaebabacd", p = "abc"`，子串 `"cba"`（下标 0）与 `"bac"`（下标 6）满足条件，返回 `[0, 6]`。
 
 题目保证 `p` 非空，`s` 与 `p` 都只含小写英文字母；下面的数组寻址依赖这一字符范围，示例不定义空模式串的匹配语义。记主串长度为 $n$、模式串长度为 $m$、字母表大小为 $A = |\Sigma|$，本题 $A = 26$。所有实现都只读字符串，返回新建的下标列表。
 

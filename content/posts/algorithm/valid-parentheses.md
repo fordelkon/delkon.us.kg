@@ -5,7 +5,7 @@ description: "LeetCode 20 有效的括号：用后进先出栈维护最近未闭
 tags: ["algorithm", "stack", "python", "cpp"]
 ---
 
-[LeetCode 20. 有效的括号](https://leetcode.cn/problems/valid-parentheses/)（Hot 100）给定一个只包含 `'('`、`')'`、`'{'`、`'}'`、`'['`、`']'` 的字符串 `s`，判断字符串是否有效。有效字符串必须满足：左括号必须用相同类型的右括号闭合，且必须以正确的嵌套顺序闭合。题目保证 $1 \le \lvert s\rvert \le 10^4$。
+[LeetCode 20. 有效的括号](https://leetcode.cn/problems/valid-parentheses/description/?envType=study-plan-v2&envId=top-100-liked)（Hot 100）给定一个只包含 `'('`、`')'`、`'{'`、`'}'`、`'['`、`']'` 的字符串 `s`，判断字符串是否有效。有效字符串必须满足：左括号必须用相同类型的右括号闭合，且必须以正确的嵌套顺序闭合。题目保证 $1 \le \lvert s\rvert \le 10^4$。
 
 ## 为什么计数器不够，必须用后进先出栈
 

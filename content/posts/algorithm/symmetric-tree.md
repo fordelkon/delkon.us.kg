@@ -5,7 +5,7 @@ description: "LeetCode 101：将一维双指针推广至树上镜像双指针，
 tags: ["algorithm", "binary-tree", "python", "cpp"]
 ---
 
-[LeetCode 101. 对称二叉树](https://leetcode.cn/problems/symmetric-tree/)（Hot 100）要求判断一棵二叉树是否关于根节点轴对称。如果借用[《翻转二叉树：自顶向下镜像传递与自底向上重挂》](/posts/algorithm/invert-binary-tree/)的思路，先把根节点的右子树原地翻转，再检验左右两棵子树是否完全相同，虽然也能得出结论，但不仅修改了输入树结构，还需要额外遍历一轮。更直接的做法是在原树上同步推进两个指针，边遍历边比对镜像位置。
+[LeetCode 101. 对称二叉树](https://leetcode.cn/problems/symmetric-tree/description/?envType=study-plan-v2&envId=top-100-liked)（Hot 100）要求判断一棵二叉树是否关于根节点轴对称。如果借用[《翻转二叉树：自顶向下镜像传递与自底向上重挂》](/posts/algorithm/invert-binary-tree/)的思路，先把根节点的右子树原地翻转，再检验左右两棵子树是否完全相同，虽然也能得出结论，但不仅修改了输入树结构，还需要额外遍历一轮。更直接的做法是在原树上同步推进两个指针，边遍历边比对镜像位置。
 
 在链表问题中，我们已经多次使用双指针来表达对称或同步演进关系：在[《回文链表：把判定拆成三个指针原语》](/posts/algorithm/palindrome-linked-list/)中，受限于单向指针，该文的常数辅助空间方案先反转后半段链表，才能让两个指针从两端向中间同步比对；在[《相交链表：把状态判定收进循环条件》](/posts/algorithm/linked-list-intersection/)中，两个指针通过拼接路径同步前进，将判空与判等统一收进循环条件。这里需要比较两个镜像位置的结构与数值，直接让递归函数接收一对待比较的节点指针 `(t1, t2)`，便能把镜像关系写进递归参数，构成**镜像双指针**（mirror two pointers）。下文据树的递归结构[^sicp-tree]，将当前节点比较与子树交叉比较组合起来。
 

@@ -5,7 +5,7 @@ description: "LeetCode 148：用 Python 递归归并理解链表排序，再用 
 tags: ["algorithm", "linked-list", "python", "cpp"]
 ---
 
-[LeetCode 148. 排序链表](https://leetcode.cn/problems/sort-list/)（Hot 100）要求将链表按升序排列，进阶要求是 $O(n \log n)$ 时间和 $O(1)$ 辅助空间。归并排序适合这道题：切分链表只需断开指针，合并时可以复用节点，无需为节点值准备额外数组。
+[LeetCode 148. 排序链表](https://leetcode.cn/problems/sort-list/description/?envType=study-plan-v2&envId=top-100-liked)（Hot 100）要求将链表按升序排列，进阶要求是 $O(n \log n)$ 时间和 $O(1)$ 辅助空间。归并排序适合这道题：切分链表只需断开指针，合并时可以复用节点，无需为节点值准备额外数组。
 
 设节点数为 $n$。输入的 `next` 链须有限且无环，并允许独占改写链接。两版都会永久重排原节点，调用方应使用返回的新头；它们不复制数据节点，C++ 也不分配或释放这些节点，所有权仍由调用方管理。
 

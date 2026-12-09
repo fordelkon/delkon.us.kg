@@ -5,7 +5,7 @@ description: "LeetCode 41 缺失的第一个正数：利用答案必落在 [1, n
 tags: ["algorithm", "matrix", "python", "cpp"]
 ---
 
-[LeetCode 41. 缺失的第一个正数](https://leetcode.cn/problems/first-missing-positive/)（Hot 100，困难）给定未排序的整数数组 `nums`（长度 $n$），要求找出其中没有出现的**最小正整数**，且时间复杂度必须为 $O(n)$、只能使用常数级别 $O(1)$ 的额外空间。题目保证 $1 \le n \le 10^5$，元素范围覆盖 $[-2^{31}, 2^{31} - 1]$。**副作用说明**：为达到 $O(1)$ 额外空间，下列实现会原地重排输入数组 `nums`。
+[LeetCode 41. 缺失的第一个正数](https://leetcode.cn/problems/first-missing-positive/description/?envType=study-plan-v2&envId=top-100-liked)（Hot 100，困难）给定未排序的整数数组 `nums`（长度 $n$），要求找出其中没有出现的**最小正整数**，且时间复杂度必须为 $O(n)$、只能使用常数级别 $O(1)$ 的额外空间。题目保证 $1 \le n \le 10^5$，元素范围覆盖 $[-2^{31}, 2^{31} - 1]$。**副作用说明**：为达到 $O(1)$ 额外空间，下列实现会原地重排输入数组 `nums`。
 
 ## 为什么答案一定在 $[1, n + 1]$ 内
 

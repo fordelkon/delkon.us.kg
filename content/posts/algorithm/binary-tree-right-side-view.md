@@ -5,7 +5,7 @@ description: "LeetCode 199：对比层序遍历末项提取与根-右-左 DFS �
 tags: ["algorithm", "binary-tree", "python", "cpp"]
 ---
 
-[LeetCode 199. 二叉树的右视图](https://leetcode.cn/problems/binary-tree-right-side-view/)（Hot 100）要求返回从二叉树右侧观察所能看到的节点值序列，顺序为从顶部到底部。
+[LeetCode 199. 二叉树的右视图](https://leetcode.cn/problems/binary-tree-right-side-view/description/?envType=study-plan-v2&envId=top-100-liked)（Hot 100）要求返回从二叉树右侧观察所能看到的节点值序列，顺序为从顶部到底部。
 
 所谓“右侧可见”，等价于提取二叉树每一层深度 $d \in [0, h - 1]$ 中最靠右的那个节点（其中 $h$ 为树高）。沿着这一定义可以导出两条对应的实现路径：
 

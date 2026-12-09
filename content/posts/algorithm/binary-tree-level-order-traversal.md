@@ -5,7 +5,7 @@ description: "LeetCode 102：利用先进先出队列维护探索前沿，通过
 tags: ["algorithm", "binary-tree", "python", "cpp"]
 ---
 
-[LeetCode 102. 二叉树的层序遍历](https://leetcode.cn/problems/binary-tree-level-order-traversal/)（Hot 100）要求逐层、从左到右访问二叉树的所有节点，并将每一层的节点值分别组织为独立的子数组返回。
+[LeetCode 102. 二叉树的层序遍历](https://leetcode.cn/problems/binary-tree-level-order-traversal/description/?envType=study-plan-v2&envId=top-100-liked)（Hot 100）要求逐层、从左到右访问二叉树的所有节点，并将每一层的节点值分别组织为独立的子数组返回。
 
 标准**广度优先搜索**（breadth-first search, BFS）借由先进先出（FIFO）队列维护待扩展的探索前沿，天然保证深度为 $d$ 的节点总是先于深度为 $d+1$ 的节点出队[^clrs-bfs]。但普通单队列 BFS 会把相邻两层的节点首尾相接存放在同一个队列中，若不加定界，输出只会是一维扁平序列。要在不使用双队列交替拷贝的前提下完成按层分组，关键在于每次进入外层循环时先记录当前队列长度快照 `level_size = len(queue)`。此时队列中恰好且仅包含第 $d$ 层的全部节点；固定循环弹出这 `level_size` 个节点，并将它们的非空左右孩子追加到队尾，即可在单队列内严格隔离第 $d$ 层的消费与第 $d+1$ 层的生产。这一按层定界模式也是[《二叉树的右视图：层序末项与右优先深度覆盖》](/posts/algorithm/binary-tree-right-side-view/)提取每层最右节点的直接基础。
 

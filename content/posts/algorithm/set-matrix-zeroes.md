@@ -5,7 +5,7 @@ description: "LeetCode 73 矩阵置零：借用矩阵自身的首行与首列存
 tags: ["algorithm", "matrix", "python", "cpp"]
 ---
 
-[LeetCode 73. 矩阵置零](https://leetcode.cn/problems/set-matrix-zeroes/)（Hot 100）给定一个 $m \times n$ 的整数矩阵 `matrix`，如果一个元素为 `0`，则将其所在行和列的所有元素都设为 `0`，要求**原地**完成且尽量把额外空间压至常数 $O(1)$。题目保证 $1 \le m, n \le 200$。
+[LeetCode 73. 矩阵置零](https://leetcode.cn/problems/set-matrix-zeroes/description/?envType=study-plan-v2&envId=top-100-liked)（Hot 100）给定一个 $m \times n$ 的整数矩阵 `matrix`，如果一个元素为 `0`，则将其所在行和列的所有元素都设为 `0`，要求**原地**完成且尽量把额外空间压至常数 $O(1)$。题目保证 $1 \le m, n \le 200$。
 
 ## 借用首行首列：解决 `matrix[0][0]` 的所有权冲突
 

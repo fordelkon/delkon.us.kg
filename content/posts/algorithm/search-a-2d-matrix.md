@@ -5,7 +5,7 @@ description: "LeetCode 74 搜索二维矩阵：利用行首严格大于上一行
 tags: ["algorithm", "binary-search", "python", "cpp"]
 ---
 
-[LeetCode 74. 搜索二维矩阵](https://leetcode.cn/problems/search-a-2d-matrix/)（Hot 100）给定一个 $m \times n$ 的整数矩阵 `matrix` 和目标整数 `target`，要求判断 `target` 是否存在于矩阵中，且时间复杂度必须为 $O(\log(m \cdot n))$。矩阵满足两条严格有序性质：
+[LeetCode 74. 搜索二维矩阵](https://leetcode.cn/problems/search-a-2d-matrix/description/?envType=study-plan-v2&envId=top-100-liked)（Hot 100）给定一个 $m \times n$ 的整数矩阵 `matrix` 和目标整数 `target`，要求判断 `target` 是否存在于矩阵中，且时间复杂度必须为 $O(\log(m \cdot n))$。矩阵满足两条严格有序性质：
 
 1. 每行中的整数从左到右按非严格递增顺序排列；
 2. 每行的第一个整数严格大于前一行的最后一个整数。
@@ -89,7 +89,7 @@ public:
 
 ## 与 LeetCode 240 的有序前提对比
 
-本题常与 [LeetCode 240. 搜索二维矩阵 II](https://leetcode.cn/problems/search-a-2d-matrix-ii/) 混淆。后者的条件更弱——只保证“每行递增、每列递增”，**不保证**下一行首元素大于上一行尾元素（例如 `[[1, 4], [2, 5]]`）。此时按行拼接不再全局有序，虚拟一维二分彻底失效，必须改用从右上角出发的**阶梯排除法**（每步排除一整行或一整列，时间 $O(m + n)$）。
+本题常与 [LeetCode 240. 搜索二维矩阵 II](https://leetcode.cn/problems/search-a-2d-matrix-ii/description/?envType=study-plan-v2&envId=top-100-liked) 混淆。后者的条件更弱——只保证“每行递增、每列递增”，**不保证**下一行首元素大于上一行尾元素（例如 `[[1, 4], [2, 5]]`）。此时按行拼接不再全局有序，虚拟一维二分彻底失效，必须改用从右上角出发的**阶梯排除法**（每步排除一整行或一整列，时间 $O(m + n)$）。
 
 | 题目 | 有序约束 | 最优策略 | 时间复杂度 | 辅助空间 |
 | :--- | :------- | :------- | :--------- | :------- |

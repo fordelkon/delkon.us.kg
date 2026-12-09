@@ -5,7 +5,7 @@ description: "LeetCode 121 买卖股票的最佳时机：把一次买卖的最�
 tags: ["algorithm", "greedy", "python", "cpp"]
 ---
 
-[LeetCode 121. 买卖股票的最佳时机](https://leetcode.cn/problems/best-time-to-buy-and-sell-stock/)（Hot 100）给定数组 `prices`，其中 `prices[i]` 表示第 `i` 天股票的价格。你只能选择**某一天**买入并选择**未来的某一天**卖出，要求计算能获取的最大利润；如果无法获利则返回 `0`。题目保证 $1 \le n \le 10^5$，$0 \le \text{prices}[i] \le 10^4$。下列实现均只读输入数组，不修改 `prices`。
+[LeetCode 121. 买卖股票的最佳时机](https://leetcode.cn/problems/best-time-to-buy-and-sell-stock/description/?envType=study-plan-v2&envId=top-100-liked)（Hot 100）给定数组 `prices`，其中 `prices[i]` 表示第 `i` 天股票的价格。你只能选择**某一天**买入并选择**未来的某一天**卖出，要求计算能获取的最大利润；如果无法获利则返回 `0`。题目保证 $1 \le n \le 10^5$，$0 \le \text{prices}[i] \le 10^4$。下列实现均只读输入数组，不修改 `prices`。
 
 ## 固定卖出日：前缀历史最低价不变式
 

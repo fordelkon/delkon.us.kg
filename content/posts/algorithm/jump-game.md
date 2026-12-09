@@ -7,8 +7,8 @@ tags: ["algorithm", "greedy", "python", "cpp"]
 
 Hot 100 中两道跳跃游戏共用同一套数组模型——给定非负整数数组 `nums`（$1 \le n \le 10^4$），站在下标 `0`，在位置 `i` 最多可以向右跳跃 `nums[i]` 步：
 
-- [LeetCode 55. 跳跃游戏](https://leetcode.cn/problems/jump-game/)：判断能否到达最后一个下标 $n - 1$；
-- [LeetCode 45. 跳跃游戏 II](https://leetcode.cn/problems/jump-game-ii/)：题目保证一定能到达 $n - 1$，要求返回到达 $n - 1$ 的**最小跳跃次数**（当 $n = 1$ 时已在终点，返回 `0`）。
+- [LeetCode 55. 跳跃游戏](https://leetcode.cn/problems/jump-game/description/?envType=study-plan-v2&envId=top-100-liked)：判断能否到达最后一个下标 $n - 1$；
+- [LeetCode 45. 跳跃游戏 II](https://leetcode.cn/problems/jump-game-ii/description/?envType=study-plan-v2&envId=top-100-liked)：题目保证一定能到达 $n - 1$，要求返回到达 $n - 1$ 的**最小跳跃次数**（当 $n = 1$ 时已在终点，返回 `0`）。
 
 下列实现均只读输入数组，不修改 `nums`。如果把每个下标看作图节点、从 `i` 向 `[i + 1, i + nums[i]]` 连边，两题分别对应“图可达性”和“无权图最短路径”（BFS）。但因为边覆盖的是**连续区间**，只需维护区间右端点，就能把图遍历压缩成 $O(n)$ 时间、$O(1)$ 空间的贪心扫描。
 

@@ -5,7 +5,7 @@ description: "LeetCode 287 寻找重复数：将长度为 n + 1、值域 [1, n] 
 tags: ["algorithm", "tricks", "python", "cpp"]
 ---
 
-[LeetCode 287. 寻找重复数](https://leetcode.cn/problems/find-the-duplicate-number/)（Hot 100）给定一个包含 $n + 1$ 个整数的数组 `nums`，其数字都在 $[1, n]$ 范围内（包括 `1` 和 `n`）。题目保证数组中**只有一个重复的整数**（但可能重复出现多次，例如 `[2, 2, 2, 2, 2]`），要求在**不修改数组 `nums`**且仅使用常数级 $O(1)$ 额外空间的前提下找出这个重复数。题目保证 $1 \le n \le 10^5$。下列实现均只读输入数组。
+[LeetCode 287. 寻找重复数](https://leetcode.cn/problems/find-the-duplicate-number/description/?envType=study-plan-v2&envId=top-100-liked)（Hot 100）给定一个包含 $n + 1$ 个整数的数组 `nums`，其数字都在 $[1, n]$ 范围内（包括 `1` 和 `n`）。题目保证数组中**只有一个重复的整数**（但可能重复出现多次，例如 `[2, 2, 2, 2, 2]`），要求在**不修改数组 `nums`**且仅使用常数级 $O(1)$ 额外空间的前提下找出这个重复数。题目保证 $1 \le n \le 10^5$。下列实现均只读输入数组。
 
 ## 从数组值域到隐式有向函数图
 

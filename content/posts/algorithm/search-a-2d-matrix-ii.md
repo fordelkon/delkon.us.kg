@@ -5,7 +5,7 @@ description: "LeetCode 240 搜索二维矩阵 II：解释为何虚拟一维二�
 tags: ["algorithm", "matrix", "binary-search", "python", "cpp"]
 ---
 
-[LeetCode 240. 搜索二维矩阵 II](https://leetcode.cn/problems/search-a-2d-matrix-ii/)（Hot 100）给定一个 $m \times n$ 的整数矩阵 `matrix` 和目标值 `target`，判断 `target` 是否出现在矩阵中。矩阵满足每行从左到右升序、每列从上到下升序，但**不保证**下一行首元素大于上一行尾元素。题目保证 $1 \le m, n \le 300$，元素与 `target` 均在 $[-10^9, 10^9]$ 范围内。下列实现均只读输入矩阵，不修改 `matrix`。
+[LeetCode 240. 搜索二维矩阵 II](https://leetcode.cn/problems/search-a-2d-matrix-ii/description/?envType=study-plan-v2&envId=top-100-liked)（Hot 100）给定一个 $m \times n$ 的整数矩阵 `matrix` 和目标值 `target`，判断 `target` 是否出现在矩阵中。矩阵满足每行从左到右升序、每列从上到下升序，但**不保证**下一行首元素大于上一行尾元素。题目保证 $1 \le m, n \le 300$，元素与 `target` 均在 $[-10^9, 10^9]$ 范围内。下列实现均只读输入矩阵，不修改 `matrix`。
 
 ## 为什么必须从右上角（或左下角）出发
 

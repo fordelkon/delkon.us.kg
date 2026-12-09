@@ -5,7 +5,7 @@ description: "LeetCode 239 滑动窗口最大值：用双端队列维护窗口�
 tags: ["algorithm", "sliding-window", "python", "cpp"]
 ---
 
-[LeetCode 239. 滑动窗口最大值](https://leetcode.cn/problems/sliding-window-maximum/)（Hot 100，困难）给定整数数组 `nums` 和滑动窗口大小 `k`，窗口每次向右移动一位，要求返回每个窗口中的最大值。题目保证 $1 \le k \le n \le 10^5$，元素范围在 $[-10^4, 10^4]$ 之间。下列实现均只读输入数组，不修改 `nums`。
+[LeetCode 239. 滑动窗口最大值](https://leetcode.cn/problems/sliding-window-maximum/description/?envType=study-plan-v2&envId=top-100-liked)（Hot 100，困难）给定整数数组 `nums` 和滑动窗口大小 `k`，窗口每次向右移动一位，要求返回每个窗口中的最大值。题目保证 $1 \le k \le n \le 10^5$，元素范围在 $[-10^4, 10^4]$ 之间。下列实现均只读输入数组，不修改 `nums`。
 
 <span id="为什么需要双端队列deque而不是堆或单调栈"></span>
 

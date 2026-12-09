@@ -5,7 +5,7 @@ description: "LeetCode 230：利用二叉搜索树中序遍历严格递增的性
 tags: ["algorithm", "binary-tree", "python", "cpp"]
 ---
 
-[LeetCode 230. 二叉搜索树中第 K 小的元素](https://leetcode.cn/problems/kth-smallest-element-in-a-bst/)（Hot 100）给定一棵二叉搜索树的根节点 `root` 和一个整数 `k`（$1 \le k \le n$，其中 $n$ 为节点总数），要求查找其中按升序排列的第 $k$ 小的元素（从 $1$ 开始计数）。
+[LeetCode 230. 二叉搜索树中第 K 小的元素](https://leetcode.cn/problems/kth-smallest-element-in-a-bst/description/?envType=study-plan-v2&envId=top-100-liked)（Hot 100）给定一棵二叉搜索树的根节点 `root` 和一个整数 `k`（$1 \le k \le n$，其中 $n$ 为节点总数），要求查找其中按升序排列的第 $k$ 小的元素（从 $1$ 开始计数）。
 
 ## 中序单调性与显式栈提前终止
 

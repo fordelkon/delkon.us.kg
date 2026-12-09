@@ -5,7 +5,7 @@ description: "LeetCode 124 二叉树中的最大路径和，剖析单侧延伸�
 tags: ["algorithm", "binary-tree", "python", "cpp"]
 ---
 
-[LeetCode 124. 二叉树中的最大路径和](https://leetcode.cn/problems/binary-tree-maximum-path-sum/)（Hot 100）要求计算二叉树中任意两个节点之间路径的最大节点值之和。路径被定义为一条沿父子连接移动的节点序列，同一个节点在一条路径中至多出现一次，且路径**至少包含一个节点**，不一定经过根节点 `root`。树中节点数量满足 $n \in [1, 3 \times 10^4]$，节点值范围为 $[-1000, 1000]$。
+[LeetCode 124. 二叉树中的最大路径和](https://leetcode.cn/problems/binary-tree-maximum-path-sum/description/?envType=study-plan-v2&envId=top-100-liked)（Hot 100）要求计算二叉树中任意两个节点之间路径的最大节点值之和。路径被定义为一条沿父子连接移动的节点序列，同一个节点在一条路径中至多出现一次，且路径**至少包含一个节点**，不一定经过根节点 `root`。树中节点数量满足 $n \in [1, 3 \times 10^4]$，节点值范围为 $[-1000, 1000]$。
 
 ## 拐点结算与负收益归零剪枝
 

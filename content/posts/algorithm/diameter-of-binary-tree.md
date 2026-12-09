@@ -5,7 +5,7 @@ description: "LeetCode 543：剖析树形 DP 中的职责解耦——后序遍�
 tags: ["algorithm", "binary-tree", "python", "cpp"]
 ---
 
-[LeetCode 543. 二叉树的直径](https://leetcode.cn/problems/diameter-of-binary-tree/)（Hot 100）给定一棵二叉树的根节点 `root`，要求返回该二叉树的**直径**（diameter）：即树中任意两个节点之间最长简单路径的**边数**（等于经过的节点数减 1）。这条路径可能经过根节点 `root`，也可能完全位于某棵子树内部。
+[LeetCode 543. 二叉树的直径](https://leetcode.cn/problems/diameter-of-binary-tree/description/?envType=study-plan-v2&envId=top-100-liked)（Hot 100）给定一棵二叉树的根节点 `root`，要求返回该二叉树的**直径**（diameter）：即树中任意两个节点之间最长简单路径的**边数**（等于经过的节点数减 1）。这条路径可能经过根节点 `root`，也可能完全位于某棵子树内部。
 
 ## 拐点结算与单侧向上贡献的解耦
 

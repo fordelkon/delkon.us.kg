@@ -5,7 +5,7 @@ description: "LeetCode Hot 100 的相交链表，推导双指针换头的相遇�
 tags: ["algorithm", "linked-list", "python", "cpp"]
 ---
 
-[LeetCode 160. 相交链表](https://leetcode.cn/problems/intersection-of-two-linked-lists/)（Hot 100）给定两条无环单链表，要求返回它们的第一个公共节点；没有交点则返回 `None`。这里的“公共”指同一个节点对象，节点值相等并不算相交。
+[LeetCode 160. 相交链表](https://leetcode.cn/problems/intersection-of-two-linked-lists/description/?envType=study-plan-v2&envId=top-100-liked)（Hot 100）给定两条无环单链表，要求返回它们的第一个公共节点；没有交点则返回 `None`。这里的“公共”指同一个节点对象，节点值相等并不算相交。
 
 双指针解法的规则很短：`p` 从 A 出发，`q` 从 B 出发；每轮各走一步，遇到 `None` 就换到对方的头节点。**先检查两者是否为同一个对象，再推进指针**，相遇时返回该节点，也可能返回 `None`。[《回文链表：把判定拆成三个指针原语》](/posts/algorithm/palindrome-linked-list/)也用双指针，不过它靠不同步长定位中点，解决的是另一类问题。
 

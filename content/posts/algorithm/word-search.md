@@ -5,7 +5,7 @@ description: "LeetCode 79 单词搜索：在二维字符网格中执行四方向
 tags: ["algorithm", "backtracking", "python", "cpp"]
 ---
 
-[LeetCode 79. 单词搜索](https://leetcode.cn/problems/word-search/)（Hot 100）给定一个 $m \times n$ 的二维字符网格 `board` 和一个字符串单词 `word`，判断 `word` 是否存在于网格中。单词必须按字母顺序通过相邻（水平或垂直）单元格内的字母构成，且**同一个单元格内的字母不允许被重复使用**。题目保证 $1 \le m, n \le 6$，$1 \le \lvert\text{word}\rvert \le 15$，字符仅含大小写英文字母。
+[LeetCode 79. 单词搜索](https://leetcode.cn/problems/word-search/description/?envType=study-plan-v2&envId=top-100-liked)（Hot 100）给定一个 $m \times n$ 的二维字符网格 `board` 和一个字符串单词 `word`，判断 `word` 是否存在于网格中。单词必须按字母顺序通过相邻（水平或垂直）单元格内的字母构成，且**同一个单元格内的字母不允许被重复使用**。题目保证 $1 \le m, n \le 6$，$1 \le \lvert\text{word}\rvert \le 15$，字符仅含大小写英文字母。
 
 ## 图可达性遍历与网格路径回溯的区别
 

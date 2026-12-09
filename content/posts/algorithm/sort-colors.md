@@ -5,7 +5,7 @@ description: "LeetCode 75 颜色分类：维护三个指针将数组在单趟扫
 tags: ["algorithm", "tricks", "python", "cpp"]
 ---
 
-[LeetCode 75. 颜色分类](https://leetcode.cn/problems/sort-colors/)（Hot 100）给定一个只包含 `0`、`1`、`2` 三种整数的数组 `nums`，要求**原地**对其进行排序，使相同颜色相邻并按 `0`、`1`、`2` 顺序排列，且**仅使用常数额外空间、单趟扫描完成**。题目保证 $1 \le n \le 300$。**副作用说明**：按题目契约原地重排输入数组 `nums`。
+[LeetCode 75. 颜色分类](https://leetcode.cn/problems/sort-colors/description/?envType=study-plan-v2&envId=top-100-liked)（Hot 100）给定一个只包含 `0`、`1`、`2` 三种整数的数组 `nums`，要求**原地**对其进行排序，使相同颜色相邻并按 `0`、`1`、`2` 顺序排列，且**仅使用常数额外空间、单趟扫描完成**。题目保证 $1 \le n \le 300$。**副作用说明**：按题目契约原地重排输入数组 `nums`。
 
 ## 荷兰国旗三路划分不变式
 

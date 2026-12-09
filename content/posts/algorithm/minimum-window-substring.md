@@ -5,7 +5,7 @@ description: "LeetCode 76 最小覆盖子串：用 formed 达标字符种类计�
 tags: ["algorithm", "sliding-window", "python", "cpp"]
 ---
 
-[LeetCode 76. 最小覆盖子串](https://leetcode.cn/problems/minimum-window-substring/)（Hot 100，困难）给定字符串 `s`（长度 $m$）和 `t`（长度 $n$），要求在 `s` 中找出包含 `t` 所有字符（含重复频次）的**最小连续子串**；如果不存在则返回 `""`（特别地，当 $m < n$ 时可直接返回 `""`）。题目保证 $1 \le m, n \le 10^5$，字符串仅含大小写英文字母，且若存在答案则唯一。下列实现均只读输入字符串，仅在最终返回时切出一段子串拷贝。
+[LeetCode 76. 最小覆盖子串](https://leetcode.cn/problems/minimum-window-substring/description/?envType=study-plan-v2&envId=top-100-liked)（Hot 100，困难）给定字符串 `s`（长度 $m$）和 `t`（长度 $n$），要求在 `s` 中找出包含 `t` 所有字符（含重复频次）的**最小连续子串**；如果不存在则返回 `""`（特别地，当 $m < n$ 时可直接返回 `""`）。题目保证 $1 \le m, n \le 10^5$，字符串仅含大小写英文字母，且若存在答案则唯一。下列实现均只读输入字符串，仅在最终返回时切出一段子串拷贝。
 
 <span id="为什么必须用-formed--missing-计数器而不是每步比对字典"></span>
 

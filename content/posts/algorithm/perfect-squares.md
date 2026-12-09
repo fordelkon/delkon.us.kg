@@ -5,7 +5,7 @@ description: "LeetCode 279 完全平方数：用动态规划和 BFS 求最少平
 tags: ["algorithm", "dynamic-programming", "python", "cpp"]
 ---
 
-[LeetCode 279. 完全平方数](https://leetcode.cn/problems/perfect-squares/)（Hot 100）给定一个正整数 $n$（$1 \le n \le 10^4$），要求找出若干个完全平方数（$1, 4, 9, 16, \dots$），使其相加之和等于 $n$，并返回所需完全平方数的最少数量。例如 $12=4+4+4$，答案为 3；$13=4+9$，答案为 2。
+[LeetCode 279. 完全平方数](https://leetcode.cn/problems/perfect-squares/description/?envType=study-plan-v2&envId=top-100-liked)（Hot 100）给定一个正整数 $n$（$1 \le n \le 10^4$），要求找出若干个完全平方数（$1, 4, 9, 16, \dots$），使其相加之和等于 $n$，并返回所需完全平方数的最少数量。例如 $12=4+4+4$，答案为 3；$13=4+9$，答案为 2。
 
 在[《零钱兑换：完全背包自底向上与不可达哨兵》](/posts/algorithm/coin-change/)中，任意给定的硬币面值可能无法拼出目标金额，必须借助不可达哨兵判定无解；而在本题中，由于 $1^2 = 1$ 天然是合法的完全平方数，任何正整数 $n$ 均可由至多 $n$ 个 1 累加而成。解空间始终非空，且最优解的上界严格受控于 $n$ 本身（$1 \le \text{ans} \le n$），因此无需引入不可达标记。
 

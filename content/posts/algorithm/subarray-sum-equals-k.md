@@ -5,7 +5,7 @@ description: "LeetCode 560 的连续子数组计数：从前缀和差值推导�
 tags: ["algorithm", "hash-table", "python", "cpp"]
 ---
 
-[LeetCode 560. 和为 K 的子数组](https://leetcode.cn/problems/subarray-sum-equals-k/)要求统计和为 `k` 的**连续、非空子数组**个数。这里的 `k` 是目标和，不是要从数组里选出 `k` 个数。以 `nums = [1, -1, 1]`、$k = 1$ 为例，两个单元素 `[1]` 加上整段 `[1, -1, 1]`，一共是 3 个答案；数值相同但位置不同的子数组要分别计入。
+[LeetCode 560. 和为 K 的子数组](https://leetcode.cn/problems/subarray-sum-equals-k/description/?envType=study-plan-v2&envId=top-100-liked)要求统计和为 `k` 的**连续、非空子数组**个数。这里的 `k` 是目标和，不是要从数组里选出 `k` 个数。以 `nums = [1, -1, 1]`、$k = 1$ 为例，两个单元素 `[1]` 加上整段 `[1, -1, 1]`，一共是 3 个答案；数值相同但位置不同的子数组要分别计入。
 
 ## 为什么不能套固定方向的滑动窗口
 

@@ -5,7 +5,7 @@ description: "LeetCode 53 最大子数组和：推导以位置结尾的 Kadane �
 tags: ["algorithm", "matrix", "dynamic-programming", "python", "cpp"]
 ---
 
-[LeetCode 53. 最大子数组和](https://leetcode.cn/problems/maximum-subarray/)（Hot 100）给定整数数组 `nums`，要求找出一个具有最大和的**非空连续子数组**，返回其最大和。题目保证 $1 \le n \le 10^5$，元素范围在 $[-10^4, 10^4]$ 之间；所有中间和的绝对值不超过 $10^9$，不会超出 32 位有符号整数表示范围。下列实现均只读输入数组，不修改原数据。
+[LeetCode 53. 最大子数组和](https://leetcode.cn/problems/maximum-subarray/description/?envType=study-plan-v2&envId=top-100-liked)（Hot 100）给定整数数组 `nums`，要求找出一个具有最大和的**非空连续子数组**，返回其最大和。题目保证 $1 \le n \le 10^5$，元素范围在 $[-10^4, 10^4]$ 之间；所有中间和的绝对值不超过 $10^9$，不会超出 32 位有符号整数表示范围。下列实现均只读输入数组，不修改原数据。
 
 ## Kadane 算法：前缀拖累就舍弃
 

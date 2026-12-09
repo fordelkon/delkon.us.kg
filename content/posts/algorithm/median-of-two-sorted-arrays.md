@@ -5,7 +5,7 @@ description: "LeetCode 4 寻找两个正序数组的中位数：将双数组合�
 tags: ["algorithm", "binary-search", "python", "cpp"]
 ---
 
-[LeetCode 4. 寻找两个正序数组的中位数](https://leetcode.cn/problems/median-of-two-sorted-arrays/)（Hot 100，困难）给定两个大小分别为 $m$ 和 $n$ 的正序（非递减）数组 `nums1` 和 `nums2`，要求在 $O(\log(m + n))$ 时间复杂度内找出这两个正序数组合并后的中位数。题目保证 $0 \le m, n \le 1000$，$1 \le m + n \le 2000$，元素范围在 $[-10^6, 10^6]$ 之间。
+[LeetCode 4. 寻找两个正序数组的中位数](https://leetcode.cn/problems/median-of-two-sorted-arrays/description/?envType=study-plan-v2&envId=top-100-liked)（Hot 100，困难）给定两个大小分别为 $m$ 和 $n$ 的正序（非递减）数组 `nums1` 和 `nums2`，要求在 $O(\log(m + n))$ 时间复杂度内找出这两个正序数组合并后的中位数。题目保证 $0 \le m, n \le 1000$，$1 \le m + n \le 2000$，元素范围在 $[-10^6, 10^6]$ 之间。
 
 按[归并排序](/posts/algorithm/merge-k-sorted-lists/)的方式逐个取数，总长度为奇数时取正中间的值，为偶数时取中间两值的平均数。即使只扫描到中间也需要 $O(m+n)$ 时间。要达到对数级复杂度，可以在较短数组上二分切分位置。
 

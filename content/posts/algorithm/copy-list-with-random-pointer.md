@@ -5,7 +5,7 @@ description: "LeetCode 138：用 Python 两趟哈希映射完成深拷贝，用 
 tags: ["algorithm", "linked-list", "python", "cpp"]
 ---
 
-[LeetCode 138. 随机链表的复制](https://leetcode.cn/problems/copy-list-with-random-pointer/)（Hot 100）为每个节点增加了 `random` 指针，它可以指向链表中的任意节点，也可以为空。深拷贝要求新节点与原节点彼此独立，复制后的 `next` 和 `random` 都应指向新链表中的对应节点。设原链表有 $n$ 个节点。
+[LeetCode 138. 随机链表的复制](https://leetcode.cn/problems/copy-list-with-random-pointer/description/?envType=study-plan-v2&envId=top-100-liked)（Hot 100）为每个节点增加了 `random` 指针，它可以指向链表中的任意节点，也可以为空。深拷贝要求新节点与原节点彼此独立，复制后的 `next` 和 `random` 都应指向新链表中的对应节点。设原链表有 $n$ 个节点。
 
 困难在于：顺着 `next` 访问一个节点时，它的 `random` 可能指向前面、后面，甚至它自己。这里依赖题目约束：`next` 构成有限无环链表，所有非空 `random` 都指向这条链表内的节点。
 

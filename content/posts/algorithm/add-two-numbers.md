@@ -5,7 +5,7 @@ description: "LeetCode 2 的两数相加：用哨兵节点保留结果入口，�
 tags: ["algorithm", "linked-list", "python", "cpp"]
 ---
 
-[LeetCode 2. 两数相加](https://leetcode.cn/problems/add-two-numbers/)给定两个非空单链表，每个节点保存一位十进制数字，低位在前。例如 `2 -> 4 -> 3` 表示 342，与 `5 -> 6 -> 4` 相加后得到 `7 -> 0 -> 8`，表示 807。按链表顺序逐位相加即可，关键是处理长度不同和最后一位进位；不需要先转换成整数。
+[LeetCode 2. 两数相加](https://leetcode.cn/problems/add-two-numbers/description/?envType=study-plan-v2&envId=top-100-liked)给定两个非空单链表，每个节点保存一位十进制数字，低位在前。例如 `2 -> 4 -> 3` 表示 342，与 `5 -> 6 -> 4` 相加后得到 `7 -> 0 -> 8`，表示 807。按链表顺序逐位相加即可，关键是处理长度不同和最后一位进位；不需要先转换成整数。
 
 ## 哨兵节点消除首节点特判
 

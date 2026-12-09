@@ -5,7 +5,7 @@ description: "LeetCode 142：先用快慢指针判环，再推导从头节点和
 tags: ["algorithm", "linked-list", "python", "cpp"]
 ---
 
-[LeetCode 142. 环形链表 II](https://leetcode.cn/problems/linked-list-cycle-ii/)要求返回环入口节点，无环时返回空指针。例如 `3 -> 2 -> 0 -> -4` 的尾节点若指回节点 2，答案就是该节点对象，而不是数值 2。不同节点可以有相同的值，因此判断相遇必须比较节点身份。
+[LeetCode 142. 环形链表 II](https://leetcode.cn/problems/linked-list-cycle-ii/description/?envType=study-plan-v2&envId=top-100-liked)要求返回环入口节点，无环时返回空指针。例如 `3 -> 2 -> 0 -> -4` 的尾节点若指回节点 2，答案就是该节点对象，而不是数值 2。不同节点可以有相同的值，因此判断相遇必须比较节点身份。
 
 ## 先判环，再找入口
 

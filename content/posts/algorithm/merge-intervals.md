@@ -5,7 +5,7 @@ description: "LeetCode 56 合并区间：按左端点排序后，只需比较新
 tags: ["algorithm", "interval", "python", "cpp"]
 ---
 
-[LeetCode 56. 合并区间](https://leetcode.cn/problems/merge-intervals/)给定一个乱序、可能互相重叠的闭区间集合 `intervals`，要求合并所有重叠区间，返回互不重叠的区间列表。[《插入区间：三段式线性划分》](/posts/algorithm/insert-interval/)可以直接线性扫描，是因为输入已经按左端点排好序；本题去掉了这一前提，可以先排序，再沿用从左向右的合并思路。
+[LeetCode 56. 合并区间](https://leetcode.cn/problems/merge-intervals/description/?envType=study-plan-v2&envId=top-100-liked)给定一个乱序、可能互相重叠的闭区间集合 `intervals`，要求合并所有重叠区间，返回互不重叠的区间列表。[《插入区间：三段式线性划分》](/posts/algorithm/insert-interval/)可以直接线性扫描，是因为输入已经按左端点排好序；本题去掉了这一前提，可以先排序，再沿用从左向右的合并思路。
 
 ## 为什么先排序
 

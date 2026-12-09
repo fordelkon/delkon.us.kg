@@ -5,7 +5,7 @@ description: "LeetCode 3 无重复字符的最长子串：将定长滑窗升级�
 tags: ["algorithm", "sliding-window", "python", "cpp"]
 ---
 
-[LeetCode 3. 无重复字符的最长子串](https://leetcode.cn/problems/longest-substring-without-repeating-characters/)（Hot 100）给定字符串 `s`，要求找出其中不含有重复字符的**最长连续子串**的长度。例如 `"abcabcbb"` 返回 `3`（`"abc"`），`"bbbbb"` 返回 `1`，`"pwwkew"` 返回 `3`（`"wke"`），空串 `""` 返回 `0`。题目保证 $0 \le \lvert s\rvert \le 5 \times 10^4$，字符由英文字母、数字、符号和空格（ASCII 范围）组成。下列实现均只读输入字符串。
+[LeetCode 3. 无重复字符的最长子串](https://leetcode.cn/problems/longest-substring-without-repeating-characters/description/?envType=study-plan-v2&envId=top-100-liked)（Hot 100）给定字符串 `s`，要求找出其中不含有重复字符的**最长连续子串**的长度。例如 `"abcabcbb"` 返回 `3`（`"abc"`），`"bbbbb"` 返回 `1`，`"pwwkew"` 返回 `3`（`"wke"`），空串 `""` 返回 `0`。题目保证 $0 \le \lvert s\rvert \le 5 \times 10^4$，字符由英文字母、数字、符号和空格（ASCII 范围）组成。下列实现均只读输入字符串。
 
 ## 从定长滑窗到可变长滑窗
 

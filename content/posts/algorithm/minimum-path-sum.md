@@ -5,7 +5,7 @@ description: "LeetCode 64 最小路径和：从上方与左方的最优结果推
 tags: ["algorithm", "dynamic-programming", "python", "cpp"]
 ---
 
-[LeetCode 64. 最小路径和](https://leetcode.cn/problems/minimum-path-sum/)给定一个非负整数网格 `grid`，每次只能向下或向右移动，要求返回从左上角到右下角的最小路径和，起点与终点都计入。例如 `[[1, 3, 1], [1, 5, 1], [4, 2, 1]]` 的最优路径经过数值 `1 → 3 → 1 → 1 → 1`，总和为 7。
+[LeetCode 64. 最小路径和](https://leetcode.cn/problems/minimum-path-sum/description/?envType=study-plan-v2&envId=top-100-liked)给定一个非负整数网格 `grid`，每次只能向下或向右移动，要求返回从左上角到右下角的最小路径和，起点与终点都计入。例如 `[[1, 3, 1], [1, 5, 1], [4, 2, 1]]` 的最优路径经过数值 `1 → 3 → 1 → 1 → 1`，总和为 7。
 
 设网格有 $m$ 行、$n$ 列。题目保证 $1 \le m,n \le 200$，各行等长，单格数值在 0 到 200 之间。每条路径含 $m+n-1$ 个格子，路径和至多 $200(m+n-1) \le 79800$，以下 C++ 实现使用 32 位 `int` 足够。
 

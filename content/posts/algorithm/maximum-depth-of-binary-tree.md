@@ -5,7 +5,7 @@ description: "LeetCode 104：从树形递归的分解与合并模型出发，对
 tags: ["algorithm", "binary-tree", "python", "cpp"]
 ---
 
-[LeetCode 104. 二叉树的最大深度](https://leetcode.cn/problems/maximum-depth-of-binary-tree/)（Hot 100）要求计算给定二叉树的**最大深度**（maximum depth），即从根节点到最远叶子节点的最长路径上的节点总数（空树深度为 0，单节点树深度为 1）。
+[LeetCode 104. 二叉树的最大深度](https://leetcode.cn/problems/maximum-depth-of-binary-tree/description/?envType=study-plan-v2&envId=top-100-liked)（Hot 100）要求计算给定二叉树的**最大深度**（maximum depth），即从根节点到最远叶子节点的最长路径上的节点总数（空树深度为 0，单节点树深度为 1）。
 
 二叉树自身具有递归结构：任意非空节点 `node` 都由根节点本身、左子树 `node.left` 和右子树 `node.right` 构成[^sicp-tree]。求整棵树的最大深度，可以直接映射为[《从调用栈理解递归》](/posts/understanding-recursion/#分解与合并用子问题结果求当前答案)中讨论的**分解与合并**（divide and merge）模型：
 

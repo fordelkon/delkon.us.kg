@@ -5,7 +5,7 @@ description: "LeetCode 94：对比递归调用上下文与显式栈，再用 Mor
 tags: ["algorithm", "binary-tree", "python", "cpp"]
 ---
 
-[LeetCode 94. 二叉树的中序遍历](https://leetcode.cn/problems/binary-tree-inorder-traversal/)（Hot 100）要求返回给定二叉树节点值的**中序遍历**（inorder traversal）序列，即按照“左子树 $\to$ 根节点 $\to$ 右子树”的次序收集所有节点值。
+[LeetCode 94. 二叉树的中序遍历](https://leetcode.cn/problems/binary-tree-inorder-traversal/description/?envType=study-plan-v2&envId=top-100-liked)（Hot 100）要求返回给定二叉树节点值的**中序遍历**（inorder traversal）序列，即按照“左子树 $\to$ 根节点 $\to$ 右子树”的次序收集所有节点值。
 
 对于树中任意非空节点 `u`，中序遍历序列维持如下偏序关系：其左子树 `u.left` 中的所有节点值均先于 `u.val` 出现，而右子树 `u.right` 中的所有节点值均晚于 `u.val` 出现。正如[《从调用栈理解递归》](/posts/understanding-recursion/#前序中序与后序是操作位置的区别)所分析的，前序、中序与后序遍历沿着完全相同的深度优先路径行进，核心区别仅在于访问当前节点的动作处于两次递归调用之间的哪个位置：中序遍历将 `u.val` 的收集置于 `u.left` 递归返回之后、`u.right` 递归进入之前。当二叉树满足不含重复键的二叉搜索树（BST）的有序性质时，这一左中右次序恰好将树结构映射为严格递增的线性序列，直接支撑了[《验证二叉搜索树：开区间上下界收缩与中序严格单调》](/posts/algorithm/validate-binary-search-tree/)中的单调性检验与[《二叉搜索树中第 K 小的元素：中序遍历与迭代提前终止》](/posts/algorithm/kth-smallest-element-in-a-bst/)中的按序计数。
 

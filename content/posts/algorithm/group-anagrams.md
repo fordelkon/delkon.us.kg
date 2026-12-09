@@ -5,7 +5,7 @@ description: "LeetCode 49 的字母异位词分组：对比排序签名、26 维
 tags: ["algorithm", "hash-table", "python", "cpp"]
 ---
 
-[LeetCode 49. 字母异位词分组](https://leetcode.cn/problems/group-anagrams/)要求将给定的字符串数组按**字母异位词**（Anagram）重新归类，同属一组的字符串以列表形式输出，组的顺序不限。字母异位词意味着两个字符串包含完全相同的字母，且每个字母出现的频次完全一致，仅仅是排列顺序不同。
+[LeetCode 49. 字母异位词分组](https://leetcode.cn/problems/group-anagrams/description/?envType=study-plan-v2&envId=top-100-liked)要求将给定的字符串数组按**字母异位词**（Anagram）重新归类，同属一组的字符串以列表形式输出，组的顺序不限。字母异位词意味着两个字符串包含完全相同的字母，且每个字母出现的频次完全一致，仅仅是排列顺序不同。
 
 ## 多重集等价与哈希签名设计
 

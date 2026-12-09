@@ -7,8 +7,8 @@ tags: ["algorithm", "matrix", "python", "cpp"]
 
 Hot 100 中有两道要求**原地**完成且仅用 $O(1)$ 额外空间的旋转题：
 
-- [LeetCode 189. 轮转数组](https://leetcode.cn/problems/rotate-array/)：将长度为 $n$ 的一维数组 `nums` 向右轮转 $k$ 个位置（$1 \le n \le 10^5$，$0 \le k \le 10^5$）；
-- [LeetCode 48. 旋转图像](https://leetcode.cn/problems/rotate-image/)：将 $n \times n$ 方阵 `matrix` 原地顺时针旋转 90 度（$1 \le n \le 20$）。
+- [LeetCode 189. 轮转数组](https://leetcode.cn/problems/rotate-array/description/?envType=study-plan-v2&envId=top-100-liked)：将长度为 $n$ 的一维数组 `nums` 向右轮转 $k$ 个位置（$1 \le n \le 10^5$，$0 \le k \le 10^5$）；
+- [LeetCode 48. 旋转图像](https://leetcode.cn/problems/rotate-image/description/?envType=study-plan-v2&envId=top-100-liked)：将 $n \times n$ 方阵 `matrix` 原地顺时针旋转 90 度（$1 \le n \le 20$）。
 
 **副作用说明**：两题均按题目要求直接原地修改输入容器，不返回新数组。两道题的共同核心在于**用两次或三次对合反射（反转/转置）复合出旋转**，彻底省去环状搬运中最大公约数分环与索引追踪的复杂度。
 

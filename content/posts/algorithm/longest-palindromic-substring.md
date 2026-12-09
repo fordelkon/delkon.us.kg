@@ -5,7 +5,7 @@ description: "LeetCode 5 的最长回文子串：解释区间动态规划的边�
 tags: ["algorithm", "dynamic-programming", "two-pointer", "python", "cpp"]
 ---
 
-[LeetCode 5. 最长回文子串](https://leetcode.cn/problems/longest-palindromic-substring/)（Hot 100）给定非空字符串 `s`，只含数字和英文字母，要求返回其中最长的回文子串。设长度为 $n$。若有多个同样长的答案，返回任意一个即可；单字符本身就是回文。例如 `"babad"` 可以返回 `"bab"` 或 `"aba"`，`"cbbd"` 返回 `"bb"`。
+[LeetCode 5. 最长回文子串](https://leetcode.cn/problems/longest-palindromic-substring/description/?envType=study-plan-v2&envId=top-100-liked)（Hot 100）给定非空字符串 `s`，只含数字和英文字母，要求返回其中最长的回文子串。设长度为 $n$。若有多个同样长的答案，返回任意一个即可；单字符本身就是回文。例如 `"babad"` 可以返回 `"bab"` 或 `"aba"`，`"cbbd"` 返回 `"bb"`。
 
 子串必须在原串中连续；[《最长公共子序列：双串前缀对齐与单行滚动优化》](/posts/algorithm/longest-common-subsequence/)和[《最长递增子序列：结尾状态转移与贪心二分分堆》](/posts/algorithm/longest-increasing-subsequence/)中的子序列则允许跳过元素。
 

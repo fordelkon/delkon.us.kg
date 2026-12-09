@@ -5,7 +5,7 @@ description: "LeetCode 78 子集：用单调起始下标避免顺序重复，在
 tags: ["algorithm", "backtracking", "python", "cpp"]
 ---
 
-[LeetCode 78. 子集](https://leetcode.cn/problems/subsets/)（Hot 100）给定一个元素互不相同的整数数组 `nums`，要求返回该数组所有可能的子集（幂集）。解集不能包含重复子集，顺序任意。例如 `nums = [1, 2, 3]` 共有 $2^3 = 8$ 个子集：`[]`、`[1]`、`[2]`、`[3]`、`[1, 2]`、`[1, 3]`、`[2, 3]`、`[1, 2, 3]`。题目保证 $n \in [1, 10]$，元素范围在 $[-10, 10]$ 之间。
+[LeetCode 78. 子集](https://leetcode.cn/problems/subsets/description/?envType=study-plan-v2&envId=top-100-liked)（Hot 100）给定一个元素互不相同的整数数组 `nums`，要求返回该数组所有可能的子集（幂集）。解集不能包含重复子集，顺序任意。例如 `nums = [1, 2, 3]` 共有 $2^3 = 8$ 个子集：`[]`、`[1]`、`[2]`、`[3]`、`[1, 2]`、`[1, 3]`、`[2, 3]`、`[1, 2, 3]`。题目保证 $n \in [1, 10]$，元素范围在 $[-10, 10]$ 之间。
 
 ## 为什么用起始下标而不是访问标记
 

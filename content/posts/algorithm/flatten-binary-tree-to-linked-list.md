@@ -5,7 +5,7 @@ description: "LeetCode 114：对比先序破坏性修改与逆先序后序连接
 tags: ["algorithm", "binary-tree", "python", "cpp"]
 ---
 
-[LeetCode 114. 二叉树展开为链表](https://leetcode.cn/problems/flatten-binary-tree-to-linked-list/)（Hot 100）要求将给定的二叉树原地展开为单链表：展开后的节点顺序必须与二叉树的**先序遍历**（preorder traversal，根 $\to$ 左子树 $\to$ 右子树）一致，其中每个节点的 `right` 指针指向链表中的下一个节点，而 `left` 指针一律置为空。
+[LeetCode 114. 二叉树展开为链表](https://leetcode.cn/problems/flatten-binary-tree-to-linked-list/description/?envType=study-plan-v2&envId=top-100-liked)（Hot 100）要求将给定的二叉树原地展开为单链表：展开后的节点顺序必须与二叉树的**先序遍历**（preorder traversal，根 $\to$ 左子树 $\to$ 右子树）一致，其中每个节点的 `right` 指针指向链表中的下一个节点，而 `left` 指针一律置为空。
 
 如果在正向先序遍历过程中直接执行 `node.right = node.left`，原本挂在 `node.right` 下的右子树引用就会在尚未被访问前被覆盖丢失。正如[《从调用栈理解递归》](/posts/understanding-recursion/#前序中序与后序是操作位置的区别)所分析的，当原地修改会破坏后续子问题所需的指针时，要么把改写动作推迟到子问题全部返回之后，要么在改写前提前为原右子树在左子树中找到正确的挂载位置。
 

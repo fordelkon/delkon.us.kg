@@ -5,7 +5,7 @@ description: "LeetCode 54 螺旋矩阵：用 top、bottom、left、right 四个�
 tags: ["algorithm", "matrix", "python", "cpp"]
 ---
 
-[LeetCode 54. 螺旋矩阵](https://leetcode.cn/problems/spiral-matrix/)（Hot 100）给定一个 $m \times n$ 的整数矩阵 `matrix`，要求按**顺时针螺旋顺序**返回矩阵中的所有元素。题目保证 $1 \le m, n \le 10$（算法本身对任意正尺寸矩形同样成立）。下列实现均只读输入矩阵，不修改 `matrix`。
+[LeetCode 54. 螺旋矩阵](https://leetcode.cn/problems/spiral-matrix/description/?envType=study-plan-v2&envId=top-100-liked)（Hot 100）给定一个 $m \times n$ 的整数矩阵 `matrix`，要求按**顺时针螺旋顺序**返回矩阵中的所有元素。题目保证 $1 \le m, n \le 10$（算法本身对任意正尺寸矩形同样成立）。下列实现均只读输入矩阵，不修改 `matrix`。
 
 ## 四边界收缩：为什么不需要 `visited` 矩阵
 

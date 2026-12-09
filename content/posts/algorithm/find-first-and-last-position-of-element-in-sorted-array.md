@@ -5,7 +5,7 @@ description: "合并解析 LeetCode 35 搜索插入位置与 LeetCode 34 在排�
 tags: ["algorithm", "binary-search", "python", "cpp"]
 ---
 
-[LeetCode 35. 搜索插入位置](https://leetcode.cn/problems/search-insert-position/)（Hot 100）给定一个升序无重复数组 `nums` 和目标值 `target`，若 `target` 存在则返回其下标，否则返回它按顺序应插入的位置；[LeetCode 34. 在排序数组中查找元素的第一个和最后一个位置](https://leetcode.cn/problems/find-first-and-last-position-of-element-in-sorted-array/)（Hot 100）进一步允许数组包含重复元素（非递减有序），要求在 $O(\log n)$ 时间内返回 `target` 出现的起止下标 `[first, last]`，不存在则返回 `[-1, -1]`。
+[LeetCode 35. 搜索插入位置](https://leetcode.cn/problems/search-insert-position/description/?envType=study-plan-v2&envId=top-100-liked)（Hot 100）给定一个升序无重复数组 `nums` 和目标值 `target`，若 `target` 存在则返回其下标，否则返回它按顺序应插入的位置；[LeetCode 34. 在排序数组中查找元素的第一个和最后一个位置](https://leetcode.cn/problems/find-first-and-last-position-of-element-in-sorted-array/description/?envType=study-plan-v2&envId=top-100-liked)（Hot 100）进一步允许数组包含重复元素（非递减有序），要求在 $O(\log n)$ 时间内返回 `target` 出现的起止下标 `[first, last]`，不存在则返回 `[-1, -1]`。
 
 这两道题表面上是两道独立题目，本质上由同一个核心原语驱动：**寻找第一个大于等于 `target` 的元素下标**（即 C++ 标准库中的 `lower_bound` 与 Python 的 `bisect_left`）。掌握这一原语的区间不变式，就能同时解决两题并彻底消除二分写法中常见的 `+1 / -1` 混淆。
 

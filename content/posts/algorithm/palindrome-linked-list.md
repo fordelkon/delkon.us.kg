@@ -5,7 +5,7 @@ description: "LeetCode Hot 100 的回文链表，用 Python 拆解快慢指针�
 tags: ["algorithm", "linked-list", "python", "cpp"]
 ---
 
-[LeetCode 234. 回文链表](https://leetcode.cn/problems/palindrome-linked-list/)（Hot 100）给定单链表，要求判断它的节点值正读和反读是否一致。设节点数为 $n$。难点在于：单链表能向后走，却不能从尾部倒着走。[《相交链表：把状态判定收进循环条件》](/posts/algorithm/linked-list-intersection/)也用双指针，不过它靠换头补走两条路径，解决的是另一类问题。
+[LeetCode 234. 回文链表](https://leetcode.cn/problems/palindrome-linked-list/description/?envType=study-plan-v2&envId=top-100-liked)（Hot 100）给定单链表，要求判断它的节点值正读和反读是否一致。设节点数为 $n$。难点在于：单链表能向后走，却不能从尾部倒着走。[《相交链表：把状态判定收进循环条件》](/posts/algorithm/linked-list-intersection/)也用双指针，不过它靠换头补走两条路径，解决的是另一类问题。
 
 ## Python 解法：切分、反转、比较并复原
 
@@ -15,7 +15,7 @@ tags: ["algorithm", "linked-list", "python", "cpp"]
 
 ### 反转：保存后继，再修改指向
 
-反转子步骤对应 [LeetCode 206. 反转链表](https://leetcode.cn/problems/reverse-linked-list/)。三个引用就够了：`prev` 指向已反转部分，`curr` 指向待处理部分，`next_node` 暂存原来的后继。
+反转子步骤对应 [LeetCode 206. 反转链表](https://leetcode.cn/problems/reverse-linked-list/description/?envType=study-plan-v2&envId=top-100-liked)。三个引用就够了：`prev` 指向已反转部分，`curr` 指向待处理部分，`next_node` 暂存原来的后继。
 
 每轮把 `curr` 从待处理部分移到已反转部分的头部。先保存后继，再改写 `curr.next`，就不会丢失剩余链表的入口；循环结束后，`prev` 是反转后的头节点。完整的 `_reverse` 辅助方法与回文判定一起放在下方的 `Solution` 类中。反转 $k$ 个节点需要 $O(k)$ 时间和 $O(1)$ 额外空间（多组区间局部反转的泛化延伸见[《K 个一组翻转链表：确认边界后再反转》](/posts/algorithm/reverse-nodes-in-k-group/)）。
 

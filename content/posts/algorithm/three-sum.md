@@ -5,7 +5,7 @@ description: "LeetCode 15 的三数之和：用 Python 排序和双指针找出�
 tags: ["algorithm", "two-pointer", "python", "cpp"]
 ---
 
-[LeetCode 15. 三数之和](https://leetcode.cn/problems/3sum/)（Hot 100）要求返回所有**不重复的数值三元组**，每组三个数来自三个不同下标；例如 `[-1, 0, 1, 2, -1, -4]` 中有两组和为零的数：`[-1, -1, 2]` 和 `[-1, 0, 1]`。[《两数之和：先查补数，再记下标》](/posts/algorithm/two-sum/)只要找到一对下标，哈希表命中就能返回；本题需要列出全部结果，去重成为实现的核心。
+[LeetCode 15. 三数之和](https://leetcode.cn/problems/3sum/description/?envType=study-plan-v2&envId=top-100-liked)（Hot 100）要求返回所有**不重复的数值三元组**，每组三个数来自三个不同下标；例如 `[-1, 0, 1, 2, -1, -4]` 中有两组和为零的数：`[-1, -1, 2]` 和 `[-1, 0, 1]`。[《两数之和：先查补数，再记下标》](/posts/algorithm/two-sum/)只要找到一对下标，哈希表命中就能返回；本题需要列出全部结果，去重成为实现的核心。
 
 ## Python：固定一个数，在右侧找另外两个
 

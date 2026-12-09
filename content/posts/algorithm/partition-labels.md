@@ -5,7 +5,7 @@ description: "LeetCode 763 划分字母区间：预处理每个字符的最后�
 tags: ["algorithm", "greedy", "python", "cpp"]
 ---
 
-[LeetCode 763. 划分字母区间](https://leetcode.cn/problems/partition-labels/)（Hot 100）给定只含小写英文字母的字符串 `s`，要求把 `s` 划分为尽可能多的片段，使**同一字母最多出现在一个片段中**，并按顺序返回每个片段的长度。例如 `s = "ababcbacadefegdehijhklij"` 应返回 `[9, 7, 8]`（对应 `"ababcbaca"`、`"defegde"`、`"hijhklij"`）。题目保证 $1 \le \lvert s\rvert \le 500$。下列实现均只读输入字符串。
+[LeetCode 763. 划分字母区间](https://leetcode.cn/problems/partition-labels/description/?envType=study-plan-v2&envId=top-100-liked)（Hot 100）给定只含小写英文字母的字符串 `s`，要求把 `s` 划分为尽可能多的片段，使**同一字母最多出现在一个片段中**，并按顺序返回每个片段的长度。例如 `s = "ababcbacadefegdehijhklij"` 应返回 `[9, 7, 8]`（对应 `"ababcbaca"`、`"defegde"`、`"hijhklij"`）。题目保证 $1 \le \lvert s\rvert \le 500$。下列实现均只读输入字符串。
 
 ## 从字符约束到最远闭合右边界
 

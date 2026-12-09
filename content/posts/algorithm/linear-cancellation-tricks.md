@@ -7,8 +7,8 @@ tags: ["algorithm", "tricks", "python", "cpp"]
 
 Hot 100 中有两道要求 $O(n)$ 时间与 $O(1)$ 额外空间的经典技巧题：
 
-- [LeetCode 136. 只出现一次的数字](https://leetcode.cn/problems/single-number/)：非空整数数组中除某个元素只出现一次外，其余每个元素均出现**两次**，找出那个只出现一次的元素（$1 \le n \le 3 \times 10^4$）；
-- [LeetCode 169. 多数元素](https://leetcode.cn/problems/majority-element/)：给定大小为 $n$ 的数组，找出出现次数**严格大于 $\lfloor n / 2 \rfloor$** 的多数元素（题目保证多数元素总是存在，$1 \le n \le 5 \times 10^4$）。
+- [LeetCode 136. 只出现一次的数字](https://leetcode.cn/problems/single-number/description/?envType=study-plan-v2&envId=top-100-liked)：非空整数数组中除某个元素只出现一次外，其余每个元素均出现**两次**，找出那个只出现一次的元素（$1 \le n \le 3 \times 10^4$）；
+- [LeetCode 169. 多数元素](https://leetcode.cn/problems/majority-element/description/?envType=study-plan-v2&envId=top-100-liked)：给定大小为 $n$ 的数组，找出出现次数**严格大于 $\lfloor n / 2 \rfloor$** 的多数元素（题目保证多数元素总是存在，$1 \le n \le 5 \times 10^4$）。
 
 下列实现均只读输入数组，不修改 `nums`。两题不用哈希表也能做到线性时间与常数空间，背后的共同核心是**代数对消**（cancellation）：让非目标元素两两配对抵消，最终留下的唯一幸存者就是答案。
 

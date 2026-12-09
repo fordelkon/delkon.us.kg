@@ -5,7 +5,7 @@ description: "LeetCode 739 每日温度：用单调不增栈维护尚未等到�
 tags: ["algorithm", "stack", "python", "cpp"]
 ---
 
-[LeetCode 739. 每日温度](https://leetcode.cn/problems/daily-temperatures/)（Hot 100）给定整数数组 `temperatures` 表示每天的气温，要求返回一个等长数组 `answer`，其中 `answer[i]` 是第 `i` 天之后**第一个气温严格高于当天**的等待天数；如果之后气温都不会升高，则 `answer[i] = 0`。例如 `[73, 74, 75, 71, 69, 72, 76, 73]` 对应 `[1, 1, 4, 2, 1, 1, 0, 0]`。题目保证 $1 \le n \le 10^5$，$30 \le \text{temperatures}[i] \le 100$。
+[LeetCode 739. 每日温度](https://leetcode.cn/problems/daily-temperatures/description/?envType=study-plan-v2&envId=top-100-liked)（Hot 100）给定整数数组 `temperatures` 表示每天的气温，要求返回一个等长数组 `answer`，其中 `answer[i]` 是第 `i` 天之后**第一个气温严格高于当天**的等待天数；如果之后气温都不会升高，则 `answer[i] = 0`。例如 `[73, 74, 75, 71, 69, 72, 76, 73]` 对应 `[1, 1, 4, 2, 1, 1, 0, 0]`。题目保证 $1 \le n \le 10^5$，$30 \le \text{temperatures}[i] \le 100$。
 
 ## 下一个更大元素与单调栈不变式
 

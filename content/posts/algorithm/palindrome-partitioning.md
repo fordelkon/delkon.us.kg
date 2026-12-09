@@ -5,7 +5,7 @@ description: "LeetCode 131 分割回文串：将字符串切分映射为子集�
 tags: ["algorithm", "backtracking", "python", "cpp"]
 ---
 
-[LeetCode 131. 分割回文串](https://leetcode.cn/problems/palindrome-partitioning/)（Hot 100）给定一个仅含小写英文字母的字符串 `s`，要求将 `s` 分割成若干子串，使每个子串都是**回文串**，返回所有可能的分割方案。例如 `s = "aab"` 返回 `[["a", "a", "b"], ["aa", "b"]]`。题目保证 $1 \le \lvert s\rvert \le 16$。
+[LeetCode 131. 分割回文串](https://leetcode.cn/problems/palindrome-partitioning/description/?envType=study-plan-v2&envId=top-100-liked)（Hot 100）给定一个仅含小写英文字母的字符串 `s`，要求将 `s` 分割成若干子串，使每个子串都是**回文串**，返回所有可能的分割方案。例如 `s = "aab"` 返回 `[["a", "a", "b"], ["aa", "b"]]`。题目保证 $1 \le \lvert s\rvert \le 16$。
 
 ## 字符串切分与子集模型的同构性
 

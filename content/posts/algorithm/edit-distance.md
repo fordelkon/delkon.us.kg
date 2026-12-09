@@ -5,7 +5,7 @@ description: "LeetCode 72 的编辑距离：用双串前缀推导插入、删除
 tags: ["algorithm", "dynamic-programming", "python", "cpp"]
 ---
 
-[LeetCode 72. 编辑距离](https://leetcode.cn/problems/edit-distance/)（Hot 100）给定两个单词 `word1` 和 `word2`，要求计算将 `word1` 转换成 `word2` 的最少操作数。每次可以插入、删除或替换一个字符，代价均为 1。两串只含小写英文字母，长度分别记为 $m$ 与 $n$，允许为空串。例如 `word1 = "horse"`、`word2 = "ros"` 需要 3 步：`horse` → `rorse`（替换 `h`）→ `rose`（删除第二个 `r`）→ `ros`（删除 `e`）；若其中一串为空，答案就是另一串的长度。
+[LeetCode 72. 编辑距离](https://leetcode.cn/problems/edit-distance/description/?envType=study-plan-v2&envId=top-100-liked)（Hot 100）给定两个单词 `word1` 和 `word2`，要求计算将 `word1` 转换成 `word2` 的最少操作数。每次可以插入、删除或替换一个字符，代价均为 1。两串只含小写英文字母，长度分别记为 $m$ 与 $n$，允许为空串。例如 `word1 = "horse"`、`word2 = "ros"` 需要 3 步：`horse` → `rorse`（替换 `h`）→ `rose`（删除第二个 `r`）→ `ros`（删除 `e`）；若其中一串为空，答案就是另一串的长度。
 
 这一指标称为**莱文斯坦距离**（Levenshtein Distance）[^levenshtein-1966]。虽然题目写的是单向转换，但单位代价下距离对称：插入与删除互为逆操作，替换也可逆，因此任意编辑序列都能反向执行。它还是一个度量：非负性与同一性直接成立，三角不等式来自串接两段编辑序列。这一对称性允许后面交换两串的角色，以较短串作为数组维度。
 

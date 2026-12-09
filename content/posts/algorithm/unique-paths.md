@@ -5,7 +5,7 @@ description: "LeetCode 62 不同路径：用一行数组累加上方与左方的
 tags: ["algorithm", "dynamic-programming", "python", "cpp"]
 ---
 
-[LeetCode 62. 不同路径](https://leetcode.cn/problems/unique-paths/)给定 $m$ 行、$n$ 列的网格，机器人从左上角出发，每次只能向右或向下移动一步，要求返回到达右下角的路径总数。例如 $m=3,n=2$ 时，把两步向下和一步向右排列，可得到 3 条路径。题目保证 $1 \le m,n \le 100$，答案不超过 $2\times10^9$。
+[LeetCode 62. 不同路径](https://leetcode.cn/problems/unique-paths/description/?envType=study-plan-v2&envId=top-100-liked)给定 $m$ 行、$n$ 列的网格，机器人从左上角出发，每次只能向右或向下移动一步，要求返回到达右下角的路径总数。例如 $m=3,n=2$ 时，把两步向下和一步向右排列，可得到 3 条路径。题目保证 $1 \le m,n \le 100$，答案不超过 $2\times10^9$。
 
 到达一个格子的最后一步只能来自上方或左方，因此可以逐格累加路径数。若进一步利用每条路径的向下、向右步数固定这一条件，还能直接计算组合数。[《最小路径和：网格累加极值与原地状态覆盖》](/posts/algorithm/minimum-path-sum/)保留了相同移动规则，但目标改为累积权值的最小值，不能只凭步数得到答案。
 

@@ -7,8 +7,8 @@ tags: ["algorithm", "heap", "python", "cpp"]
 
 Hot 100 中有两道经典的 Top-K 问题：
 
-- [LeetCode 215. 数组中的第 K 个最大元素](https://leetcode.cn/problems/kth-largest-element-in-an-array/)：给定整数数组 `nums` 和整数 `k`，返回数组中排序后的第 `k` 个最大元素（注意需要的是第 `k` 大，而不是第 `k` 个互异元素）。题目保证 $1 \le k \le n \le 10^5$。
-- [LeetCode 347. 前 K 个高频元素](https://leetcode.cn/problems/top-k-frequent-elements/)：给定整数数组 `nums` 和整数 `k`，返回出现频率前 `k` 高的元素，顺序任意，要求时间复杂度优于 $O(n \log n)$。
+- [LeetCode 215. 数组中的第 K 个最大元素](https://leetcode.cn/problems/kth-largest-element-in-an-array/description/?envType=study-plan-v2&envId=top-100-liked)：给定整数数组 `nums` 和整数 `k`，返回数组中排序后的第 `k` 个最大元素（注意需要的是第 `k` 大，而不是第 `k` 个互异元素）。题目保证 $1 \le k \le n \le 10^5$。
+- [LeetCode 347. 前 K 个高频元素](https://leetcode.cn/problems/top-k-frequent-elements/description/?envType=study-plan-v2&envId=top-100-liked)：给定整数数组 `nums` 和整数 `k`，返回出现频率前 `k` 高的元素，顺序任意，要求时间复杂度优于 $O(n \log n)$。
 
 LC 215 按元素值排名，重复出现的值占多个名次。LC 347 按不同值的最终频次排名，因此作为候选的是“值与频次”这一对。两题都能省掉完整排序，但把原始数据流直接送进同一个堆，会回答不同的问题。
 

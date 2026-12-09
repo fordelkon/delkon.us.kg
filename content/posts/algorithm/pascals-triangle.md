@@ -5,7 +5,7 @@ description: "LeetCode 118 杨辉三角：按行生成相邻两数之和，解�
 tags: ["algorithm", "dynamic-programming", "python", "cpp"]
 ---
 
-[LeetCode 118. 杨辉三角](https://leetcode.cn/problems/pascals-triangle/)要求返回前 $n=\text{numRows}$ 行，题目保证 $1\le n\le30$。例如前四行是 `[[1], [1, 1], [1, 2, 1], [1, 3, 3, 1]]`：每行首尾为 1，内部元素等于上一行相邻两数之和。
+[LeetCode 118. 杨辉三角](https://leetcode.cn/problems/pascals-triangle/description/?envType=study-plan-v2&envId=top-100-liked)要求返回前 $n=\text{numRows}$ 行，题目保证 $1\le n\le30$。例如前四行是 `[[1], [1, 1], [1, 2, 1], [1, 3, 3, 1]]`：每行首尾为 1，内部元素等于上一行相邻两数之和。
 
 [《不同路径：网格 DAG 递推与组合数直接计算》](/posts/algorithm/unique-paths/)只计算一个目标位置的组合数，本题则需要输出各行的所有值。递推本身很简单，需要区分的是完整结果的存储与仅求一行时的状态复用。
 

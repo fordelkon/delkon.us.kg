@@ -5,7 +5,7 @@ description: "LeetCode 46 全排列：将路径与候选集解耦，对比布尔
 tags: ["algorithm", "backtracking", "python", "cpp"]
 ---
 
-[LeetCode 46. 全排列](https://leetcode.cn/problems/permutations/)（Hot 100）给定一个**不含重复数字**的整数数组 `nums`，要求按任意顺序返回其所有可能的全排列。例如 `nums = [1, 2, 3]` 有 $3! = 6$ 种排列。题目保证数组长度 $n \in [1, 6]$，元素范围在 $[-10, 10]$ 之间。
+[LeetCode 46. 全排列](https://leetcode.cn/problems/permutations/description/?envType=study-plan-v2&envId=top-100-liked)（Hot 100）给定一个**不含重复数字**的整数数组 `nums`，要求按任意顺序返回其所有可能的全排列。例如 `nums = [1, 2, 3]` 有 $3! = 6$ 种排列。题目保证数组长度 $n \in [1, 6]$，元素范围在 $[-10, 10]$ 之间。
 
 在[《从调用栈理解递归》](/posts/understanding-recursion/#回溯选择探索与恢复)中，我们曾用每次复制剩余元素 `remaining` 的方式演示回溯的“选择、探索、恢复”节奏。那种教学写法在每层都构造新数组，导致除结果集外的辅助空间达到 $O(n^2)$。在工程实现中，消除这份冗余复制有两种标准手段：维护共享的布尔访问标记数组 `used`，或者直接在工作数组上做原地交换分区。
 

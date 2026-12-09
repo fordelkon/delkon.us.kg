@@ -5,7 +5,7 @@ description: "LeetCode 322 零钱兑换：从较小金额推导最少硬币数�
 tags: ["algorithm", "dynamic-programming", "python", "cpp"]
 ---
 
-[LeetCode 322. 零钱兑换](https://leetcode.cn/problems/coin-change/)（Hot 100）给定不同面额的整数硬币数组 `coins` 和一个整数总金额 `amount`，要求计算凑成总金额所需的最少硬币个数；如果没有任何一种硬币组合能够拼出该金额，返回 `-1`。题目保证每种面额的硬币数量无限，且所有硬币面值均为严格正整数（$c \ge 1$），$0 \le \textit{amount} \le 10^4$。金额为 0 时返回 0；下列两版实现均只读输入，不修改原数组。
+[LeetCode 322. 零钱兑换](https://leetcode.cn/problems/coin-change/description/?envType=study-plan-v2&envId=top-100-liked)（Hot 100）给定不同面额的整数硬币数组 `coins` 和一个整数总金额 `amount`，要求计算凑成总金额所需的最少硬币个数；如果没有任何一种硬币组合能够拼出该金额，返回 `-1`。题目保证每种面额的硬币数量无限，且所有硬币面值均为严格正整数（$c \ge 1$），$0 \le \textit{amount} \le 10^4$。金额为 0 时返回 0；下列两版实现均只读输入，不修改原数组。
 
 [《爬楼梯：状态转移矩阵与一维滚动变量》](/posts/algorithm/climbing-stairs/)从固定步长（1 阶或 2 阶）累加所有合法到达路径的方案数，而零钱兑换则是在动态面额集合上寻找能凑出目标金额的极小代价；相比[《分割等和子集：0-1 背包可行性与一维倒序压缩》](/posts/algorithm/partition-equal-subset-sum/)中每个元素至多选用一次的约束，本题每种硬币均可无限制重复选用，构成了经典的完全背包最值模型。
 

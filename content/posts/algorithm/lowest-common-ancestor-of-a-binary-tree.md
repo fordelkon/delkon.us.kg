@@ -5,7 +5,7 @@ description: "LeetCode 236：剖析自底向上后序分治的状态汇聚契约
 tags: ["algorithm", "binary-tree", "python", "cpp"]
 ---
 
-[LeetCode 236. 二叉树的最近公共祖先](https://leetcode.cn/problems/lowest-common-ancestor-of-a-binary-tree/)（Hot 100）要求在给定二叉树中找到两个指定节点 `p` 和 `q` 的**最近公共祖先**（lowest common ancestor, LCA）：即同时拥有 `p` 和 `q` 作为后代（允许节点作为自身的后代）且深度尽可能大的节点[^clrs-tree]。题目保证树中所有节点值唯一，`p`、`q` 是两个不同且均存在于树中的节点。下面按节点身份比较，不修改输入树；返回值借用原树中的节点，节点所有权不变。若取消“均存在”的保证，当前算法可能返回唯一存在的目标，需另行验证两者存在性。
+[LeetCode 236. 二叉树的最近公共祖先](https://leetcode.cn/problems/lowest-common-ancestor-of-a-binary-tree/description/?envType=study-plan-v2&envId=top-100-liked)（Hot 100）要求在给定二叉树中找到两个指定节点 `p` 和 `q` 的**最近公共祖先**（lowest common ancestor, LCA）：即同时拥有 `p` 和 `q` 作为后代（允许节点作为自身的后代）且深度尽可能大的节点[^clrs-tree]。题目保证树中所有节点值唯一，`p`、`q` 是两个不同且均存在于树中的节点。下面按节点身份比较，不修改输入树；返回值借用原树中的节点，节点所有权不变。若取消“均存在”的保证，当前算法可能返回唯一存在的目标，需另行验证两者存在性。
 
 从树上简单路径的角度看，树中任意两节点 `p` 与 `q` 之间存在唯一一条简单路径，而它们的最近公共祖先正是这条路径上**深度最小的唯一最高拐点**——这与[《二叉树的直径：单侧深度贡献与拐点路径全局结算》](/posts/algorithm/diameter-of-binary-tree/)及[《二叉树中的最大路径和：负收益归零剪枝与树上后序贡献》](/posts/algorithm/binary-tree-maximum-path-sum/)中“枚举树上路径最高拐点并在后序位置汇总两侧分支信息”的拓扑模型一致。具体而言，节点 `root` 成为 `p` 和 `q` 的最近公共祖先，当且仅当满足以下两种情形之一：
 

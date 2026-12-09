@@ -5,7 +5,7 @@ description: "LeetCode 139 单词拆分：按前缀记录可拆分性，用字�
 tags: ["algorithm", "dynamic-programming", "python", "cpp"]
 ---
 
-[LeetCode 139. 单词拆分](https://leetcode.cn/problems/word-break/)给定字符串 `s` 与字典 `wordDict`，要求判断能否把 `s` 完整切分为字典中的单词，同一单词可以重复使用。例如 `s = "leetcode"`、`wordDict = ["leet", "code"]` 返回 `True`；若字符串是 `"codeleet"`，也可以切分，但需要按 `"code"`、`"leet"` 的顺序匹配。
+[LeetCode 139. 单词拆分](https://leetcode.cn/problems/word-break/description/?envType=study-plan-v2&envId=top-100-liked)给定字符串 `s` 与字典 `wordDict`，要求判断能否把 `s` 完整切分为字典中的单词，同一单词可以重复使用。例如 `s = "leetcode"`、`wordDict = ["leet", "code"]` 返回 `True`；若字符串是 `"codeleet"`，也可以切分，但需要按 `"code"`、`"leet"` 的顺序匹配。
 
 题目保证字符串与单词都只含小写英文字母，$1\le\lvert s\rvert\le300$，字典条目数在 1 到 1000 之间，每个单词长度在 1 到 20 之间。与[《零钱兑换：完全背包自底向上与不可达哨兵》](/posts/algorithm/coin-change/)相似，候选可以重复使用；区别是金额只关心总和，而字符串还要求每个字符与其位置匹配。仅仅让单词长度之和等于字符串长度并不够。
 

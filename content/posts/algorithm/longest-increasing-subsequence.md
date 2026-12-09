@@ -5,7 +5,7 @@ description: "LeetCode 300 的最长递增子序列：从以元素结尾的动�
 tags: ["algorithm", "dynamic-programming", "python", "cpp"]
 ---
 
-[LeetCode 300. 最长递增子序列](https://leetcode.cn/problems/longest-increasing-subsequence/)（Hot 100）给定非空整数数组 `nums`，要求返回**最长严格递增子序列**（Longest Increasing Subsequence, LIS）的长度。子序列可以删除元素，但保留相对顺序；选择的下标 $i_1<i_2<\dots<i_k$ 必须满足 $nums[i_1]<nums[i_2]<\dots<nums[i_k]$，相等元素不能接入同一递增链。设输入长度为 $n$。
+[LeetCode 300. 最长递增子序列](https://leetcode.cn/problems/longest-increasing-subsequence/description/?envType=study-plan-v2&envId=top-100-liked)（Hot 100）给定非空整数数组 `nums`，要求返回**最长严格递增子序列**（Longest Increasing Subsequence, LIS）的长度。子序列可以删除元素，但保留相对顺序；选择的下标 $i_1<i_2<\dots<i_k$ 必须满足 $nums[i_1]<nums[i_2]<\dots<nums[i_k]$，相等元素不能接入同一递增链。设输入长度为 $n$。
 
 [《最长公共子序列：双串前缀对齐与单行滚动优化》](/posts/algorithm/longest-common-subsequence/)用两个前缀定义状态，本题则需要保留结尾元素的信息，才能判断后来的值是否接得上。先按结尾位置做动态规划，再把同一长度的候选压缩成一个最小结尾值。
 

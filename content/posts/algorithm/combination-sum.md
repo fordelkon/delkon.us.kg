@@ -5,7 +5,7 @@ description: "LeetCode 39 组合总和：通过不递减起始下标实现元素
 tags: ["algorithm", "backtracking", "python", "cpp"]
 ---
 
-[LeetCode 39. 组合总和](https://leetcode.cn/problems/combination-sum/)（Hot 100）给定一个**无重复正整数**数组 `candidates` 和目标整数 `target`，要求找出所有可以使数字和为 `target` 的不同组合。`candidates` 中的同一个数字可以**无限制重复选取**；如果至少一个数字的被选数量不同，则两种组合视为不同。例如 `candidates = [2, 3, 6, 7]`、`target = 7` 时，返回 `[[2, 2, 3], [7]]`。
+[LeetCode 39. 组合总和](https://leetcode.cn/problems/combination-sum/description/?envType=study-plan-v2&envId=top-100-liked)（Hot 100）给定一个**无重复正整数**数组 `candidates` 和目标整数 `target`，要求找出所有可以使数字和为 `target` 的不同组合。`candidates` 中的同一个数字可以**无限制重复选取**；如果至少一个数字的被选数量不同，则两种组合视为不同。例如 `candidates = [2, 3, 6, 7]`、`target = 7` 时，返回 `[[2, 2, 3], [7]]`。
 
 题目保证 $1 \le \lvert\text{candidates}\rvert \le 30$，$2 \le \text{candidates}[i] \le 40$，$1 \le \text{target} \le 40$，且合法组合总数少于 150 个。由于所有候选均为正整数，每多选一个数，剩余目标值严格减小，递归必然在有限步内终止。
 
