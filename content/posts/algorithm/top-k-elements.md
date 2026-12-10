@@ -14,8 +14,6 @@ LC 215 按元素值排名，重复出现的值占多个名次。LC 347 按不同
 
 这三种方法维护的对象不同。流式读入时，小顶堆直接保留当前的前 K 项；就地找第 K 大时，快速选择缩小候选区间；按频次取前 K 项时，也可从最高频次的桶向下收集。各方法的适用条件见[方案对比](#方案对比)。
 
-<span id="路径一容量为-kkk-的小顶堆通用流式解法"></span>
-
 ## 路径一：用小顶堆保留排名靠前的候选
 
 在[《合并 K 个升序链表：小顶堆与两两归并》](/posts/algorithm/merge-k-sorted-lists/)中，小顶堆用来在 $k$ 路有序序列的当前头部中快速摘取最小值；而在 Top-K 问题里，小顶堆的堆顶充当**前 $k$ 名门槛**：
@@ -28,11 +26,13 @@ LC 215 可以边读边维护值的排名，整次扫描耗时 $O(n\log(k+1))$，
 
 ## 路径二：三路快速选择（LC 215 原地线性期望）
 
-如果数据全部在内存中且允许重排数组，基于随机基准的**快速选择**（Quickselect）能把第 $k$ 大元素的期望时间压到 $O(n)$[^clrs-select]。
+把长度为 $n$ 的数组按升序排列，第 $k$ 大元素的下标就是 `target = n - k`。如果允许原地重排数组，可以用**快速选择**（Quickselect）逐轮缩小包含这个下标的区间[^clrs-select]。
 
-第 $k$ 大元素等价于升序数组下标为 `target = n - k` 的元素。例如令合法输入的十万个数都相同。如果使用普通两路 Lomuto 分区，相等元素会全部挤到同一侧，使递归深度退化为 $O(n)$、时间退化为 $O(n^2)$。
+每轮先调用 `_partition3`。它在当前区间中随机选一个基准值 `pivot`，用[《颜色分类》中的三路划分](/posts/algorithm/sort-colors/)把较小值移到左边，较大值移到右边，返回中间等值段的首尾下标 `lt, gt`。例如在 `[5, 3, 5, 2, 5]` 中选到基准值 `5`，两个较小值占下标 0 和 1，三个 `5` 占下标 2 到 4。求第 2 大时，目标下标是 3，落在等值段内，答案就是 `5`。
 
-引入荷兰国旗式**三路划分**（3-way partition，即把区间分成 `< pivot`、`== pivot`、`> pivot` 三段，与[《颜色分类：荷兰国旗三路划分》](/posts/algorithm/sort-colors/)同构）可在一趟分区中处理所有等于基准的值：如果 `target` 恰好落在中间的 `== pivot` 区间内，直接返回 `pivot`，否则迭代处理一侧。基准若连续落在极端位置，最坏时间仍为 $O(n^2)$。
+`findKthLargest` 只看这两个边界。`target < lt` 时在左侧继续找，`target > gt` 时在右侧继续找，落在两端之间（含端点）就返回 `nums[target]`。基准取自当前区间，等值段至少含一个元素，因此每次继续查找时区间都会缩短。即使十万个数都相同，一轮分区也能找到答案。
+
+随机选择基准时，期望时间为 $O(n)$[^clrs-select]。若每轮都只排除一个元素，最坏时间仍为 $O(n^2)$。两个方法都使用迭代，辅助空间为 $O(1)$。
 
 ## 路径三：频次桶与哈希计数（LC 347）
 
@@ -44,38 +44,43 @@ LC 215 可以边读边维护值的排名，整次扫描耗时 $O(n\log(k+1))$，
 
 ```python
 from collections import Counter
-import random
+from random import randint
 
 
 class Solution:
     def findKthLargest(self, nums: list[int], k: int) -> int:
-        # LeetCode 215 — Expected O(n) time, O(1) auxiliary space (iterative 3-way quickselect)
         target = len(nums) - k
-        lo, hi = 0, len(nums) - 1
+        left, right = 0, len(nums) - 1
 
-        while lo <= hi:
-            pivot = nums[random.randint(lo, hi)]
-            # Three-way partition: [lo, lt) < pivot, [lt, i) == pivot, (gt, hi] > pivot.
-            lt, i, gt = lo, lo, hi
-            while i <= gt:
-                if nums[i] < pivot:
-                    nums[lt], nums[i] = nums[i], nums[lt]
-                    lt += 1
-                    i += 1
-                elif nums[i] > pivot:
-                    nums[i], nums[gt] = nums[gt], nums[i]
-                    gt -= 1
-                else:
-                    i += 1
-
+        while True:
+            lt, gt = self._partition3(nums, left, right)
             if target < lt:
-                hi = lt - 1
+                right = lt - 1
             elif target > gt:
-                lo = gt + 1
+                left = gt + 1
             else:
-                return pivot
+                return nums[target]
 
-        return -1
+    @staticmethod
+    def _partition3(nums: list[int], left: int, right: int) -> tuple[int, int]:
+        """Partition in place and return the inclusive bounds of the equal values."""
+        pivot = nums[randint(left, right)]
+        lt, i, gt = left, left, right
+
+        # [left, lt) < pivot     [lt, i) == pivot
+        # [i, gt] unexamined     (gt, right] > pivot
+        while i <= gt:
+            if nums[i] < pivot:
+                nums[lt], nums[i] = nums[i], nums[lt]
+                lt += 1
+                i += 1
+            elif nums[i] > pivot:
+                nums[i], nums[gt] = nums[gt], nums[i]
+                gt -= 1  # Inspect the value swapped into i on the next iteration.
+            else:
+                i += 1
+
+        return lt, gt
 
     def topKFrequent(self, nums: list[int], k: int) -> list[int]:
         # LeetCode 347 — O(n) time under average-case hashing, O(n) auxiliary space (bucket sort by frequency)
