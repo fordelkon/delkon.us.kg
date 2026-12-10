@@ -50,13 +50,10 @@ const hasGutter = Astro.slots.has("gutter");
 			<div class="relative w-full max-w-3xl">
 				<!-- Keep the housing above the sheet as it retracts into the slot. -->
 				<printer-shell class="printer-sticky sticky z-30 block">
-					<!-- Opaque desk behind the rounded housing masks paper during native
-					     scrolling. Sized to the housing: the desk behind it shows the same
-					     viewport-fixed texture, so a wider backdrop only adds horizontal
-					     overflow on narrow viewports. -->
+					<!-- Show the desk behind the rounded housing, leaving the feed slot open. -->
 					<div
 						aria-hidden="true"
-						class="page-grid pointer-events-none absolute inset-x-0 top-0 bottom-2"
+						class="printer-backdrop pointer-events-none absolute inset-x-0 top-0 bottom-2"
 					></div>
 					<Header showReadingProgress={showReadingProgress} />
 				</printer-shell>

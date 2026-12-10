@@ -57,40 +57,48 @@ html[data-theme="dark"] {
 	}
 }
 
-/* Industrial workbench grid background with a soft top glow. Used both as
-   the full-page desk (Base.astro) and as the opaque backdrop behind the
-   rounded housing that masks the scrolling paper. */
-.page-grid {
-	/* A shared viewport origin makes the housing backdrop match the desk. */
-	background-color: var(--printer-desk);
-	background-attachment: fixed;
-	background-image:
-		radial-gradient(at 50% 0%, rgba(255, 255, 255, 0.42) 0%, transparent 72%),
-		radial-gradient(ellipse at center, transparent 55%, rgb(0 0 0 / 4.5%)),
-		linear-gradient(rgba(0, 0, 0, 0.04) 1px, transparent 1px),
-		linear-gradient(90deg, rgba(0, 0, 0, 0.04) 1px, transparent 1px);
-	background-size:
-		100% 100%,
-		100% 100%,
-		40px 40px,
-		40px 40px;
-	/* Offset grid to prevent it from looking too rigid */
-	background-position:
-		0 0,
-		0 0,
-		13px 13px,
-		13px 13px;
-}
-html[data-theme="dark"] .page-grid {
-	background-image:
-		radial-gradient(
-			at 50% 0%,
-			color-mix(in oklab, var(--color-printer-accent) 5%, transparent) 0%,
-			transparent 60%
-		),
-		radial-gradient(ellipse at center, transparent 50%, rgb(0 0 0 / 28%)),
-		linear-gradient(rgba(255, 255, 255, 0.018) 1px, transparent 1px),
-		linear-gradient(90deg, rgba(255, 255, 255, 0.018) 1px, transparent 1px);
+/* Both copies of the desk share viewport coordinates. Keep the gradients on
+   fixed surfaces so scrolling the article can reuse the painted background. */
+@media screen {
+	.printer-backdrop {
+		clip-path: inset(0);
+	}
+
+	.page-grid::before,
+	.printer-backdrop::before {
+		content: "";
+		position: fixed;
+		inset: 0;
+		pointer-events: none;
+		background-color: var(--printer-desk);
+		background-image:
+			radial-gradient(at 50% 0%, rgba(255, 255, 255, 0.42) 0%, transparent 72%),
+			radial-gradient(ellipse at center, transparent 55%, rgb(0 0 0 / 4.5%)),
+			linear-gradient(rgba(0, 0, 0, 0.04) 1px, transparent 1px),
+			linear-gradient(90deg, rgba(0, 0, 0, 0.04) 1px, transparent 1px);
+		background-size:
+			100% 100%,
+			100% 100%,
+			40px 40px,
+			40px 40px;
+		/* Offset grid to prevent it from looking too rigid */
+		background-position:
+			0 0,
+			0 0,
+			13px 13px,
+			13px 13px;
+	}
+	html[data-theme="dark"] :is(.page-grid, .printer-backdrop)::before {
+		background-image:
+			radial-gradient(
+				at 50% 0%,
+				color-mix(in oklab, var(--color-printer-accent) 5%, transparent) 0%,
+				transparent 60%
+			),
+			radial-gradient(ellipse at center, transparent 50%, rgb(0 0 0 / 28%)),
+			linear-gradient(rgba(255, 255, 255, 0.018) 1px, transparent 1px),
+			linear-gradient(90deg, rgba(255, 255, 255, 0.018) 1px, transparent 1px);
+	}
 }
 
 .thermal-texture {

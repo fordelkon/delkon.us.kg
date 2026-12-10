@@ -12,12 +12,12 @@ const { items } = Astro.props;
 <button class="directory-trigger min-h-11 items-center gap-2 font-mono text-xs font-medium text-printer-ink" type="button" popovertarget="article-directory">
 	<span aria-hidden="true">☰</span> 本文目录
 </button>
-<article-directory id="article-directory" class="block text-printer-ink">
+<article-directory id="article-directory" popover="auto" class="block text-printer-ink">
 	<header class="flex items-center justify-between gap-4 border-b border-dashed border-(--receipt-rule) px-4">
 		<h2 class="font-serif text-base font-semibold">本文目录</h2>
 		<button class="directory-trigger min-h-11 min-w-11 items-center justify-center text-xl" aria-label="关闭目录" type="button" popovertarget="article-directory" popovertargetaction="hide">×</button>
 	</header>
-	<nav aria-label="本文目录" class="min-h-0 overflow-y-auto overscroll-contain p-3">
+	<nav aria-label="本文目录" class="min-h-0 p-3">
 		<ol>
 			{items.map((heading) => <TOCHeading heading={heading} />)}
 		</ol>
@@ -29,13 +29,19 @@ const { items } = Astro.props;
 		display: none;
 	}
 
-	.directory-trigger:has(+ article-directory[popover]),
-	article-directory[popover] .directory-trigger {
-		display: inline-flex;
+	@supports selector(:popover-open) {
+		.directory-trigger {
+			display: inline-flex;
+		}
+
+		article-directory[popover]:not(:popover-open) {
+			display: none;
+		}
 	}
 
-	article-directory[popover]:not(:popover-open) {
-		display: none;
+	article-directory:popover-open nav {
+		overflow-y: auto;
+		overscroll-behavior: contain;
 	}
 
 	article-directory:popover-open {
@@ -94,7 +100,6 @@ const { items } = Astro.props;
 	class ArticleDirectory extends HTMLElement {
 		connectedCallback() {
 			if (!("showPopover" in HTMLElement.prototype)) return;
-			this.popover = "auto";
 			this.addEventListener("toggle", this.onToggle);
 			this.addEventListener("click", this.onClick);
 			this.wide.addEventListener("change", this.onResize);
