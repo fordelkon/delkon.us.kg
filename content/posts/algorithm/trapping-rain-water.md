@@ -5,7 +5,7 @@ description: "LeetCode 42 的接雨水：用 Python 前后缀最大值直观计�
 tags: ["algorithm", "two-pointer", "python", "cpp"]
 ---
 
-[LeetCode 42. 接雨水](https://leetcode.cn/problems/trapping-rain-water/description/?envType=study-plan-v2&envId=top-100-liked)给定一排宽度为 1 的柱子，要求根据非负柱高数组 `height` 计算凹陷处的总水量。在 `[4, 0, 1, 3]` 中，右壁把水位限制在高度 3，水面再升高，水就会越过右壁流走。中间两列分别能存 3 格和 2 格水。[《盛最多水的容器》](/posts/algorithm/container-with-most-water/)计算两面外壁之间的矩形容量，这里还要扣除柱子本身占去的空间。
+[LeetCode 42. 接雨水](https://leetcode.cn/problems/trapping-rain-water/description/?envType=study-plan-v2&envId=top-100-liked)给定一排宽度为 1 的柱子，要求根据非负柱高数组 `height` 计算凹陷处的总水量。在 `[4, 0, 1, 3]` 中，右壁把水位限制在高度 3，水面再升高，水就会越过右壁流走。中间两列分别能存 3 格和 2 格水。[《盛最多水的容器：短板内移与候选排除》](/posts/algorithm/container-with-most-water/)计算两面外壁之间的矩形容量，这里还要扣除柱子本身占去的空间。
 
 ## Python：用前后缀最大值直接计算水深
 

@@ -125,7 +125,7 @@ public:
 
 两题的每次二分调用都把候选区间减半，时间复杂度为 $O(\log n)$；函数仅维护常数个下标变量且只读输入数组，辅助空间复杂度为 $O(1)$。
 
-在[《最长递增子序列：末尾最小值单调数组与二分替换》](/posts/algorithm/longest-increasing-subsequence/)中，将耐心排序的贪心过程从 $O(n^2)$ 压到 $O(n \log n)$ 所依赖的正是这里的 `lower_bound`；而当有序序列被折叠进二维行主序网格或沿某个旋转点切分为两段有序区间时，这一单调判定框架将分别演进为[《搜索二维矩阵：行主序映射与一维二分》](/posts/algorithm/search-a-2d-matrix/)与[《搜索旋转排序数组：先判断哪一半有序》](/posts/algorithm/search-in-rotated-sorted-array/)。
+在[《最长递增子序列：结尾状态转移与贪心二分分堆》](/posts/algorithm/longest-increasing-subsequence/)中，将耐心排序的贪心过程从 $O(n^2)$ 压到 $O(n \log n)$ 所依赖的正是这里的 `lower_bound`；而当有序序列被折叠进二维行主序网格或沿某个旋转点切分为两段有序区间时，这一单调判定框架将分别演进为[《搜索二维矩阵：行主序映射与一维二分》](/posts/algorithm/search-a-2d-matrix/)与[《搜索旋转排序数组：先判断哪一半有序》](/posts/algorithm/search-in-rotated-sorted-array/)。
 
 [^py-bisect]: [Python 文档：`bisect` — Array bisection algorithm](https://docs.python.org/3/library/bisect.html)——`bisect_left` 与 `bisect_right` 分别对应左闭右开语义下的 `lower_bound` 与 `upper_bound`。
 

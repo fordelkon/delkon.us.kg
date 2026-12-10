@@ -511,7 +511,7 @@ Hidden pi_ACD(F) violation: {A} -> {C}
 
 订单的成交价依赖交易明细，当前目录名依赖商品。分别存放这两类事实后，靠订单号、商品号就能无损拼回宽表。售后派单的取舍不同：按专员拆到 BCNF 可以免去重复的商品号，却失去了局部检查「同一客户同一商品只配一位专员」的能力。选 3NF 还是 BCNF，要看这条约束准备在哪里、以什么代价执行。
 
-逻辑表结构定型后，接下来有两条互补的阅读路线：顺着存储与执行引擎继续向下，可在[存储页、元组与堆文件布局](/posts/database-internals/storage-pages-tuples-heap-files/#槽位页与堆元组的物理布局)与[查询处理与执行](/posts/database-internals/query-processing-execution/#查询执行模型从-volcano-到向量化)观察这些规范化表如何装入数据页并经连接算子拼回；若面临频繁连接带来的读取延迟，则可先跳至专题篇[《反规范化与面向查询的建模》](/posts/database-internals/denormalization-query-oriented-modeling/#什么时候用冗余换读取建模与预算)，以本篇规范化模型作基准安全维护读副本。
+逻辑表结构定型后，接下来有两条互补的阅读路线：顺着存储与执行引擎继续向下，可在[存储页、元组与堆文件布局](/posts/database-internals/storage-pages-tuples-heap-files/#槽位页与堆元组的物理布局)与[查询处理与执行](/posts/database-internals/query-processing-execution/#查询执行模型从-volcano-到向量化)观察这些规范化表如何装入数据页并经连接算子拼回；若面临频繁连接带来的读取延迟，则可参看[什么时候用冗余换读取](/posts/database-internals/denormalization-query-oriented-modeling/#什么时候用冗余换读取建模与预算)，以本篇规范化模型作基准安全维护读副本。
 
 ## 延伸阅读
 

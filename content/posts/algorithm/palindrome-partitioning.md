@@ -18,7 +18,7 @@ tags: ["algorithm", "backtracking", "python", "cpp"]
 
 ## 区间 DP 预计算回文表
 
-如果每次枚举 `(start, end)` 都用双指针从两端向中间扫描校验回文，同一个子串 `s[l..r]` 会在不同前缀切分路径下被反复检查。借用[《最长回文子串：中心扩展与区间状态转移》](/posts/algorithm/longest-palindromic-substring/)中的区间性质，子串 `s[l..r]` 是回文串当且仅当：
+如果每次枚举 `(start, end)` 都用双指针从两端向中间扫描校验回文，同一个子串 `s[l..r]` 会在不同前缀切分路径下被反复检查。借用[《最长回文子串：区间长度扩展与中心扩散比对》](/posts/algorithm/longest-palindromic-substring/)中的区间性质，子串 `s[l..r]` 是回文串当且仅当：
 
 $$
 \textit{isPal}[l][r] = (s[l] == s[r]) \land \bigl(r - l \le 2 \lor \textit{isPal}[l + 1][r - 1]\bigr).

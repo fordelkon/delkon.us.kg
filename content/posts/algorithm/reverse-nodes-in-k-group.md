@@ -105,7 +105,7 @@ public:
 
 两版中每个完整组都经过一次探测和一次反转，不完整的尾部只探测一次，所以时间复杂度为 $O(n)$，辅助空间为 $O(1)$。C++ 版使用栈上自动存储期的局部哨兵并减少了每组的连接写入，两版的渐近复杂度相同[^cpp-storage-duration]；具体运行时间仍需测量。
 
-[LeetCode 24. 两两交换链表中的节点](https://leetcode.cn/problems/swap-nodes-in-pairs/description/?envType=study-plan-v2&envId=top-100-liked)就是 $k = 2$ 的特例。若每翻转一组就递归处理余下链表，并采用迭代的组内反转，在不依赖尾调用优化时，递归深度与完整组数成正比，为 $O(n/k)$；若组内反转也递归，还须另计其栈空间。[《从调用栈理解递归》的线性递归分析](/posts/understanding-recursion/#线性递归一个子问题进入与返回)解释了一般的栈帧开销，这里的组数界限则来自每次消耗 $k$ 个节点。本文采用[哨兵节点](/posts/algorithm/add-two-numbers/#哨兵节点消除首节点特判)与迭代反转，只保留常数深度的函数调用。
+[LeetCode 24. 两两交换链表中的节点](https://leetcode.cn/problems/swap-nodes-in-pairs/description/?envType=study-plan-v2&envId=top-100-liked)就是 $k = 2$ 的特例。若每翻转一组就递归处理余下链表，并采用迭代的组内反转，在不依赖尾调用优化时，递归深度与完整组数成正比，为 $O(n/k)$；若组内反转也递归，还须另计其栈空间。[线性递归的调用栈分析](/posts/understanding-recursion/#线性递归一个子问题进入与返回)解释了一般的栈帧开销，这里的组数界限则来自每次消耗 $k$ 个节点。本文采用[哨兵节点](/posts/algorithm/add-two-numbers/#哨兵节点消除首节点特判)与迭代反转，只保留常数深度的函数调用。
 
 [^python-assign]: [Python 文档：赋值语句](https://docs.python.org/3/reference/simple_stmts.html#assignment-statements)——说明赋值语句会先对右侧表达式列表完整求值，再从左到右依次绑定给目标变量。
 

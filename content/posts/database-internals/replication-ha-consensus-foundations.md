@@ -82,7 +82,7 @@ flowchart TB
   class visible result
 ```
 
-设订单 42 的提交记录末尾在 `0/3004B78`。`write_lsn` 越过该位置，仅说明字节写入备库内核页缓存，掉电仍可能丢失；`flush_lsn` 越过该位置且开启 `fsync=on`，证明这笔事务已在备库持久化，宕机后可用于恢复，但此时只读 SQL 仍可能查不到它；只有 `replay_lsn` 也越过 `0/3004B78`，备库恢复进程才把页变更和事务提交位应用到位，此后新开启的查询快照才能看见订单 42[^stats][^standby]。这与我们在[《传输层》](/posts/networking/transport-tcp-udp-socket-quic/#tcp-的序号确认与重传)区分「TCP 收到 ACK」和「应用进程处理完数据」是同一层边界。
+设订单 42 的提交记录末尾在 `0/3004B78`。`write_lsn` 越过该位置，仅说明字节写入备库内核页缓存，掉电仍可能丢失；`flush_lsn` 越过该位置且开启 `fsync=on`，证明这笔事务已在备库持久化，宕机后可用于恢复，但此时只读 SQL 仍可能查不到它；只有 `replay_lsn` 也越过 `0/3004B78`，备库恢复进程才把页变更和事务提交位应用到位，此后新开启的查询快照才能看见订单 42[^stats][^standby]。这与 [TCP 的确认机制](/posts/networking/transport-tcp-udp-socket-quic/#tcp-的序号确认与重传)类似。收到 ACK 说明对端 TCP 已收到相应字节，应用进程可能还没读取它们。
 
 ### 字节积压、延迟统计与热备查询冲突
 
@@ -140,7 +140,7 @@ $$
 | 单调读 | 连续两次刷新打到不同备库，状态在已付和待付间回跳 | 会话上下文记录已见最高 LSN（或在同一时间线上固定到同一健康副本），要求 `replay_lsn >= session_lsn` |
 | 一致前缀读 | 跨异步通道传播的问答出现「先见回答、不见问题」 | 单分片保提交序；跨分片附带因果版本向量或汇入统一日志[^terry13][^ddia] |
 
-使用 PostgreSQL LSN 令牌检查读备库进度时需要注意两项边界：第一，`pg_current_wal_flush_lsn()` 在主库完成本地同步提交后采样，是本次提交位置的保守上界（异步提交还可能尚未刷盘），可能高于你自己的提交记录，等待备库需带时间线校验与极短超时预算（如 50 ms 后兜底回主库），否则慢备库会反噬接口延迟[^admin]；第二，即使备库在后台追平越过了 `token`，备库上已经取得的 `REPEATABLE READ` 快照仍然固定（PostgreSQL 18 热备不支持 `SERIALIZABLE`）[^hotstandby]，仍停留在最初获取快照时的可见边界上（参见[《快照结构与元组可见性判定》](/posts/database-internals/mvcc-snapshot-isolation-ssi/#快照结构与元组可见性判定)）[^snap]。
+使用 PostgreSQL LSN 令牌检查读备库进度时需要注意两项边界：第一，`pg_current_wal_flush_lsn()` 在主库完成本地同步提交后采样，是本次提交位置的保守上界（异步提交还可能尚未刷盘），可能高于你自己的提交记录，等待备库需带时间线校验与极短超时预算（如 50 ms 后兜底回主库），否则慢备库会反噬接口延迟[^admin]；第二，即使备库在后台追平越过了 `token`，备库上已经取得的 `REPEATABLE READ` 快照仍然固定（PostgreSQL 18 热备不支持 `SERIALIZABLE`）[^hotstandby]，仍停留在最初获取快照时的可见边界上（参见[快照结构与元组可见性判定](/posts/database-internals/mvcc-snapshot-isolation-ssi/#快照结构与元组可见性判定)）[^snap]。
 
 ## 故障切换、时间线对齐与脑裂围栏
 
