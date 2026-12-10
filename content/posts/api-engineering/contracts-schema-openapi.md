@@ -9,8 +9,6 @@ tags: ["api"]
 
 [第一篇的订单资源](/posts/api-engineering/boundaries-design-principles/#写入哪些字段读取哪些字段)可以继续细分为可独立替换的备注 `/orders/ord_1001/note`。OpenAPI 描述请求、响应和[问题详情](/posts/api-engineering/boundaries-design-principles/#客户端错误分层与-rfc-9457-问题详情)，`If-Match` 则把乙读取时的版本带回服务器。
 
-<span id="用-openapi-描述可观察行为"></span>
-
 ## 用 OpenAPI 3.1 描述可观察行为
 
 **接口契约**（interface contract）约定调用方实际能观察到的行为。读取备注时返回 JSON 正文和强 `ETag`。替换备注时，客户端要发送合法 JSON 和 `If-Match`。成功响应是带新 `ETag` 的 `204`，失败响应用 `application/problem+json` 说明原因[^problem]。
@@ -109,8 +107,6 @@ components:
 
 要扩展这个基类，先移除基类里的 `additionalProperties: false`，再在包含 `allOf` 的外层声明 `unevaluatedProperties: false`。外层会参考各成功分支已评估的属性，仅拒绝仍未由任何分支处理的字段。若保留内层的封闭约束，基类就会先拒绝新增字段[^json]。写端可用它及早发现拼写错误。读端是否接受新响应字段，参见[第六篇的宽容读取器](/posts/api-engineering/versioning-backward-compatibility/)。
 
-<span id="条件写把版本带到更新点"></span>
-
 ## 条件写：把版本号带到原子更新点
 
 **实体标签**（entity tag，ETag）标识资源选定表述的特定版本。客户端先 `GET` 拿到强标签 `ETag: "v1"`，更新时带上 `If-Match: "v1"`。RFC 9110 §8.8.3.2 规定 **`If-Match` 必须采用强比较函数**：哪怕弱标签 `W/"v1"` 与强标签 `"v1"` 的主体字符相同，强比较也一律判定不匹配[^if-match]。`If-Match` 也可以列出多个标签，其中任一个与当前强标签匹配即可。`*` 单独使用时只检查资源是否有当前表述。要避免覆盖其他客服刚保存的备注，应发送读取时取得的具体标签。读缓存常用的 `If-None-Match` 与 `304 Not Modified` 则采用弱比较，见[HTTP 缓存与 Cookie](/posts/networking/http-evolution-tls-handshake-https/#http-缓存与-cookie)。
@@ -138,8 +134,6 @@ flowchart TB
 - OpenAPI 静态破坏性检查（如 `oasdiff`）：在 Pull Request 阶段对比基准与新版本 OpenAPI 文档，自动拦截删除端点、新增必填请求字段、删除必填响应字段或收窄请求枚举等破坏性变更[^oasdiff]。
 - **消费者驱动契约测试**（consumer-driven contract testing，CDC）。以 Pact 为例，前端测试运行调用并记录实际依赖的请求和响应，例如 `412` 正文有哪些字段。服务端 CI 对真实实现回放这些交互[^pact]。
 - **双向契约测试**（bi-directional contract testing，BDCT）。服务端用自己的测试验证实现符合 OpenAPI，PactFlow 再比较消费者契约与提供端 OpenAPI 是否相容；比较结果依赖服务端自验能否覆盖实际行为[^pact]。
-
-<span id="实验错在版本还是错在内容"></span>
 
 ### 实验：过期写入是否改变了备注？
 

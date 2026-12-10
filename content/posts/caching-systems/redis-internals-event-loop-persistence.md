@@ -23,8 +23,6 @@ tags: [caching, database]
 
 `TYPE` 报告键的逻辑类型。`OBJECT ENCODING` 可以区分 `listpack` 和 `hashtable` 等内部表示，单键占用的字节数则要用 `MEMORY USAGE` 估计[^encoding][^usage]。
 
-<span id="五类对象的内部编码与不可逆升级"></span>
-
 ### 五类对象的内部编码与转换条件
 
 Redis 7.2.4 为五类常用逻辑结构各自配备了面向小对象和大规模数据的内部编码：
@@ -98,8 +96,6 @@ flowchart TB
   class parent,child actor
   class live,snapshot result
 ```
-
-<span id="对照实验后台保存期间的写延迟"></span>
 
 ### 实验：并发写入与 BGSAVE 的 COW 观测
 

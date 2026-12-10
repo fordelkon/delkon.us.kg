@@ -63,8 +63,6 @@ service Orders {
 - `FieldMask` 把「要更新哪些路径」独立于字段值表达。接口可以要求掩码；若约定省略掩码表示更新全部字段，旧客户端写回时可能重置自己不认识的新字段。见[局部更新](/posts/api-engineering/boundaries-design-principles/#merge-patch-与-json-patch以及-patch-原子性)[^wkt]。
 - 删除字段后，用 `reserved` 防止再次分配旧编号和旧名字。编号关系到二进制解码；保留名字防止将来误用同名字段，但不能让旧 JSON 自动通过新模式的校验[^proto3]。
 
-<span id="调用生命周期流与截止时间"></span>
-
 ## gRPC 消息如何经过 HTTP/2
 
 gRPC over HTTP/2 的一次调用尝试占一条 HTTP/2 流。每个方向可以发送一条消息，也可以是一串消息，因此有一元、服务端流、客户端流和双向流四种方法。同一次调用中，每个方向的消息保序；订阅中断后从哪条事件接着读，要由应用约定[^core][^wire]。

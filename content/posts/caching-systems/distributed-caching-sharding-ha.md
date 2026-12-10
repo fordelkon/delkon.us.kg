@@ -31,8 +31,6 @@ Redis Cluster 对键名字节计算 `CRC16/XMODEM`，再对 16,384 取模。若�
 
 可在任意集群节点查询 `CLUSTER KEYSLOT card:{A17}` 和 `CLUSTER KEYSLOT price:{A17}`，结果均为 6797；`card:{B09}` 的结果是 4386。标签的粒度也决定了可迁移的最小业务单元。把整家店铺共用一个标签，会使它的流量集中到一个槽；只有确需联合操作的键才值得同槽。另见[热键流量与回源预算](/posts/caching-systems/cache-failures-thundering-herd-hotkeys/#热键流量与回源预算用尽后的兜底)。
 
-<span id="在六节点实验里分清-moved-与-ask"></span>
-
 ## 在线扩缩容与六节点实验：分清 MOVED 与 ASK
 
 拓扑稳定时，客户端可以按照本地的槽表直接找到主节点。**在线迁槽**（live resharding）期间，一批槽正从主节点 A 迁向 B，路由还可能指向原节点，键却已经迁走。

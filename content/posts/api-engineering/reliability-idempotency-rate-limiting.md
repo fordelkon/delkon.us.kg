@@ -13,7 +13,7 @@ tags: ["api", "concurrency"]
 
 [条件写](/posts/api-engineering/contracts-schema-openapi/#条件写把版本号带到原子更新点)和幂等键回答不同的问题。修改已有订单时，`If-Match` 检查客服读到的版本是否仍然有效。创建订单时，幂等键帮助找回同一次购买的结果。无论用哪种契约，数据库都要在提交处原子地落实检查。
 
-这里采用 IETF 幂等键草案第 09 版的结构化字符串语法，例如 `Idempotency-Key: "purchase-812"`。服务端先完成[当前请求的身份与权限检查](/posts/api-engineering/authentication-authorization-sessions/#对象级访问控制)，再用调用方所属租户、操作和键查找记录；租户内需要隔离的调用者也应计入作用域。将通过校验的商品、数量、币种等业务字段组成**请求指纹**（request fingerprint）。字段可直接比较，多种序列化会表达同一意图时，应先约定规范化规则[^idemp-draft]。
+这里采用 IETF 幂等键草案第 09 版的结构化字符串语法，例如 `Idempotency-Key: "purchase-812"`。服务端先完成[当前请求的身份与权限检查](/posts/api-engineering/authentication-authorization-sessions/#访问控制三元组bolabflabopla-与游标鉴权闭环)，再用调用方所属租户、操作和键查找记录；租户内需要隔离的调用者也应计入作用域。将通过校验的商品、数量、币种等业务字段组成**请求指纹**（request fingerprint）。字段可直接比较，多种序列化会表达同一意图时，应先约定规范化规则[^idemp-draft]。
 
 | 本接口收到的请求 | 响应与下一步 |
 | :--- | :--- |
@@ -50,8 +50,6 @@ sequenceDiagram
 ```
 
 若外部操作可异步执行，可在订单事务内同时登记[待发送事件](/posts/database-internals/denormalization-query-oriented-modeling/#双写原子性陷阱与事务发件箱)。消息可能重复投递，消费者仍须识别同一操作。
-
-<span id="本地响应丢失和并发重试实验"></span>
 
 ## 实验：回执丢了，库里有几张单
 

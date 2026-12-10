@@ -33,9 +33,9 @@ order:
 ## 按问题选读
 
 - 两名客服先后保存备注，为什么第二次会失败？先读[资源建模与 HTTP 状态](/posts/api-engineering/boundaries-design-principles/)，再看[条件写](/posts/api-engineering/contracts-schema-openapi/#条件写把版本号带到原子更新点)如何在数据库更新时核对版本。两份请求都可以符合 Schema。
-- 翻到下一页时，列表和权限都变了怎么办？[键集分页](/posts/api-engineering/pagination-filtering-batch-queries/)解释下一页从哪条记录继续，[对象级访问控制](/posts/api-engineering/authentication-authorization-sessions/#对象级访问控制)解释这一刻调用方还能看哪些订单。
+- 翻到下一页时，列表和权限都变了怎么办？[键集分页](/posts/api-engineering/pagination-filtering-batch-queries/)解释下一页从哪条记录继续，[对象级访问控制](/posts/api-engineering/authentication-authorization-sessions/#访问控制三元组bolabflabopla-与游标鉴权闭环)解释这一刻调用方还能看哪些订单。
 - 流里已经收到一条订单，整次调用成功了吗？[gRPC 调用生命周期](/posts/api-engineering/rpc-grpc-protobuf-http2-contracts/)区分单条消息和最终状态。[超时与幂等重试](/posts/api-engineering/reliability-idempotency-rate-limiting/)继续讨论客户端停止等待后，怎样处理结果未知的写入。
-- 旧客户端能解码新响应，为什么小票金额仍然有错？用[多版本客户端回归实验](/posts/api-engineering/versioning-backward-compatibility/#多版本客户端回归实验)核对旧收银台实际读到的单位和金额。
+- 旧客户端能解码新响应，为什么小票金额仍然有错？用[多版本客户端回归实验](/posts/api-engineering/versioning-backward-compatibility/#实验旧收银台还能打印正确金额吗)核对旧收银台实际读到的单位和金额。
 
 ## 本地实验
 

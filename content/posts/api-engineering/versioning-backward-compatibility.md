@@ -89,8 +89,6 @@ Link: </guides/orders-v2>; rel="deprecation", </guides/orders-v2-sunset>; rel="s
 从文档删除版本后，也要检查生产网关是否还在接收它的流量。旧版本可能访问同一生产库，却缺少后来新增的[对象级鉴权](/posts/api-engineering/authentication-authorization-sessions/#访问控制三元组bolabflabopla-与游标鉴权闭环)和[限流规则](/posts/api-engineering/reliability-idempotency-rate-limiting/)[^owasp-api9]。退役前用版本清单核对调用方和流量，观测期要覆盖月底批处理等低频调用。
 :::
 
-<span id="多版本客户端回归实验"></span>
-
 ## 实验：旧收银台还能打印正确金额吗？
 
 这里用 Python 字典表示已经解码的 JSON。两版响应都从上游已校验的计价结果生成：金额是非负整数，币种限于 `CNY` 或 `USD`，最小单位分别是分和美分。旧收银台按契约把每个整数分打印为人民币。测试预期来自商品单价 24.50 元和数量 2，独立于生成响应的代码。保存为 `receipt.py`，运行 `python receipt.py`。

@@ -13,7 +13,7 @@ tags: ["api", "networking", "go"]
 
 **资源**（resource）是由标识指向、可随时间变化的概念，**表述**（representation）是某次请求或响应传递的内容与元数据。Fielding 在 REST 论文中区分了两者。`/orders/ord_1001` 始终指向同一张订单。订单可以从 `pending` 变为 `paid`，存储也可以从单表拆成订单表和明细表，资源标识仍然有效[^fielding]。
 
-假设表里的 `internal_id = 42` 关联明细，`status_code = 2` 表示已付款。一旦客户端依赖 `status_code == 2`，重排内部枚举也会变成接口变更。这里用公开编号 `"ord_1001"` 与客户端交互，由服务端将状态码翻译成 `paid`。创建订单时，客户端提交商品和数量，金额由服务端查价计算。每次通过公开编号访问订单，还要做[对象级访问检查](/posts/api-engineering/authentication-authorization-sessions/#对象级访问控制)。
+假设表里的 `internal_id = 42` 关联明细，`status_code = 2` 表示已付款。一旦客户端依赖 `status_code == 2`，重排内部枚举也会变成接口变更。这里用公开编号 `"ord_1001"` 与客户端交互，由服务端将状态码翻译成 `paid`。创建订单时，客户端提交商品和数量，金额由服务端查价计算。每次通过公开编号访问订单，还要做[对象级访问检查](/posts/api-engineering/authentication-authorization-sessions/#访问控制三元组bolabflabopla-与游标鉴权闭环)。
 
 ### 写入哪些字段，读取哪些字段
 

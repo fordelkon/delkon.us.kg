@@ -11,8 +11,6 @@ tags: [caching, database, python]
 
 ## 全链路观测口径：请求账本、条件命中与直方图
 
-<span id="一次商品读取要记几本账"></span>
-
 ### 四层请求账本与条件命中
 
 一次请求可能重试多次，多个请求也可能共享一次[同键加载](/posts/caching-systems/cache-failures-thundering-herd-hotkeys/#合并同键在途加载singleflight-与取消隔离)。入口按请求统计结果，应用在每次真正发起查询时递增 `origin_calls`。用追踪 ID 抽样串起两层记录，把共享加载关联到各等待者。监控指标按路径和结果聚合，逐请求的 ID 留在追踪记录里。

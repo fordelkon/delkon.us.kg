@@ -13,8 +13,6 @@ tags: ["algorithm", "graph", "python", "cpp"]
 
 题目保证 `word` 和 `prefix` 仅由小写英文字母组成，长度在 $[1, 2000]$ 之间，三类操作总调用次数不超过 $3 \times 10^4$。
 
-<span id="为什么哈希集合无法替代前缀树"></span>
-
 ## 整词查找与前缀查找
 
 在[《字母异位词分组：排序签名、频次元组与质数哈希》](/posts/algorithm/group-anagrams/)和[《单词拆分：前缀可行性转移与子串查找成本》](/posts/algorithm/word-break/)中，我们看到哈希表非常擅长**整词精确查找**：给定完整字符串 `word`，平均 $O(\lvert\text{word}\rvert)$ 即可算出哈希并完成比对。
