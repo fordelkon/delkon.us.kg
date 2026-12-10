@@ -157,7 +157,6 @@ const stylesheets = contentStyles(contentFrontmatter, {
 
 	.article-tools[data-show="false"] {
 		visibility: hidden;
-		opacity: 0;
 	}
 
 	.directory-shortcut {
@@ -169,16 +168,6 @@ const stylesheets = contentStyles(contentFrontmatter, {
 			.directory-shortcut {
 				display: inline-flex;
 			}
-		}
-	}
-
-	@media (prefers-reduced-motion: no-preference) {
-		.article-tools {
-			transition: opacity 150ms, translate 150ms ease-out, visibility 150ms;
-		}
-		.article-tools[data-show="false"] {
-			pointer-events: none;
-			translate: 0 0.375rem;
 		}
 	}
 </style>

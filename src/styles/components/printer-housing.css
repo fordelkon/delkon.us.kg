@@ -20,10 +20,6 @@
 	--paper-min-height: 50svh;
 
 	--paper-shadow: 0 4px 12px rgb(0 0 0 / 15%), 0 1px 2px rgb(0 0 0 / 10%);
-	/* Filter the sheet so the shadow traces the torn
-	   bottom teeth cleanly without leaving a flat stripe above them. */
-	--paper-drop-shadow: drop-shadow(0 4px 12px rgba(0, 0, 0, 0.15))
-		drop-shadow(0 1px 2px rgba(0, 0, 0, 0.1));
 	--paper-edge-shadow: drop-shadow(0 2px 3px rgb(0 0 0 / 20%));
 	--feed-lip-shadow: rgb(0 0 0 / 12%);
 	--printer-key-size: 2.5rem;
@@ -39,8 +35,6 @@
 html[data-theme="dark"] {
 	--paper-dot-ink: rgb(255 255 255 / 1.8%);
 	--paper-shadow: 0 8px 24px rgb(0 0 0 / 52%), 0 1px 3px rgb(0 0 0 / 35%);
-	--paper-drop-shadow: drop-shadow(0 8px 24px rgba(0, 0, 0, 0.52))
-		drop-shadow(0 1px 3px rgba(0, 0, 0, 0.35));
 	--paper-edge-shadow: drop-shadow(0 2px 3px rgb(0 0 0 / 55%));
 	--feed-lip-shadow: rgb(0 0 0 / 58%);
 }
@@ -51,9 +45,9 @@ html[data-theme="dark"] {
 	}
 }
 
-@media (min-width: 48rem) {
+@media screen and (min-width: 48rem) {
 	.paper-sheet {
-		filter: var(--paper-drop-shadow);
+		box-shadow: var(--paper-shadow);
 	}
 }
 
@@ -156,13 +150,8 @@ html[data-theme="dark"] {
 	background-size: 12px 12px;
 	background-position: 0 0;
 	color: var(--color-printer-paper);
-}
-
-@media (width < 48rem) {
-	/* Filter only the torn edge on narrow screens to bound the painted area. */
-	.paper-edge-bottom::after {
-		filter: var(--paper-edge-shadow);
-	}
+	/* Only the teeth need an outline that follows transparent pixels. */
+	filter: var(--paper-edge-shadow);
 }
 
 /* Printer header housing shadow */
@@ -292,7 +281,7 @@ html[data-theme="dark"] .printer-led {
 
 	/* History traversal restores the sheet at its reading position. */
 	.paper-feed {
-		animation: paper-feed 450ms linear both;
+		animation: paper-feed 450ms linear;
 	}
 	html.paper-fed .paper-feed {
 		animation: none;

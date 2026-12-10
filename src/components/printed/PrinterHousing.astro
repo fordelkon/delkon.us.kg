@@ -114,6 +114,9 @@ const { showReadingProgress } = Astro.props;
 					// Ignore storage restrictions and fall through to single playback.
 				}
 
+				// Yield the header to reading, including while the animation module loads.
+				document.addEventListener("scroll", finish, { once: true, passive: true, signal: lifetime.signal });
+
 				try {
 					const { animateBrand } = await import("./brand-motion");
 
@@ -131,12 +134,14 @@ const { showReadingProgress } = Astro.props;
 				}
 			};
 
-			motion.addEventListener("change", sync, { signal: lifetime.signal });
-			this.cleanup = () => {
+			const finish = () => {
 				lifetime.abort();
 				stop?.();
+				stop = undefined;
 			};
 
+			motion.addEventListener("change", sync, { signal: lifetime.signal });
+			this.cleanup = finish;
 			void sync();
 		}
 

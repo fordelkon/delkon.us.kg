@@ -17,6 +17,8 @@
 
 /* Match the cascade level of Expressive Code's scrollbar reset. */
 .expressive-code .frame > pre {
+	/* Rounded scroll containers make Chromium hit-test wheel input on the main thread. */
+	border-radius: 0;
 	scrollbar-color: color-mix(in oklab, var(--color-printer-ink) 55%, transparent) transparent;
 }
 
