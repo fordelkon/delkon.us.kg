@@ -31,6 +31,7 @@ import { scene as scheduling } from "./scheduling.ts";
 import { scene as sortList } from "./sort-list.ts";
 import { scene as subsetUpdateOrder } from "./subset-update-order.ts";
 import { scene as threeWayPartition } from "./three-way-partition.ts";
+import { scene as topKElements } from "./top-k-elements.ts";
 import { scene as trappingWaterPointers } from "./trapping-water-pointers.ts";
 import { scene as traversalRootSpan } from "./traversal-root-span.ts";
 import { DIAGRAM_HEIGHT, DIAGRAM_WIDTH, NODE_HEIGHT, type Scene } from "./types.ts";
@@ -72,6 +73,7 @@ const scenes = {
 	"sort-list": sortList,
 	"subset-update-order": subsetUpdateOrder,
 	"three-way-partition": threeWayPartition,
+	"top-k-elements": topKElements,
 	"trapping-water-pointers": trappingWaterPointers,
 	"traversal-root-span": traversalRootSpan,
 	"valid-parentheses": validParentheses,

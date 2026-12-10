@@ -20,6 +20,7 @@ const figures = new Map<string, SceneId>([
 	["algorithm/sliding-window-maximum", "window-dominance"],
 	["algorithm/sort-colors", "three-way-partition"],
 	["algorithm/sort-list", "sort-list"],
+	["algorithm/top-k-elements", "top-k-elements"],
 	["algorithm/trapping-rain-water", "trapping-water-pointers"],
 	["algorithm/valid-parentheses", "valid-parentheses"],
 	["api-engineering/contracts-schema-openapi", "api-conditional-write"],
