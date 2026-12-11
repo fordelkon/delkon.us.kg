@@ -18,6 +18,7 @@ const figures = new Map<string, SceneId>([
 	["algorithm/reverse-nodes-in-k-group", "reverse-nodes-in-k-group"],
 	["algorithm/rotting-oranges", "multi-source-bfs"],
 	["algorithm/search-a-2d-matrix-ii", "saddle-search"],
+	["algorithm/search-in-rotated-sorted-array", "rotated-array-search"],
 	["algorithm/sliding-window-maximum", "window-dominance"],
 	["algorithm/sort-colors", "three-way-partition"],
 	["algorithm/sort-list", "sort-list"],

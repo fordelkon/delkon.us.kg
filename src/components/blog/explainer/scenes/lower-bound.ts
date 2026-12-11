@@ -70,12 +70,10 @@ function trace(target: number) {
 
 export const scene = {
 	...example(
-		"lower_bound 怎样找到第一个大于等于目标值的位置？",
+		`lower_bound 二分查找，数组 [${values.join(", ")}]，初始区间 [0, ${values.length})`,
 		"括线覆盖本轮要检查的元素 [lo, hi)，方格下方是下标。最后一帧的箭头指向插入位置。",
 		136,
 		...targets.flatMap(trace),
 	),
-	introduction:
-		"数组为 [1, 3, 5, 5, 5, 8, 9]，初始区间为 [0, 7)。查找 5 时，中点恰好是第二个 5。换成 6 或 10，最后会停在哪个插入位置？",
 	control: { label: "目标值", options: targets.map(String) },
 };

@@ -27,6 +27,7 @@ import { scene as packetJourney } from "./packet-journey.ts";
 import { scene as palindromeLinkedList } from "./palindrome-linked-list.ts";
 import { scene as recursionStack } from "./recursion-stack.ts";
 import { scene as reverseNodesInKGroup } from "./reverse-nodes-in-k-group.ts";
+import { scene as rotatedArraySearch } from "./rotated-array-search.ts";
 import { scene as saddleSearch } from "./saddle-search.ts";
 import { scene as scheduling } from "./scheduling.ts";
 import { scene as sortList } from "./sort-list.ts";
@@ -70,6 +71,7 @@ const scenes = {
 	"palindrome-linked-list": palindromeLinkedList,
 	"recursion-stack": recursionStack,
 	"reverse-nodes-in-k-group": reverseNodesInKGroup,
+	"rotated-array-search": rotatedArraySearch,
 	"saddle-search": saddleSearch,
 	scheduling,
 	"sort-list": sortList,
