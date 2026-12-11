@@ -5,6 +5,7 @@ const figures = new Map<string, SceneId>([
 	["algorithm/container-with-most-water", "container-short-wall"],
 	["algorithm/course-schedule", "course-schedule"],
 	["algorithm/decode-string", "decode-string"],
+	["algorithm/find-first-and-last-position-of-element-in-sorted-array", "lower-bound"],
 	["algorithm/find-median-from-data-stream", "dual-heap-median"],
 	["algorithm/find-the-duplicate-number", "duplicate-index-cycle"],
 	["algorithm/largest-rectangle-in-histogram", "monotonic-stack-window"],

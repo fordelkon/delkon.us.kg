@@ -18,6 +18,7 @@ import { scene as duplicateIndexCycle } from "./duplicate-index-cycle.ts";
 import { scene as heapSlotCompaction } from "./heap-slot-compaction.ts";
 import { scene as linkedListCycleIi } from "./linked-list-cycle-ii.ts";
 import { scene as linkedListIntersection } from "./linked-list-intersection.ts";
+import { scene as lowerBound } from "./lower-bound.ts";
 import { scene as monotonicStackWindow } from "./monotonic-stack-window.ts";
 import { scene as multiSourceBfs } from "./multi-source-bfs.ts";
 import { scene as mvccOrderSnapshot } from "./mvcc-order-snapshot.ts";
@@ -60,6 +61,7 @@ const scenes = {
 	"heap-slot-compaction": heapSlotCompaction,
 	"linked-list-cycle-ii": linkedListCycleIi,
 	"linked-list-intersection": linkedListIntersection,
+	"lower-bound": lowerBound,
 	"monotonic-stack-window": monotonicStackWindow,
 	"multi-source-bfs": multiSourceBfs,
 	"mvcc-order-snapshot": mvccOrderSnapshot,
