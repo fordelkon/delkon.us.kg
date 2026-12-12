@@ -25,24 +25,13 @@ const stickers = [
 </housing-stickers>
 
 <script>
-	import { bindHousingDrag } from "./housing-sticker-drag";
+	import { defineStickerControls } from "./sticker-controls";
 
-	class HousingStickers extends HTMLElement {
-		private cleanup: (() => void) | undefined;
-
-		connectedCallback(): void {
-			this.cleanup?.();
-			this.cleanup = bindHousingDrag(this);
-		}
-
-		disconnectedCallback(): void {
-			this.cleanup?.();
-		}
-	}
-
-	if (!customElements.get("housing-stickers")) {
-		customElements.define("housing-stickers", HousingStickers);
-	}
+	defineStickerControls(
+		"housing-stickers",
+		"(min-width: 40rem)",
+		async () => (await import("./housing-sticker-drag")).bindHousingDrag,
+	);
 </script>
 
 <style>
@@ -127,13 +116,15 @@ const stickers = [
 		}
 	}
 
-	@media (min-width: 40rem) and (max-resolution: 1dppx) {
+	/* A 24px decal needs 36 source pixels at 1.5x and 48 at 2x.
+	   Leave headroom for the small rotation on each print. */
+	@media (min-width: 40rem) and (max-resolution: 1.5dppx) {
 		housing-stickers button > span {
 			background-image: var(--sticker-image-44w);
 		}
 	}
 
-	@media (min-width: 40rem) and (min-resolution: 1.5dppx) {
+	@media (min-width: 40rem) and (min-resolution: 2.5dppx) {
 		housing-stickers button > span {
 			background-image: var(--sticker-image-112w);
 		}

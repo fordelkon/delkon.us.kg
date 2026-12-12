@@ -1,6 +1,15 @@
 ---
 import ProjectLink from "@/components/about/ProjectLink.astro";
 import SocialList from "@/components/SocialList.astro";
+import airiIcon from "../../../public/icons/airi.png";
+import arxivIcon from "../../../public/icons/arxiv.png";
+import claudeCodeIcon from "../../../public/icons/claude-code.png";
+import githubIcon from "../../../public/icons/github.png";
+import glmIcon from "../../../public/icons/glm.png";
+import magpieIcon from "../../../public/icons/magpie.png";
+import micoIcon from "../../../public/icons/mico.png";
+import openaiIcon from "../../../public/icons/openai.png";
+import tauriEegIcon from "../../../public/icons/tauri-eeg.png";
 ---
 
 <div class="receipt-reading-copy font-serif leading-[1.8] text-pretty text-printer-ink [&>p]:max-w-(--receipt-lede-measure) [&>p+p]:mt-4">
@@ -12,9 +21,9 @@ import SocialList from "@/components/SocialList.astro";
 	<p>
 		目前围绕这一方向开发实验框架
 		KGee（尚未公开），并复现{" "}
-		<ProjectLink href="https://arxiv.org/abs/2308.13234" icon="/icons/arxiv.png" name="NICE" />、
-		<ProjectLink href="https://arxiv.org/abs/2403.07721" icon="/icons/arxiv.png" name="ATMS" />、
-		<ProjectLink href="https://arxiv.org/abs/2603.22721" icon="/icons/arxiv.png" name="HyFI" />{" "}
+		<ProjectLink href="https://arxiv.org/abs/2308.13234" icon={arxivIcon} name="NICE" />、
+		<ProjectLink href="https://arxiv.org/abs/2403.07721" icon={arxivIcon} name="ATMS" />、
+		<ProjectLink href="https://arxiv.org/abs/2603.22721" icon={arxivIcon} name="HyFI" />{" "}
 		等已发表方法作为对照。
 	</p>
 	<p>
@@ -23,28 +32,28 @@ import SocialList from "@/components/SocialList.astro";
 	</p>
 	<p>
 		真正带我走进网页开发和跨平台软件开发的，是{" "}
-		<ProjectLink href="https://github.com/moeru-ai/airi" icon="/icons/airi.png" name="airi" />
+		<ProjectLink href="https://github.com/moeru-ai/airi" icon={airiIcon} name="airi" />
 		，一个 3D 模型聊天桌宠项目——偶然发现它时，它已经用 Web 技术把我一直想做的事做了出来，我也在里面贡献了自己的第一个
 		commit。现在平时就用 Electron 和 Tauri 做跨平台软件，EEG 范式调控软件{" "}
 		<ProjectLink
 			href="https://github.com/fordelkon/tauri-eeg"
-			icon="/icons/tauri-eeg.png"
+			icon={tauriEegIcon}
 			name="tauri-eeg"
 		/>{" "}
 		就是我目前的横向项目；对 Agent 开发也很感兴趣，正在实现{" "}
-		<ProjectLink href="https://github.com/fordelkon/mico" icon="/icons/mico.png" name="mico" />
+		<ProjectLink href="https://github.com/fordelkon/mico" icon={micoIcon} name="mico" />
 		，希望它后续能真正与数字人结合起来，顺便学习 agent 开发。
 	</p>
 	<p>
 		目前日常使用的 Agent 是{" "}
-		<ProjectLink href="https://claude.com/product/claude-code" icon="/icons/claude-code.png" name="Claude Code" />
+		<ProjectLink href="https://claude.com/product/claude-code" icon={claudeCodeIcon} name="Claude Code" />
 		，模型搭配{" "}
-		<ProjectLink href="https://openai.com" icon="/icons/openai.png" name="GPT 6.1 Sol medium" /> 和{" "}
-		<ProjectLink href="https://chat.z.ai" icon="/icons/glm.png" name="GLM 5.3 flash" />
+		<ProjectLink href="https://openai.com" icon={openaiIcon} name="GPT 6.1 Sol medium" /> 和{" "}
+		<ProjectLink href="https://chat.z.ai" icon={glmIcon} name="GLM 5.3 flash" />
 		，供应商代理用{" "}
-		<ProjectLink href="https://github.com/yetone/magpie" icon="/icons/magpie.png" name="magpie" />
+		<ProjectLink href="https://github.com/yetone/magpie" icon={magpieIcon} name="magpie" />
 		，技能主要来自{" "}
-		<ProjectLink href="https://github.com/mattpocock/skills" icon="/icons/github.png" name="mattpocock's skills" />
+		<ProjectLink href="https://github.com/mattpocock/skills" icon={githubIcon} name="mattpocock's skills" />
 		。
 	</p>
 	<p>值得聊的大概就这么多，Bye</p>

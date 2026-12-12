@@ -106,52 +106,13 @@ const stickers = [
 </desk-stickers>
 
 <script>
-	class DeskStickers extends HTMLElement {
-		private cleanup: (() => void) | undefined;
+	import { defineStickerControls } from "./sticker-controls";
 
-		connectedCallback(): void {
-			this.cleanup?.();
-
-			// Match the CSS breakpoint so hidden stickers never load the interaction code.
-			const visible = matchMedia("(min-width: 70rem) and (min-height: 27rem)");
-			const lifetime = new AbortController();
-			let unbind: (() => void) | undefined;
-
-			const sync = async (): Promise<void> => {
-				if (!visible.matches) {
-					unbind?.();
-					unbind = undefined;
-
-					return;
-				}
-
-				try {
-					const { bindDeskPeel } = await import("./desk-sticker-peel");
-
-					if (!lifetime.signal.aborted && visible.matches && !unbind) unbind = bindDeskPeel(this);
-				} catch {
-					// Keep the decorative artwork visible if the optional module cannot load.
-				}
-			};
-
-			visible.addEventListener("change", sync, { signal: lifetime.signal });
-			this.cleanup = () => {
-				lifetime.abort();
-				unbind?.();
-			};
-
-			void sync();
-		}
-
-		disconnectedCallback(): void {
-			this.cleanup?.();
-			this.cleanup = undefined;
-		}
-	}
-
-	if (!customElements.get("desk-stickers")) {
-		customElements.define("desk-stickers", DeskStickers);
-	}
+	defineStickerControls(
+		"desk-stickers",
+		"(min-width: 70rem) and (min-height: 27rem)",
+		async () => (await import("./desk-sticker-peel")).bindDeskPeel,
+	);
 </script>
 
 <style>

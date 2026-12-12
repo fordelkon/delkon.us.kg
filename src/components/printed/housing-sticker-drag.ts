@@ -17,7 +17,6 @@ export function bindHousingDrag(root: HTMLElement): (() => void) | undefined {
 
 	const buttons = root.querySelectorAll<HTMLButtonElement>("button");
 	const obstacles = housing.querySelectorAll<HTMLElement>("[data-sticker-obstacle]");
-	const interactive = matchMedia("(min-width: 40rem)");
 	const listeners = new AbortController();
 	const placement = stickerPlacement("housing");
 	let active: Drag | undefined;
@@ -71,20 +70,7 @@ export function bindHousingDrag(root: HTMLElement): (() => void) | undefined {
 	function fit(): void {
 		stop(true);
 
-		if (!interactive.matches) return;
-
 		for (const button of buttons) placement.fit(button, limits);
-	}
-
-	function syncControls(): void {
-		fit();
-
-		for (const button of buttons) {
-			button.disabled = !interactive.matches;
-
-			if (interactive.matches) button.removeAttribute("aria-hidden");
-			else button.setAttribute("aria-hidden", "true");
-		}
 	}
 
 	const options = { signal: listeners.signal };
@@ -94,9 +80,10 @@ export function bindHousingDrag(root: HTMLElement): (() => void) | undefined {
 	resize.observe(root);
 
 	for (const obstacle of obstacles) resize.observe(obstacle);
-	interactive.addEventListener("change", syncControls, options);
 
 	for (const button of buttons) {
+		button.disabled = false;
+		button.removeAttribute("aria-hidden");
 		button.addEventListener(
 			"pointerdown",
 			(event) => {
@@ -164,11 +151,16 @@ export function bindHousingDrag(root: HTMLElement): (() => void) | undefined {
 		);
 	}
 
-	syncControls();
+	fit();
 
 	return () => {
 		listeners.abort();
 		resize.disconnect();
 		stop(true);
+
+		for (const button of buttons) {
+			button.disabled = true;
+			button.setAttribute("aria-hidden", "true");
+		}
 	};
 }
