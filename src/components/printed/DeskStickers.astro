@@ -1,11 +1,9 @@
 ---
-import { stickerLayers } from "./desk-sticker-layers";
+import { densities, fallbackDensity } from "./desk-sticker-layers";
 import { stickerOutline } from "./desk-sticker-outline";
+import { outlineHeight, outlineWidth } from "./sticker-peel-geometry";
 
 // Alternate gutters so the shorter layout shows a pair on each side.
-const fallbackDensity = 3;
-const densities = [1, 1.5, 2, fallbackDensity] as const;
-
 const stickers = [
 	{
 		id: "deepseek",
@@ -57,6 +55,7 @@ const stickers = [
 		stickers.map(async ({ id, label, column, row, stagger, offset, tilt, height }) => {
 			const filename = (density: number) => `${id}-${density}x.webp`;
 			const fallback = filename(fallbackDensity);
+			const outline = await stickerOutline(fallback);
 			const candidates = densities.map((density) => ({ url: `/stickers/${filename(density)}`, density }));
 			const srcset = candidates.map(({ url, density }) => `${url} ${density}x`).join(", ");
 			const imageSet = candidates.map(({ url, density }) => `url('${url}') ${density}x`).join(", ");
@@ -68,30 +67,24 @@ const stickers = [
 					class="desk-sticker"
 					data-sticker-id={id}
 					data-sticker-label={label}
-					data-sticker-outline={await stickerOutline(fallback)}
+					data-sticker-outline={outline.edge}
 					data-sticker-side={column === 1 ? "left" : "right"}
 					data-sticker-srcset={srcset}
 					disabled
 					style={`--sticker-full: url('/stickers/${fallback}'); --sticker-image-set: image-set(${imageSet}); --sticker-column: ${column}; --sticker-row: ${row}; --sticker-stagger: ${stagger}px; --sticker-offset: ${offset}px; --sticker-tilt: ${tilt}deg; --sticker-height: ${height}px`}
 					type="button"
 				>
-					<span aria-hidden="true" class="desk-sticker-layers" hidden>
-						<template>
-							{stickerLayers[id].map(({ src, origin, rotate, scaleY, suspended }) => (
-								<img
-									alt=""
-									class={origin && "desk-sticker-part"}
-									data-suspended={suspended}
-									src={`/stickers/${id}/${src}.webp`}
-									style={origin && {
-										"transform-origin": `${origin[0]}% ${origin[1]}%`,
-										"--part-angle": `${rotate ?? 0}deg`,
-										"--part-scale": String(scaleY ?? 0),
-									}}
-								/>
-							))}
-						</template>
-					</span>
+					<svg
+						aria-hidden="true"
+						class="desk-sticker-hit"
+						fill="transparent"
+						focusable="false"
+						preserveAspectRatio="none"
+						viewBox={`0 0 ${outlineWidth} ${outlineHeight}`}
+					>
+						<path d={outline.hitPath} />
+					</svg>
+					<canvas aria-hidden="true" class="desk-sticker-layers" hidden />
 					<span aria-hidden="true" class="desk-sticker-lift" />
 				</button>
 			);
@@ -158,7 +151,7 @@ const stickers = [
 			content: "";
 			position: absolute;
 			inset: 0;
-			background: var(--sticker-image) center / contain no-repeat;
+			background: var(--sticker-image) center / 100% 100% no-repeat;
 		}
 
 		:global(html[data-theme="dark"]) .desk-sticker {
@@ -184,22 +177,13 @@ const stickers = [
 			opacity: 0;
 		}
 
-		.desk-sticker-layers,
-		.desk-sticker-layers img {
+		.desk-sticker-hit,
+		.desk-sticker-layers {
 			position: absolute;
 			inset: 0;
 			width: 100%;
 			height: 100%;
 			pointer-events: none;
-		}
-
-		.desk-sticker-part {
-			transform: rotate(calc(var(--part-angle) * var(--look-x, 0)))
-				scaleY(calc(1 + var(--part-scale) * var(--look-y, 0)));
-		}
-
-		.desk-sticker-part[data-suspended] {
-			transform: rotate(calc(var(--part-angle) * var(--swing-x, 0)));
 		}
 
 		@supports (background-image: image-set(url("") 1x)) {
@@ -214,8 +198,20 @@ const stickers = [
 			touch-action: none;
 		}
 
+		/* Only the printed silhouette should take focus, hover or catch a
+		   returning fold. Coarse pointers keep the larger button target. */
+		@media (pointer: fine) {
+			.desk-sticker:enabled {
+				pointer-events: none;
+			}
+
+			.desk-sticker:enabled .desk-sticker-hit path {
+				pointer-events: fill;
+			}
+		}
+
 		.desk-sticker:focus-visible {
-			outline: 2px solid var(--color-printer-accent);
+			outline: 2px solid var(--color-printer-link);
 			outline-offset: 4px;
 		}
 
@@ -277,24 +273,26 @@ const stickers = [
 			filter: var(--sticker-ink, none);
 		}
 
-		/* The fallback uses the same crease and carries the same backing into flight. */
+		.desk-sticker[data-curl="css"] .desk-sticker-lift {
+			filter: var(--sticker-ink,) drop-shadow(var(--sticker-shadow, 0 2px 2px rgb(0 0 0 / 27%)));
+		}
+
+		.desk-sticker-lift :global(span) {
+			display: none;
+		}
+
 		.desk-sticker[data-curl="css"] .desk-sticker-lift::before,
-		.desk-sticker[data-curl="css"] .desk-sticker-lift::after {
-			content: "";
+		.desk-sticker[data-curl="css"] .desk-sticker-lift :global(span) {
+			display: block;
 			position: absolute;
 			inset: 0;
 			background: var(--sticker-image) center / contain no-repeat;
+			transform-origin: 0 0;
 		}
 
 		.desk-sticker[data-curl="css"] .desk-sticker-lift::before {
+			content: "";
 			clip-path: var(--peel-attached);
-		}
-
-		.desk-sticker[data-curl="css"] .desk-sticker-lift::after {
-			clip-path: var(--peel-loose);
-			transform: var(--peel-reflection);
-			transform-origin: 0 0;
-			filter: var(--peel-face);
 		}
 
 		.desk-sticker :global(.desk-peel-canvas) {

@@ -19,8 +19,22 @@ fn over(front: vec4f, back: vec4f) -> vec4f {
 }
 
 fn backing(ink: vec4f, light: f32) -> vec4f {
-	let paper = vec3f(0.96, 0.92, 0.83) * light;
-	return vec4f(mix(paper * ink.a, ink.rgb, 0.24), ink.a);
+	let paper = vec3f(0.98, 0.95, 0.88);
+	let color = mix(paper * ink.a, ink.rgb, 0.16) * light;
+	return vec4f(min(color, vec3f(ink.a)), ink.a);
+}
+
+// Project the turned-over sheet onto the desk and the still-attached ink.
+// A wider curl lifts the paper further from both receivers.
+fn raisedShadow(point: vec2f, q: f32) -> f32 {
+	let lift = min(1.0, fold.w / 14.0);
+	let offset = vec2f(3.0, 5.0) * lift;
+	let distance = q + dot(offset, fold.xy);
+	let source = point - offset + fold.xy * (2.0 * distance - pi * fold.w);
+	let blur = vec2f(0.8, 1.2) * lift;
+	let alpha = 0.5 * printAt(source).a
+		+ 0.25 * (printAt(source + blur).a + printAt(source - blur).a);
+	return alpha * (0.24 - 0.09 * lift) * (1.0 - smoothstep(0.0, 2.0, distance));
 }
 
 // The sheet leaves the table on a half circle, then extends along the
@@ -35,8 +49,10 @@ fn curlAt(point: vec2f, q: f32) -> vec4f {
 			return backing(tail, 0.98);
 		}
 		let ink = printAt(point);
-		let contact = 1.0 - 0.19 * exp(q / max(1.0, radius * 0.55));
-		return over(backing(tail, 0.98), vec4f(ink.rgb * contact, ink.a));
+		let contact = 1.0 - 0.15 * exp(q / max(1.0, radius * 0.35));
+		let shadow = raisedShadow(point, q);
+		let shaded = over(vec4f(0.0, 0.0, 0.0, shadow), vec4f(ink.rgb * contact, ink.a));
+		return over(backing(tail, 0.98), shaded);
 	}
 	if (q > radius) {
 		return vec4f(0.0);
@@ -46,14 +62,17 @@ fn curlAt(point: vec2f, q: f32) -> vec4f {
 	let angle = asin(sine);
 	let cosine = sqrt((1.0 - sine) * (1.0 + sine));
 	let back = printAt(point + direction * (q - (pi - angle) * radius));
-	let frontLight = 0.78 + 0.22 * cosine;
-	let backLight = 0.64 + 0.34 * cosine;
+	let facing = dot(direction, vec2f(-0.32, -0.48)) * sine;
+	let frontLight = 0.73 + 0.27 * cosine + 0.18 * facing;
+	let glint = pow(max(0.0, 1.0 - abs(sine - 0.72 + 0.16 * facing)), 9.0);
+	let backLight = 0.70 + 0.28 * cosine - 0.2 * facing + 0.14 * glint;
 	let underside = backing(back, backLight);
 	if (back.a == 1.0) {
 		return underside;
 	}
 	let front = printAt(point + direction * (q - angle * radius));
-	return over(underside, vec4f(front.rgb * frontLight, front.a));
+	let lit = front.rgb * frontLight + vec3f(0.16 * glint * front.a);
+	return over(underside, vec4f(min(lit, vec3f(front.a)), front.a));
 }
 
 @fragment fn fs_main(@location(0) uv: vec2f) -> @location(0) vec4f {

@@ -1,7 +1,7 @@
 import type { Texture } from "vgpu";
 import { bindStickerParallax } from "./desk-sticker-parallax";
 import {
-	clipFold,
+	clipBand,
 	dot,
 	type Fold,
 	foldAt,
@@ -264,28 +264,32 @@ export function bindDeskPeel(root: HTMLElement): () => void {
 	}
 
 	function drawFallback({ button, lift, size }: Peel, fold: Fold): void {
-		const {
-			direction: [nx, ny],
-			crease,
-			depth,
-			radius,
-		} = fold;
+		const [nx, ny] = fold.direction;
+		const arc = Math.PI * fold.radius;
+		const extent = Math.hypot(...size) * 2;
+		const segments = 6;
 
-		const compression = gripTravel(depth, radius) / depth;
-		const shift = crease * compression;
-		const cross = -compression * nx * ny;
-		const reflect = `matrix(${1 - compression * nx * nx},${cross},${cross},${1 - compression * ny * ny},${nx * shift},${ny * shift})`;
+		if (!lift.childElementCount) {
+			for (let i = 0; i <= segments; i++) lift.append(document.createElement("span"));
+		}
 
-		lift.style.setProperty("--peel-attached", clipFold(size, fold, false));
-		lift.style.setProperty("--peel-loose", clipFold(size, fold, true));
-		lift.style.setProperty("--peel-reflection", reflect);
-		// Until the projected sheet turns edge-on, the reader still sees the printed face.
-		lift.style.setProperty(
-			"--peel-face",
-			compression > 1
-				? "grayscale(1) brightness(0) invert(0.88) sepia(0.13)"
-				: `brightness(${1 - compression * 0.2})`,
-		);
+		lift.style.setProperty("--peel-attached", clipBand(size, fold, -extent, 0));
+
+		for (const [i, strip] of lift.querySelectorAll("span").entries()) {
+			const start = (arc * i) / segments;
+			const end = i === segments ? extent : (arc * (i + 1)) / segments;
+			const travel = gripTravel(start, fold.radius);
+			const slope = (gripTravel(end, fold.radius) - travel) / (end - start);
+			const shift = travel + (fold.crease - start) * slope;
+			const cross = -slope * nx * ny;
+
+			strip.style.clipPath = clipBand(size, fold, start, end);
+			strip.style.transform = `matrix(${1 - slope * nx * nx},${cross},${cross},${1 - slope * ny * ny},${nx * shift},${ny * shift})`;
+			strip.style.filter =
+				slope > 1
+					? `grayscale(1) sepia(0.2) contrast(0.18) brightness(${1.1 + (slope - 1) * 0.52})`
+					: `brightness(${1.08 - slope * 0.4})`;
+		}
 
 		if (button.dataset.curl !== "css") button.dataset.curl = "css";
 	}

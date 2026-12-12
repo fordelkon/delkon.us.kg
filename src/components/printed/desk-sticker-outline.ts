@@ -1,10 +1,15 @@
 import { resolve } from "node:path";
 import sharp from "sharp";
-import { outlineHeight, outlineWidth } from "./sticker-peel-geometry";
+import { outlineDirections, outlineHeight, outlineWidth } from "./sticker-peel-geometry";
 
-const outlines = new Map<string, Promise<string>>();
+interface Outline {
+	edge: string;
+	hitPath: string;
+}
 
-async function readOutline(filename: string): Promise<string> {
+const outlines = new Map<string, Promise<Outline>>();
+
+async function readOutline(filename: string): Promise<Outline> {
 	const alpha = await sharp(resolve("public", "stickers", filename))
 		.ensureAlpha()
 		.resize(outlineWidth, outlineHeight)
@@ -16,10 +21,24 @@ async function readOutline(filename: string): Promise<string> {
 	const width = outlineWidth + 2;
 	const height = outlineHeight + 2;
 	const grid = new Uint8Array(width * height);
+	let hitPath = "";
 
 	for (let y = 0; y < outlineHeight; y++) {
-		for (let x = 0; x < outlineWidth; x++) {
-			if ((alpha[y * outlineWidth + x] ?? 0) >= 92) grid[(y + 1) * width + x + 1] = 1;
+		let start = -1;
+
+		// Trace solid runs, including partly covered tips. The extra column
+		// closes any run that reaches the right edge.
+		for (let x = 0; x <= outlineWidth; x++) {
+			const coverage = coverageAt(x, y);
+
+			if (coverage >= 92) grid[(y + 1) * width + x + 1] = 1;
+
+			if (coverage >= 28) {
+				if (start < 0) start = x;
+			} else if (start >= 0) {
+				hitPath += `M${start} ${y}H${x}v1H${start}Z`;
+				start = -1;
+			}
 		}
 	}
 
@@ -41,6 +60,12 @@ async function readOutline(filename: string): Promise<string> {
 		}
 	}
 
+	function coverageAt(x: number, y: number): number {
+		if (x < 0 || x >= outlineWidth) return 0;
+
+		return alpha[y * outlineWidth + x] ?? 0;
+	}
+
 	let encoded = "";
 
 	for (let y = 0; y < outlineHeight; y++) {
@@ -49,25 +74,34 @@ async function readOutline(filename: string): Promise<string> {
 
 			if (grid[at] !== 1) continue;
 
-			const north = Number(grid[at - width] === 2);
-			const south = Number(grid[at + width] === 2);
-			const west = Number(grid[at - 1] === 2);
-			const east = Number(grid[at + 1] === 2);
+			if (
+				grid[at - width] !== 2 &&
+				grid[at + width] !== 2 &&
+				grid[at - 1] !== 2 &&
+				grid[at + 1] !== 2
+			)
+				continue;
 
-			if (!north && !south && !west && !east) continue;
+			// A Sobel gradient preserves diagonal pulls on thin, angled ornaments.
+			const diagonal = coverageAt(x + 1, y + 1) - coverageAt(x - 1, y - 1);
+			const opposite = coverageAt(x + 1, y - 1) - coverageAt(x - 1, y + 1);
+			const nx = 2 * (coverageAt(x + 1, y) - coverageAt(x - 1, y)) + diagonal + opposite;
+			const ny = 2 * (coverageAt(x, y + 1) - coverageAt(x, y - 1)) + diagonal - opposite;
+			const turns = Math.atan2(ny, nx) / (2 * Math.PI);
 
-			const nx = west - east;
-			const ny = north - south;
-			const angle = nx || ny ? (Math.round(Math.atan2(ny, nx) / (Math.PI / 4)) + 8) % 8 : 8;
+			const angle =
+				Math.hypot(nx, ny) < 96
+					? outlineDirections
+					: Math.round((turns + 1) * outlineDirections) % outlineDirections;
 
-			encoded += x.toString(36) + y.toString(36) + angle;
+			encoded += x.toString(36) + y.toString(36) + angle.toString(36);
 		}
 	}
 
-	return encoded;
+	return { edge: encoded, hitPath };
 }
 
-export function stickerOutline(filename: string): Promise<string> {
+export function stickerOutline(filename: string): Promise<Outline> {
 	const cached = outlines.get(filename);
 
 	if (cached) return cached;

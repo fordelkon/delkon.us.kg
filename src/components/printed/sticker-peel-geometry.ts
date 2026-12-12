@@ -3,6 +3,9 @@ export type Vector = readonly [number, number];
 export const outlineWidth = 24;
 export const outlineHeight = 36;
 
+// One base-36 digit per normal, with a spare value for an ambiguous tip.
+export const outlineDirections = 32;
+
 export interface Grip {
 	point: Vector;
 	inward: Vector;
@@ -40,7 +43,7 @@ export function peelGrip(
 	const [px, py] = pointer;
 	const points: Vector[] = [];
 	let nearest: Vector | undefined;
-	let normal = 8;
+	let normal = outlineDirections;
 	let distance = preview ? Number.POSITIVE_INFINITY : Math.min(12, width * 0.18) ** 2;
 
 	for (let i = 0; i < encoded.length; i += 3) {
@@ -55,16 +58,18 @@ export function peelGrip(
 
 		distance = squared;
 		nearest = point;
-		normal = Number(encoded.charAt(i + 2));
+		normal = Number.parseInt(encoded.charAt(i + 2), 36);
 	}
 
 	if (!nearest) return null;
 
 	const [cx, cy] = unit(width / 2 - nearest[0], height / 2 - nearest[1]);
-	const angle = (normal * Math.PI) / 4;
+	const angle = (normal * 2 * Math.PI) / outlineDirections;
 
 	const inward =
-		normal === 8 ? unit(cx, cy) : unit(Math.cos(angle) + cx * 0.4, Math.sin(angle) + cy * 0.4);
+		normal === outlineDirections
+			? unit(cx, cy)
+			: unit(Math.cos(angle) + cx * 0.7, Math.sin(angle) + cy * 0.7);
 
 	return { point: nearest, inward, outline: points };
 }
@@ -78,13 +83,19 @@ function foldExtent(grip: Grip, direction: Vector): number {
 	return Math.max(3, furthest - dot(grip.point, direction) + 2.5);
 }
 
+function curlRadius(depth: number, span: number): number {
+	// Start with a tight bend. A full-size cylinder would advance the crease
+	// several pixels before the gripped edge moved even one.
+	return Math.max(0.01, Math.min(span * 0.17, depth / 2.35));
+}
+
 export function foldAt(grip: Grip, direction: Vector, depth: number, span: number): Fold {
 	return {
 		direction,
 		crease: dot(grip.point, direction) + depth,
 		depth,
 		span,
-		radius: Math.max(0.5, span * 0.19),
+		radius: curlRadius(depth, span),
 		carry: rest,
 	};
 }
@@ -109,14 +120,15 @@ export function pullFold(grip: Grip, drag: Vector, previous: Fold): Fold {
 
 	const isCarried =
 		previous.depth === previous.span &&
-		dot(drag, previous.direction) >= gripTravel(previous.span, previous.span * 0.19);
+		dot(drag, previous.direction) >=
+			gripTravel(previous.span, curlRadius(previous.span, previous.span));
 
 	const direction = isCarried
 		? previous.direction
 		: unit(ix * (1 - blend) + aim[0] * blend, iy * (1 - blend) + aim[1] * blend);
 
 	const span = isCarried ? previous.span : foldExtent(grip, direction);
-	const radius = Math.max(0.5, span * 0.19);
+	const radius = curlRadius(span, span);
 	const travel = Math.max(0, dot(drag, direction));
 	const end = gripTravel(span, radius);
 
@@ -139,7 +151,7 @@ export function pullFold(grip: Grip, drag: Vector, previous: Fold): Fold {
 	for (let i = 0; i < 14; i++) {
 		const depth = (lower + upper) / 2;
 
-		if (gripTravel(depth, radius) < travel) lower = depth;
+		if (gripTravel(depth, curlRadius(depth, span)) < travel) lower = depth;
 		else upper = depth;
 	}
 
@@ -150,36 +162,20 @@ export function restingFold(grip: Grip): Fold {
 	return foldAt(grip, grip.inward, 0, foldExtent(grip, grip.inward));
 }
 
-export function clipFold(size: Vector, fold: Fold, loose: boolean): string {
-	const [width, height] = size;
+// Each strip spans the sheet perpendicular to the pull. Its two edges land
+// on the same cylinder as the GPU path. A small bleed hides subpixel seams.
+export function clipBand(size: Vector, fold: Fold, start: number, end: number): string {
+	const [nx, ny] = fold.direction;
+	const extent = Math.hypot(...size);
 
-	const corners = [
-		[0, 0],
-		[width, 0],
-		[width, height],
-		[0, height],
-	] as const;
+	const point = (depth: number, side: number): string => {
+		const offset = fold.crease - depth;
 
-	const output: string[] = [];
-	let point: Vector = corners[3];
+		return `${offset * nx - side * ny}px ${offset * ny + side * nx}px`;
+	};
 
-	for (const next of corners) {
-		const from = point;
+	const a = start - 0.45;
+	const b = end + 0.45;
 
-		point = next;
-		const a = dot(from, fold.direction) - fold.crease;
-		const b = dot(next, fold.direction) - fold.crease;
-		const fromLoose = a < 0;
-		const nextLoose = b < 0;
-
-		if (fromLoose === loose) output.push(`${from[0]}px ${from[1]}px`);
-
-		if (fromLoose === nextLoose) continue;
-
-		const t = a / (a - b);
-
-		output.push(`${from[0] + (next[0] - from[0]) * t}px ${from[1] + (next[1] - from[1]) * t}px`);
-	}
-
-	return output.length >= 3 ? `polygon(${output.join(",")})` : "inset(50%)";
+	return `polygon(${point(a, -extent)}, ${point(a, extent)}, ${point(b, extent)}, ${point(b, -extent)})`;
 }
