@@ -1,6 +1,6 @@
 ---
 import { densities, fallbackDensity } from "./desk-sticker-layers";
-import { stickerOutline } from "./desk-sticker-outline";
+import { stickerLayerBounds, stickerOutline } from "./desk-sticker-outline";
 import { outlineHeight, outlineWidth } from "./sticker-peel-geometry";
 
 // Alternate gutters so the shorter layout shows a pair on each side.
@@ -55,7 +55,7 @@ const stickers = [
 		stickers.map(async ({ id, label, column, row, stagger, offset, tilt, height }) => {
 			const filename = (density: number) => `${id}-${density}x.webp`;
 			const fallback = filename(fallbackDensity);
-			const outline = await stickerOutline(fallback);
+			const [outline, bounds] = await Promise.all([stickerOutline(fallback), stickerLayerBounds(id)]);
 			const candidates = densities.map((density) => ({ url: `/stickers/${filename(density)}`, density }));
 			const srcset = candidates.map(({ url, density }) => `${url} ${density}x`).join(", ");
 			const imageSet = candidates.map(({ url, density }) => `url('${url}') ${density}x`).join(", ");
@@ -84,7 +84,7 @@ const stickers = [
 					>
 						<path d={outline.hitPath} />
 					</svg>
-					<canvas aria-hidden="true" class="desk-sticker-layers" hidden />
+					<canvas aria-hidden="true" class="desk-sticker-layers" data-layer-bounds={bounds} hidden />
 					<span aria-hidden="true" class="desk-sticker-lift" />
 				</button>
 			);
@@ -160,8 +160,11 @@ const stickers = [
 		}
 
 		@media (hover: hover) {
-			:global(html[data-theme="dark"]) .desk-sticker:hover,
-			:global(html[data-theme="dark"]) .desk-sticker[data-grab] {
+			.desk-sticker:hover {
+				--sticker-shadow: 0 3px 4px rgb(0 0 0 / 32%);
+			}
+
+			:global(html[data-theme="dark"]) .desk-sticker:hover {
 				--sticker-ink: brightness(0.95) contrast(0.98) saturate(0.95);
 				--sticker-shadow: 0 4px 7px rgb(0 0 0 / 58%);
 			}
@@ -170,7 +173,7 @@ const stickers = [
 		.desk-sticker::before,
 		.desk-sticker-layers {
 			filter: var(--sticker-ink,) drop-shadow(var(--sticker-shadow, 0 2px 2px rgb(0 0 0 / 27%)));
-			transition: filter 200ms ease-out;
+			transition: filter 140ms ease-out;
 		}
 
 		.desk-sticker:has(> .desk-sticker-layers:not([hidden]))::before {
@@ -211,12 +214,19 @@ const stickers = [
 		}
 
 		.desk-sticker:focus-visible {
+			border-radius: 0.5rem;
 			outline: 2px solid var(--color-printer-link);
 			outline-offset: 4px;
 		}
 
 		.desk-sticker[data-grab] {
+			--sticker-shadow: 0 6px 6px rgb(0 0 0 / 36%);
 			cursor: grabbing;
+		}
+
+		:global(html[data-theme="dark"]) .desk-sticker[data-grab] {
+			--sticker-ink: brightness(0.95) contrast(0.98) saturate(0.95);
+			--sticker-shadow: 0 7px 9px rgb(0 0 0 / 65%);
 		}
 
 		.desk-sticker[data-curl]::before,
@@ -319,6 +329,11 @@ const stickers = [
 	}
 
 	@media (prefers-reduced-motion: reduce) {
+		.desk-sticker::before,
+		.desk-sticker-layers {
+			transition: none;
+		}
+
 		.desk-sticker[data-restoring] .desk-sticker-band,
 		.desk-sticker[data-restoring] .desk-sticker-sweep::before {
 			animation: none;

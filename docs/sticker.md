@@ -17,7 +17,9 @@ Existing artwork was renamed without re-encoding. When replacing artwork, keep t
 
 ## Desk sticker layers
 
-The flat print supplies the resting face, drag image, hit outline, and peel artwork. A fine pointer dwelling on the ink loads that decal's transparent WebPs. The [hover renderer](../src/components/printed/desk-sticker-parallax.ts) waits for every image to decode, draws them together at 336 × 504, then scales the result to the flat print's density. A half-size intermediate at 1x keeps fine lines from flickering during the switch. Leaving the ink eases the parts back to rest. A failed load, touch input, or reduced motion keeps the flat print visible.
+The flat print supplies the resting face, drag image, hit outline, and peel artwork. A fine pointer dwelling on the ink loads that decal's transparent WebPs. Leaving the ink eases the parts back to rest. A failed load, touch input, or reduced motion keeps the flat print visible.
+
+Keep every layer on the full 336 × 504 canvas. The build measures each layer's visible pixels and leaves a two-pixel margin for filtering. The [hover renderer](../src/components/printed/desk-sticker-parallax.ts) waits for all layers to decode, then draws those rectangles at their original coordinates. At 3x it draws directly on the display canvas. Lower densities downsample the composite, with a half-size intermediate at 1x to keep fine lines from flickering.
 
 The [layer definitions](../src/components/printed/desk-sticker-layers.ts) give the paint order and pivots. Each face has four layers above the body. The eye whites fill the openings behind the irises. The left and right irises carry their highlights and slide under the stationary lash rims. The gaze distances are source pixels. At this scale a one-pixel translation can change the direction of a glance.
 
@@ -32,7 +34,7 @@ The [layer definitions](../src/components/printed/desk-sticker-layers.ts) give t
 
 ### Grabbing and curling
 
-The [build step](../src/components/printed/desk-sticker-outline.ts) samples the flat print into an SVG hit area and an exterior contour. Fine pointers hover, grab and catch a returning fold on the same silhouette. The contour excludes enclosed holes from the peel edge. Coarse pointers keep the full button target.
+The [build step](../src/components/printed/desk-sticker-outline.ts) samples the flat print into an SVG hit area and an exterior contour. Fine pointers hover, grab and catch a returning fold on the same silhouette. The contour excludes enclosed holes from the peel edge. Coarse pointers keep the full button target. A press has to travel three CSS pixels to move a desk sticker, so small movements during a click leave its saved position intact.
 
 The [fold geometry](../src/components/printed/sticker-peel-geometry.ts) starts with a tight arc and lets its radius grow with the pull. A short pull keeps the crease near the fingertip. Both renderers project the same length of paper onto the desk. The [WebGPU shader](../src/components/printed/sticker-peel.wgsl) shades the two faces and projects the lifted backing's alpha onto the attached ink. The [CSS fallback](../src/components/printed/desk-sticker-peel.ts) approximates the arc with six strips and a flat return. Compare a slow pull, a reversal and a complete lift on both paths. [Sticker Forge projection](https://github.com/CatsJuice/sticker-forge/blob/068caa49eef69745564a5debbc01bab3fcd31042/lib/sticker-forge.ts#L1458-L1509) · [Surface lighting](https://github.com/CatsJuice/sticker-forge/blob/068caa49eef69745564a5debbc01bab3fcd31042/lib/shaders.ts#L721-L749)
 

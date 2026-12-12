@@ -1,5 +1,6 @@
 import { resolve } from "node:path";
 import sharp from "sharp";
+import { type StickerLayer, stickerLayers } from "./desk-sticker-layers";
 import { outlineDirections, outlineHeight, outlineWidth } from "./sticker-peel-geometry";
 
 interface Outline {
@@ -8,6 +9,63 @@ interface Outline {
 }
 
 const outlines = new Map<string, Promise<Outline>>();
+const layerBounds = new Map<string, Promise<string>>();
+
+async function readLayerBounds(id: string, layer: StickerLayer): Promise<string> {
+	const { data, info } = await sharp(resolve("public", "stickers", id, `${layer.src}.webp`))
+		.ensureAlpha()
+		.extractChannel(3)
+		.raw()
+		.toBuffer({ resolveWithObject: true });
+
+	let left = info.width;
+	let top = info.height;
+	let right = 0;
+	let bottom = 0;
+
+	for (let i = 0; i < data.length; i++) {
+		if (!data[i]) continue;
+
+		const x = i % info.width;
+		const y = Math.floor(i / info.width);
+
+		left = Math.min(left, x);
+		top = Math.min(top, y);
+		right = Math.max(right, x + 1);
+		bottom = Math.max(bottom, y + 1);
+	}
+
+	if (right === 0) return "0,0,0,0";
+
+	// Keep transparent neighbours for bilinear filtering on rotated parts.
+	left = Math.max(0, left - 2);
+	top = Math.max(0, top - 2);
+	right = Math.min(info.width, right + 2);
+	bottom = Math.min(info.height, bottom + 2);
+
+	return [left, top, right - left, bottom - top].join(",");
+}
+
+export function stickerLayerBounds(id: keyof typeof stickerLayers): Promise<string> {
+	const cached = layerBounds.get(id);
+
+	if (cached) return cached;
+
+	// Match decodePart's paint order, including children immediately after their parent.
+	const pending: Promise<string>[] = [];
+
+	for (const layer of stickerLayers[id]) {
+		for (let part: StickerLayer | undefined = layer; part; part = part.child) {
+			pending.push(readLayerBounds(id, part));
+		}
+	}
+
+	const result = Promise.all(pending).then((bounds) => bounds.join(";"));
+
+	layerBounds.set(id, result);
+
+	return result;
+}
 
 async function readOutline(filename: string): Promise<Outline> {
 	const alpha = await sharp(resolve("public", "stickers", filename))

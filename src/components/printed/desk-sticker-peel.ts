@@ -25,6 +25,7 @@ interface Move {
 	kind: "move";
 	button: HTMLButtonElement;
 	grab: Grab;
+	pending: boolean;
 	start: { x: number; y: number };
 	constrain: ReturnType<typeof constrainSticker>;
 }
@@ -245,7 +246,7 @@ export function bindDeskPeel(root: HTMLElement): () => void {
 	async function prepare(peel: Peel): Promise<void> {
 		const srcset = peel.button.dataset.stickerSrcset;
 
-		if (!srcset || gpuUnavailable || peel.artwork) return;
+		if (!srcset) return;
 
 		active = { ...peel, artwork: "loading" };
 		const current = await getRenderer();
@@ -346,10 +347,20 @@ export function bindDeskPeel(root: HTMLElement): () => void {
 	}
 
 	function startMove(button: HTMLButtonElement, grab: Grab): Move {
-		return { kind: "move", button, grab, start: placement.read(button), constrain: limits(button) };
+		return {
+			kind: "move",
+			button,
+			grab,
+			pending: true,
+			start: placement.read(button),
+			constrain: limits(button),
+		};
 	}
 
 	function positionMove(gesture: Move, dx: number, dy: number): void {
+		if (gesture.pending && Math.hypot(dx, dy) < moveSlop) return;
+
+		gesture.pending = false;
 		placement.set(gesture.button, gesture.constrain(gesture.start.x + dx, gesture.start.y + dy));
 	}
 
@@ -450,7 +461,7 @@ export function bindDeskPeel(root: HTMLElement): () => void {
 
 		active = peel;
 
-		if (fold.depth >= 2) void prepare(peel);
+		if (!gpuUnavailable && !peel.artwork && fold.depth >= 2) void prepare(peel);
 		schedule();
 	}
 
@@ -604,7 +615,8 @@ export function bindDeskPeel(root: HTMLElement): () => void {
 				};
 
 				active = peel;
-				void prepare(peel);
+
+				if (!gpuUnavailable) void prepare(peel);
 				schedule();
 			},
 			options,

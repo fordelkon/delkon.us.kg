@@ -30,6 +30,9 @@ fn raisedShadow(point: vec2f, q: f32) -> f32 {
 	let lift = min(1.0, fold.w / 14.0);
 	let offset = vec2f(3.0, 5.0) * lift;
 	let distance = q + dot(offset, fold.xy);
+	if (distance >= 2.0) {
+		return 0.0;
+	}
 	let source = point - offset + fold.xy * (2.0 * distance - pi * fold.w);
 	let blur = vec2f(0.8, 1.2) * lift;
 	let alpha = 0.5 * printAt(source).a

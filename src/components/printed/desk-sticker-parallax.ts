@@ -7,19 +7,42 @@ import {
 
 const decals = new Map(Object.entries(stickerLayers));
 
+function resize(canvas: HTMLCanvasElement, width: number, height: number): void {
+	if (canvas.width !== width) canvas.width = width;
+
+	if (canvas.height !== height) canvas.height = height;
+}
+
 interface Part {
 	layer: StickerLayer;
 	image: HTMLImageElement;
+	left: number;
+	top: number;
+	width: number;
+	height: number;
 	child: Part | undefined;
 }
 
-async function decodePart(id: string, layer: StickerLayer): Promise<Part> {
+async function decodePart(id: string, layer: StickerLayer, bounds: string[]): Promise<Part> {
 	const image = new Image();
+	const [left = 0, top = 0, width, height] = bounds.shift()?.split(",").map(Number) ?? [];
 
 	image.src = `/stickers/${id}/${layer.src}.webp`;
-	const [child] = await Promise.all([layer.child && decodePart(id, layer.child), image.decode()]);
 
-	return { layer, image, child };
+	const [child] = await Promise.all([
+		layer.child && decodePart(id, layer.child, bounds),
+		image.decode(),
+	]);
+
+	return {
+		layer,
+		image,
+		child,
+		left,
+		top,
+		width: width ?? image.naturalWidth,
+		height: height ?? image.naturalHeight,
+	};
 }
 
 function drawPart(
@@ -30,7 +53,7 @@ function drawPart(
 	swing: number,
 	trail: number,
 ): void {
-	const { layer, image, child } = part;
+	const { layer, image, child, left, top, width, height } = part;
 
 	context.save();
 
@@ -46,7 +69,7 @@ function drawPart(
 	}
 
 	if (layer.gaze) context.translate(layer.gaze[0] * x, layer.gaze[1] * y);
-	context.drawImage(image, 0, 0);
+	context.drawImage(image, left, top, width, height, left, top, width, height);
 
 	// The tassel's pivot moves with the lantern, even on a fast reversal.
 	if (child) drawPart(context, child, trail, y, trail, trail);
@@ -66,6 +89,8 @@ export function bindStickerParallax(
 	const half = document.createElement("canvas");
 	let activeStack: HTMLCanvasElement | undefined;
 	let parts: Part[] = [];
+	let hasSwing = false;
+	let hasTrail = false;
 	let frame = 0;
 	let hoverTimer = 0;
 	let x = 0;
@@ -94,8 +119,8 @@ export function bindStickerParallax(
 		frame = 0;
 
 		if (!activeStack || !parts.length || !canHover()) return;
-		const context = composite.getContext("2d");
 		const display = activeStack.getContext("2d");
+		const context = activeStack.width === composite.width ? display : composite.getContext("2d");
 
 		if (!context || !display) return;
 
@@ -105,8 +130,9 @@ export function bindStickerParallax(
 		x += (targetX - x) * blend;
 		y += (targetY - y) * blend;
 
-		swingX += (targetX - swingX) * (1 - Math.exp(-elapsed / 140));
-		trailX += (swingX - trailX) * (1 - Math.exp(-elapsed / 95));
+		if (hasSwing) swingX += (targetX - swingX) * (1 - Math.exp(-elapsed / 140));
+
+		if (hasTrail) trailX += (swingX - trailX) * (1 - Math.exp(-elapsed / 95));
 
 		// Composite before downsampling so adjacent masks share a pixel grid.
 		context.clearRect(0, 0, composite.width, composite.height);
@@ -121,16 +147,25 @@ export function bindStickerParallax(
 			intermediate.drawImage(composite, 0, 0, half.width, half.height);
 		}
 
-		display.clearRect(0, 0, activeStack.width, activeStack.height);
-		display.imageSmoothingQuality = "high";
-		display.drawImage(intermediate ? half : composite, 0, 0, activeStack.width, activeStack.height);
-		activeStack.hidden = false;
+		if (context !== display) {
+			display.clearRect(0, 0, activeStack.width, activeStack.height);
+			display.imageSmoothingQuality = "high";
+			display.drawImage(
+				intermediate ? half : composite,
+				0,
+				0,
+				activeStack.width,
+				activeStack.height,
+			);
+		}
+
+		if (activeStack.hidden) activeStack.hidden = false;
 
 		const remaining = Math.max(
 			Math.abs(targetX - x),
 			Math.abs(targetY - y),
-			parts.some((part) => part.layer.suspended) ? Math.abs(targetX - swingX) : 0,
-			parts.some((part) => part.child) ? Math.abs(targetX - trailX) : 0,
+			hasSwing ? Math.abs(targetX - swingX) : 0,
+			hasTrail ? Math.abs(targetX - trailX) : 0,
 		);
 
 		if (remaining > 0.002) schedule();
@@ -157,7 +192,12 @@ export function bindStickerParallax(
 			const visit = hoverTimer;
 
 			try {
-				decoded ??= Promise.all(layers.map((layer) => decodePart(id, layer)));
+				if (!decoded) {
+					const bounds = stack.dataset.layerBounds?.split(";") ?? [];
+
+					decoded = Promise.all(layers.map((layer) => decodePart(id, layer, bounds)));
+				}
+
 				const ready = await decoded;
 
 				const source = ready[0]?.image;
@@ -175,13 +215,16 @@ export function bindStickerParallax(
 				const density =
 					densities.find((value) => value >= window.devicePixelRatio) ?? fallbackDensity;
 
-				composite.width = source.naturalWidth;
-				composite.height = source.naturalHeight;
-				half.width = composite.width / 2;
-				half.height = composite.height / 2;
-				stack.width = (composite.width * density) / fallbackDensity;
-				stack.height = (composite.height * density) / fallbackDensity;
+				resize(composite, source.naturalWidth, source.naturalHeight);
+				resize(half, composite.width / 2, composite.height / 2);
+				resize(
+					stack,
+					(composite.width * density) / fallbackDensity,
+					(composite.height * density) / fallbackDensity,
+				);
 				parts = ready;
+				hasTrail = parts.some((part) => part.child);
+				hasSwing = hasTrail || parts.some((part) => part.layer.suspended);
 				schedule();
 			} catch {
 				// A later visit can retry while the complete printed face stays visible.

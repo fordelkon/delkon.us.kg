@@ -9,6 +9,7 @@ export interface StickerRenderer {
 }
 
 const padding = 8;
+const resizeStep = 32;
 const pixelBudget = 65_536;
 const maxPixelRatio = 1.5;
 
@@ -17,18 +18,30 @@ const maxStickerHeight = 168;
 
 // For each edge perpendicular to this axis, its deepest corner moves furthest.
 // Travel is convex in depth, so the sheet between those corners cannot overshoot both.
-function curlOverhang(
+function curlViewport(
 	axis: number,
 	length: number,
+	crossExtent: number,
 	depth: number,
 	radius: number,
 	reach: number,
-): number {
+): Vector {
 	const component = Math.abs(axis);
 	const farDepth = Math.max(0, depth - component * length);
 	const beyond = Math.max(component * reach - length, component * gripTravel(farDepth, radius));
 
-	return Math.ceil(Math.max(0, beyond - padding) / 32) * 32;
+	// Both shadows fall down and right. Reserve 5px plus the reflected blur
+	// offset (at most hypot(0.8, 1.2)) without resizing for subpixel drift.
+	const shadow = axis > 0 ? 7 : 0;
+	const extra = Math.ceil(Math.max(0, beyond + shadow - padding) / resizeStep) * resizeStep;
+
+	// Slide into space vacated by the curl before growing the backing store.
+	// The arc reaches one radius behind the crease. Subtract the other axis's
+	// full projection for diagonal pulls and keep padding for both shadows.
+	const cleared = component * Math.max(0, depth - crossExtent - Math.max(radius, padding));
+	const shift = Math.min(extra, Math.floor(cleared / resizeStep) * resizeStep);
+
+	return [(axis < 0 ? -extra : shift) - padding, length + 2 * padding + extra - shift];
 }
 
 export async function createStickerRenderer(
@@ -127,12 +140,24 @@ export async function createStickerRenderer(
 				const from = Math.min(0, nx * width) + Math.min(0, ny * height);
 				const depth = Math.max(0, fold.crease - from);
 				const reach = gripTravel(depth, fold.radius);
-				const extraX = curlOverhang(nx, width, depth, fold.radius, reach);
-				const extraY = curlOverhang(ny, height, depth, fold.radius, reach);
-				const left = -padding - (nx < 0 ? extraX : 0);
-				const top = -padding - (ny < 0 ? extraY : 0);
-				const viewWidth = width + 2 * padding + extraX;
-				const viewHeight = height + 2 * padding + extraY;
+
+				const [left, viewWidth] = curlViewport(
+					nx,
+					width,
+					Math.abs(ny) * height,
+					depth,
+					fold.radius,
+					reach,
+				);
+
+				const [top, viewHeight] = curlViewport(
+					ny,
+					height,
+					Math.abs(nx) * width,
+					depth,
+					fold.radius,
+					reach,
+				);
 
 				const dpr = Math.min(
 					window.devicePixelRatio,
