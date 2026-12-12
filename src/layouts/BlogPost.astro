@@ -9,7 +9,6 @@ import PostGraph from "@/components/blog/PostGraph.astro";
 import PostLinkList from "@/components/blog/PostLinkList.astro";
 import TOC from "@/components/blog/TOC.astro";
 import WebMentions from "@/components/blog/webmentions/index.astro";
-import ReadingWrap from "@/components/ReadingWrap.astro";
 import SeriesNav from "@/components/SeriesNav.astro";
 import { getPostExplainer } from "@/data/post-explainers";
 import { orderLinkedPosts, type PostNeighborhood } from "@/data/post-links";
@@ -135,7 +134,6 @@ const stylesheets = contentStyles(contentFrontmatter, {
 			</svg>
 		</button>
 	</div>
-	<ReadingWrap />
 </BaseLayout>
 
 <style>

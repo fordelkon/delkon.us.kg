@@ -25,6 +25,7 @@ class ExplainerElement extends HTMLElement {
 
 		const steps = Number(this.dataset.steps);
 		const last = steps - 1;
+		let activeFrame = frames.find((frame) => !frame.inert);
 		let option = 0;
 		let index = 0;
 		let playing = false;
@@ -33,12 +34,17 @@ class ExplainerElement extends HTMLElement {
 
 		const render = () => {
 			status.setAttribute("aria-live", playing ? "off" : "polite");
-			const selected = option * steps + index;
-			const current = frames[selected];
+			const current = frames[option * steps + index];
 
-			for (const [step, frame] of frames.entries()) {
-				frame.inert = step !== selected;
-				frame.setAttribute("aria-hidden", String(step !== selected));
+			if (current && current !== activeFrame) {
+				if (activeFrame) {
+					activeFrame.inert = true;
+					activeFrame.setAttribute("aria-hidden", "true");
+				}
+
+				current.inert = false;
+				current.removeAttribute("aria-hidden");
+				activeFrame = current;
 			}
 
 			previous?.setAttribute("aria-disabled", String(index === 0));

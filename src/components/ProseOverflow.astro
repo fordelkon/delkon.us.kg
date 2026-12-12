@@ -3,6 +3,7 @@
 		hint?: HTMLElement | null;
 		viewport: HTMLElement;
 		label?: string;
+		overflowing?: boolean;
 	}
 
 	let stopObserving: (() => void) | undefined;
@@ -20,12 +21,17 @@
 			// Read every affected width before changing visibility or ARIA attributes.
 			for (const region of pending) {
 				const { viewport } = region;
-				changed.set(region, viewport.scrollWidth > viewport.clientWidth + 1);
+				const overflowing = viewport.scrollWidth > viewport.clientWidth + 1;
+
+				if (region.overflowing !== overflowing) changed.set(region, overflowing);
 			}
 
 			pending.clear();
 
-			for (const [{ hint, viewport, label }, overflowing] of changed) {
+			for (const [region, overflowing] of changed) {
+				const { hint, viewport, label } = region;
+				region.overflowing = overflowing;
+
 				if (hint) hint.hidden = !overflowing;
 
 				if (viewport.classList.contains("katex")) {
@@ -112,7 +118,8 @@
 		}
 
 		for (const viewport of document.querySelectorAll<HTMLElement>(".not-prose > .katex")) {
-			watch({ viewport, label: "可横向滚动的行内公式" }, viewport.querySelectorAll(".katex-html > .base"));
+			// A font swap can resize a formula inside a width-constrained viewport.
+			watch({ viewport, label: "可横向滚动的行内公式" }, viewport.querySelectorAll(".katex-html > .katex-base"));
 		}
 	}
 
