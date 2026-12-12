@@ -121,6 +121,19 @@ export async function getSeriesGroups(collection?: "post" | "note"): Promise<Ser
 		.toSorted((a, b) => a.id.localeCompare(b.id));
 }
 
+/** Index the published series once for all pages in an archive. */
+export function getPostSeriesTitles(groups: SeriesGroup[]): Map<string, string> {
+	const titles = new Map<string, string>();
+
+	for (const group of groups) {
+		for (const entry of group.entries) {
+			if (entry.collection === "post") titles.set(entry.id, group.title);
+		}
+	}
+
+	return titles;
+}
+
 export async function getSeriesContext(entry: SeriesEntry): Promise<SeriesContext | undefined> {
 	const group = (await getSeriesGroups()).find((candidate) =>
 		candidate.entries.some((member) => memberKey(member) === memberKey(entry)),

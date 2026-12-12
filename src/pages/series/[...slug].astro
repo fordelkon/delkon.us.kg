@@ -88,7 +88,7 @@ const Content = seriesDocument?.Content;
 	)}
 	{!showChapterGuide && sections.map((section) => (
 		<section class="mt-8" aria-labelledby={`section-${section.id}`}>
-			<h2 id={`section-${section.id}`} class="receipt-section-title mb-3">{section.title}</h2>
+			<h2 id={`section-${section.id}`} tabindex="-1" class="receipt-section-title mb-3">{section.title}</h2>
 			<ol class="chapter-list receipt-group-rule receipt-list" role="list">
 				{section.entries.map((entry) => (
 					<li>
@@ -150,23 +150,40 @@ const Content = seriesDocument?.Content;
 	}
 
 	.chapter-list > li {
+		counter-increment: chapter;
+	}
+
+	/* Include the chapter number in the link's hit area and focus outline. */
+	.chapter-list :global(.receipt-row) {
 		display: grid;
 		grid-template-columns: 3ch minmax(0, 1fr);
 		column-gap: 0.75rem;
 		align-items: baseline;
-		counter-increment: chapter;
+		margin-inline: 0;
+		padding-inline: 0;
 	}
 
-	.chapter-list > li::before {
+	.chapter-list :global(.receipt-row)::before {
 		content: counter(chapter, decimal-leading-zero) / "";
+		grid-area: 1 / 1;
 		text-align: end;
 		font: 0.75rem/1.5 var(--font-mono);
 		font-variant-numeric: tabular-nums;
 		color: var(--color-printer-ink-light);
 	}
 
-	.chapter-list :global(.receipt-row) {
-		margin-inline: 0;
-		padding-inline: 0;
+	.chapter-list :global(h3),
+	.chapter-list :global(time) {
+		grid-column: 2;
+	}
+
+	@media (min-width: 40rem) {
+		.chapter-list :global(.receipt-row) {
+			grid-template-columns: 3ch minmax(0, 1fr) auto;
+		}
+
+		.chapter-list :global(time) {
+			grid-column: 3;
+		}
 	}
 </style>

@@ -7,26 +7,28 @@ import PostPreview from "@/components/blog/PostPreview.astro";
 import Pagination from "@/components/Paginator.astro";
 import { getPublishedPosts } from "@/data/entries";
 import { getPinnedPosts, groupPostsByYear, MAX_POSTS_PER_PAGE } from "@/data/post";
+import { getPostSeriesTitles, getSeriesGroups } from "@/data/series";
 import PageLayout from "@/layouts/Base.astro";
 
 export const getStaticPaths = (async ({ paginate }) => {
-	const publishedPosts = await getPublishedPosts();
+	const [publishedPosts, groups] = await Promise.all([getPublishedPosts(), getSeriesGroups()]);
 
 	const pinnedPosts = getPinnedPosts(publishedPosts);
 	const timeline = publishedPosts.filter((post) => !pinnedPosts.includes(post));
 
 	return paginate([...pinnedPosts, ...timeline], {
 		pageSize: MAX_POSTS_PER_PAGE,
-		props: { pinnedPosts },
+		props: { pinnedPosts, seriesTitles: getPostSeriesTitles(groups) },
 	});
 }) satisfies GetStaticPaths;
 
 interface Props {
 	page: Page<CollectionEntry<"post">>;
 	pinnedPosts: CollectionEntry<"post">[];
+	seriesTitles: Map<string, string>;
 }
 
-const { page, pinnedPosts } = Astro.props;
+const { page, pinnedPosts, seriesTitles } = Astro.props;
 
 const meta = {
 	description: "Browse all posts by publication date.",
@@ -52,7 +54,7 @@ const groupedByYear = groupPostsByYear(page.data.filter((post) => !pinnedIds.has
 			<ul class="receipt-register receipt-list bg-printer-ink/3" role="list">
 				{pinnedPosts.map((post) => (
 					<li>
-						<PostPreview showSeries as="h3" post={post} withDesc />
+						<PostPreview as="h3" post={post} seriesTitle={seriesTitles.get(post.id)} withDesc />
 					</li>
 				))}
 			</ul>
@@ -67,7 +69,7 @@ const groupedByYear = groupPostsByYear(page.data.filter((post) => !pinnedIds.has
 			<ul class="receipt-register receipt-list" role="list">
 				{posts.map((post) => (
 					<li>
-						<PostPreview showSeries as="h3" post={post} withDesc withinYear />
+						<PostPreview as="h3" post={post} seriesTitle={seriesTitles.get(post.id)} withDesc withinYear />
 					</li>
 				))}
 			</ul>
