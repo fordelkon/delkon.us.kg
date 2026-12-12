@@ -3,40 +3,13 @@ import "@/styles/blocks/search.css";
 ---
 
 <script>
-	import type { PagefindModal } from "@pagefind/component-ui";
 	import dialogStyles from "@/styles/blocks/search-dialog.css?url";
-	import { containSearchTouch } from "./search-touch-scroll";
 
-	let pagefind: typeof import("@pagefind/component-ui") | undefined;
+	let search: typeof import("./search-dialog") | undefined;
 	let stylesheet: HTMLLinkElement | undefined;
 	let stylesReady: Promise<void> | undefined;
-	let lastPointerType = "";
 
 	const searchStartButton = "button[data-search-start]";
-	const openSearchDialog = "pagefind-modal > dialog:modal";
-	const viewport = window.visualViewport;
-
-	function fitSearchPanel(): void {
-		if (!viewport) return;
-
-		const dialog = document.querySelector<HTMLDialogElement>(openSearchDialog);
-
-		if (!dialog) return;
-
-		// A software keyboard can shrink or pan the visual viewport without resizing the layout.
-		dialog.style.setProperty("--search-view-top", `${viewport.offsetTop}px`);
-		dialog.style.setProperty("--search-view-center", `${viewport.offsetLeft + viewport.width / 2}px`);
-		dialog.style.setProperty("--search-view-width", `${viewport.width}px`);
-		dialog.style.setProperty("--search-view-height", `${viewport.height}px`);
-	}
-
-	if (viewport) {
-		viewport.addEventListener("resize", fitSearchPanel);
-		viewport.addEventListener("scroll", fitSearchPanel);
-		document.addEventListener("focusin", (event) => {
-			if (event.target instanceof Element && event.target.closest(openSearchDialog)) fitSearchPanel();
-		});
-	}
 
 	function loadDialogStyles() {
 		return new Promise<void>((resolve, reject) => {
@@ -55,62 +28,19 @@ import "@/styles/blocks/search.css";
 		});
 	}
 
-	async function loadPagefind() {
-		pagefind ??= await import("@pagefind/component-ui");
+	async function loadSearch() {
+		return search ??= await import("./search-dialog");
 	}
 
-	function openSearch(button: HTMLButtonElement, touch: boolean) {
-		const modal = document.querySelector<PagefindModal>("pagefind-modal");
-		const dialog = modal?.dialogEl;
-
-		if (!modal || !dialog || dialog.open) return;
-
-		const pageY = window.scrollY;
-		const pageUrl = location.href;
-
-		// The dialog restores the active element on close, including a trigger focused by a tap.
-		if (touch) {
-			button.blur();
-		} else {
-			button.focus({ preventScroll: true });
-		}
-
-		const header = touch ? dialog.querySelector<HTMLElement>(".pf-modal-header") : null;
-		const input = header?.querySelector<HTMLElement>("pagefind-input");
-
-		// Give showModal() a non-editable first target; Pagefind also focuses the input next frame.
-		if (header) header.tabIndex = -1;
-
-		if (input) input.inert = true;
-		containSearchTouch(dialog);
-		modal.open();
-
-		if (input) {
-			requestAnimationFrame(() => {
-				input.inert = false;
-			});
-		}
-
-		fitSearchPanel();
-
-		button.setAttribute("aria-controls", dialog.id);
-		button.setAttribute("aria-expanded", "true");
-		dialog.addEventListener("close", () => {
-			header?.removeAttribute("tabindex");
-			button.setAttribute("aria-expanded", "false");
-
-			// Safari can shift the document when the user taps the input to raise the keyboard.
-			if (touch && button.isConnected && location.href === pageUrl) {
-				window.scrollTo({ top: pageY, behavior: "instant" });
-			}
-		}, { once: true });
+	function prepareSearch() {
+		return Promise.all([loadSearch(), stylesReady ??= loadDialogStyles()]);
 	}
 
 	async function startSearch(button: HTMLButtonElement, touch: boolean) {
 		if (button.hasAttribute("aria-busy")) return;
 
-		if (pagefind && stylesheet?.sheet) {
-			openSearch(button, touch);
+		if (search && stylesheet?.sheet) {
+			search.openSearch(button, touch);
 
 			return;
 		}
@@ -124,9 +54,9 @@ import "@/styles/blocks/search.css";
 		}
 
 		try {
-			await Promise.all([stylesReady ??= loadDialogStyles(), loadPagefind()]);
+			const [dialog] = await prepareSearch();
 
-			if (button.isConnected) openSearch(button, touch);
+			if (button.isConnected) dialog.openSearch(button, touch);
 
 			if (status) status.textContent = "";
 		} catch {
@@ -139,22 +69,30 @@ import "@/styles/blocks/search.css";
 		}
 	}
 
-	// iOS Safari can report a touch-generated click as a mouse click.
-	document.addEventListener("pointerdown", (event) => {
-		lastPointerType = event.pointerType;
-	}, true);
+	function bindSearchButton() {
+		const button = document.querySelector<HTMLButtonElement>(searchStartButton);
 
-	document.addEventListener("click", (event) => {
-		if (!(event.target instanceof Element)) return;
+		if (!button) return;
 
-		const button = event.target.closest<HTMLButtonElement>(searchStartButton);
+		// iOS Safari can report a touch-generated click as a mouse click.
+		let touched = false;
+		button.addEventListener("pointerdown", (event) => {
+			touched = event.pointerType === "touch";
 
-		if (button) {
-			const touch = event.pointerType === "touch" || (event.detail > 0 && lastPointerType === "touch");
-
+			if (event.isPrimary && event.button === 0 && !search) {
+				// Start the fetch on press. Only a confirmed click opens the dialog or reports a failure.
+				void prepareSearch().catch(() => {});
+			}
+		});
+		button.addEventListener("click", (event) => {
+			const touch = event.pointerType === "touch" || (event.detail > 0 && touched);
 			void startSearch(button, touch);
-		}
-	});
+		});
+	}
+
+	bindSearchButton();
+
+	document.addEventListener("astro:after-swap", bindSearchButton);
 
 	document.addEventListener("keydown", (event) => {
 		if (event.defaultPrevented || event.isComposing || event.altKey || event.shiftKey) return;
@@ -180,11 +118,7 @@ import "@/styles/blocks/search.css";
 		// Keep the loaded or pending link matched across Astro's head swaps.
 		if (stylesheet) event.newDocument.head.append(stylesheet.cloneNode());
 
-		if (!pagefind) return;
-
-		// Release the old page’s search components before the new ones register.
-		document.querySelector<PagefindModal>("pagefind-modal")?.close();
-		pagefind.getInstanceManager().removeInstance("site-search");
+		search?.releaseSearch();
 	});
 </script>
 
@@ -198,7 +132,7 @@ import "@/styles/blocks/search.css";
 		aria-expanded="false"
 		aria-haspopup="dialog"
 		aria-keyshortcuts="Control+K Meta+K"
-		aria-label="Search"
+		aria-label="站内搜索"
 		class="pf-trigger-btn printer-keycap"
 		data-search-start
 		type="button"
