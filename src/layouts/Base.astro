@@ -92,23 +92,28 @@ const hasGutter = Astro.slots.has("gutter");
 
 <script>
 	class PrinterShell extends HTMLElement {
-		private measure = () => {
-			const root = document.documentElement;
-			const height = this.offsetHeight;
-			root.style.setProperty("--housing-clearance", `${height + 12}px`);
-			root.toggleAttribute("data-tall-housing", height > root.clientHeight / 3);
+		private height = 0;
+
+		private updatePinning = () => {
+			document.documentElement.toggleAttribute("data-tall-housing", this.height > window.innerHeight / 3);
 		};
 
-		private observer = new ResizeObserver(this.measure);
+		private observer = new ResizeObserver(([entry]) => {
+			if (!entry) return;
+
+			this.height = Math.ceil(entry.borderBoxSize[0]?.blockSize ?? this.offsetHeight);
+			this.updatePinning();
+			document.documentElement.style.setProperty("--housing-clearance", `${this.height + 12}px`);
+		});
 
 		connectedCallback() {
-			this.observer.observe(this);
-			window.addEventListener("resize", this.measure);
+			this.observer.observe(this, { box: "border-box" });
+			window.addEventListener("resize", this.updatePinning);
 		}
 
 		disconnectedCallback() {
 			this.observer.disconnect();
-			window.removeEventListener("resize", this.measure);
+			window.removeEventListener("resize", this.updatePinning);
 		}
 	}
 

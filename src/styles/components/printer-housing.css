@@ -319,9 +319,7 @@ html[data-theme="dark"] .printer-led {
 	}
 }
 
-/* Motion-sensitive users get static paper and a steady LED. The colour
-   transitions are kept: they are non-vestibular and support the data-theme
-   contract. */
+/* Motion-sensitive users get static paper and a steady LED. */
 @media (prefers-reduced-motion: reduce) {
 	.paper-feed,
 	.printer-led {

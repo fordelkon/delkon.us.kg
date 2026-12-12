@@ -3,9 +3,7 @@
 @import "tailwindcss/theme.css" layer(theme);
 @import "tailwindcss/preflight.css" layer(base);
 @import "tailwindcss/utilities.css" layer(utilities);
-/* Printer colour tokens: @property registrations, @theme mappings, dark-mode
-   swaps, and the theme-switch transition. Imported here, unlayered after the
-   Tailwind theme defaults, to keep the previous cascade order. */
+/* Apply the printer palette after Tailwind's theme defaults. */
 @import "./tokens/printer-palette.css";
 @import "./tokens/receipt-spacing.css" layer(theme);
 /* Expressive Code emits unlayered resets; the decorative watermark must
@@ -49,6 +47,13 @@
 
 /* use a selector-based strategy for dark mode */
 @custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
+
+/* Only the root scrollport uses this measurement. Updating the housing
+   should leave the styles of article descendants alone. */
+@property --housing-clearance {
+	syntax: "*";
+	inherits: false;
+}
 
 /* Non-colour Tailwind tokens. The printer colour tokens live in
    ./tokens/printer-palette.css. */
@@ -197,12 +202,10 @@
 
 /* Motion-sensitive users get static paper, a steady LED, and instant scrolls.
    The html rules stay unlayered so they outrank the utilities layer (e.g.
-   Tailwind's .scroll-smooth utility on <html>). Colour transitions are kept:
-   they are non-vestibular and support the data-theme contract. */
+   Tailwind's .scroll-smooth utility on <html>). */
 @media (prefers-reduced-motion: reduce) {
 	html {
 		scroll-behavior: auto;
-		transition: none;
 	}
 	theme-toggle svg,
 	mobile-button svg {

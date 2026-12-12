@@ -1,56 +1,55 @@
-{/* Inlined to avoid FOUC. This is a parser blocking script. */}
+<meta name="color-scheme" content="light dark" />
+{/* Apply the preference before the first paint. */}
 <script is:inline>
-	const lightModePref = window.matchMedia("(prefers-color-scheme: light)");
+	(() => {
+		const dark = matchMedia("(prefers-color-scheme: dark)");
+		const systemTheme = () => dark.matches ? "dark" : "light";
+		let override;
 
-	function getUserPref() {
-		const storedTheme = typeof localStorage !== "undefined" && localStorage.getItem("theme");
+		function applyTheme() {
+			const theme = override ?? systemTheme();
+			const root = document.documentElement;
 
-		return storedTheme || (lightModePref.matches ? "light" : "dark");
-	}
-
-	function setTheme(newTheme) {
-		if (newTheme !== "light" && newTheme !== "dark") {
-			return console.warn(
-				`Invalid theme value '${newTheme}' received. Expected 'light' or 'dark'.`,
-			);
+			if (root.dataset.theme !== theme) root.dataset.theme = theme;
 		}
 
-		const root = document.documentElement;
+		function restore() {
+			try {
+				const saved = localStorage.getItem("theme");
+				override = saved === "dark" || saved === "light" ? saved : null;
+			} catch {
+				// Keep the in-memory choice when site storage is blocked.
+			}
 
-		// root already set to newTheme, exit early
-		if (newTheme === root.getAttribute("data-theme")) {
-			return;
+			applyTheme();
 		}
 
-		root.setAttribute("data-theme", newTheme);
+		restore();
+		dark.addEventListener("change", applyTheme);
+		window.addEventListener("pageshow", (event) => {
+			if (event.persisted) restore();
+		});
+		window.addEventListener("storage", (event) => {
+			if (event.key === "theme" || event.key === null) restore();
+		});
+		document.addEventListener("astro:before-swap", (event) => {
+			event.newDocument.documentElement.dataset.theme = document.documentElement.dataset.theme;
+		});
+		document.addEventListener("theme-change", (event) => {
+			const theme = event.detail.theme;
 
-		if (typeof localStorage !== "undefined") {
-			localStorage.setItem("theme", newTheme);
-		}
-	}
+			if (theme !== "light" && theme !== "dark") return;
 
-	// initial setup
-	setTheme(getUserPref());
+			// Toggling back to the system color resumes automatic switching.
+			override = theme === systemTheme() ? null : theme;
+			applyTheme();
 
-	// listen for pageshow event, browser restored page from bfcache
-	window.addEventListener("pageshow", (e) => {
-		if (e.persisted) {
-			setTheme(getUserPref());
-		}
-	});
-
-	// Client-side navigation: stamp the stored theme onto the incoming
-	// document before it is swapped in, so the first paint after a
-	// navigation already has the right theme (no light-mode flash).
-	document.addEventListener("astro:before-swap", (e) => {
-		e.newDocument.documentElement.setAttribute("data-theme", getUserPref());
-	});
-
-	// listen for theme-change custom event, fired in src/components/ThemeToggle.astro
-	document.addEventListener("theme-change", (e) => {
-		setTheme(e.detail.theme);
-	});
-
-	// listen for prefers-color-scheme change.
-	lightModePref.addEventListener("change", (e) => setTheme(e.matches ? "light" : "dark"));
+			try {
+				if (override) localStorage.setItem("theme", override);
+				else localStorage.removeItem("theme");
+			} catch {
+				// The choice still survives client-side navigation.
+			}
+		});
+	})();
 </script>
